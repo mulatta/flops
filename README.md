@@ -5,7 +5,8 @@ flake, what a deploy of a given commit changes, and which of those answers
 were computed and which the machine reported. It then deploys and rolls back
 on the basis of those answers.
 
-Status: design. Nothing described here is implemented yet.
+Status: design. Only the machine module's source link and `inputs.json`
+are implemented.
 
 Declare the fleet in `flops.nix`:
 

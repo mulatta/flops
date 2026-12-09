@@ -1,6 +1,7 @@
 # flops design
 
-Status: design. Nothing described here is implemented yet.
+Status: design. Only the machine module's source link and `inputs.json`
+are implemented.
 
 This document explains why flops works the way it does. The exact options,
 commands, and formats are in the [reference](reference/).

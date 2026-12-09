@@ -1,0 +1,22 @@
+{
+  "nodes": {
+    "local": {
+      "locked": {
+        "path": "./modules/local",
+        "type": "path"
+      },
+      "original": {
+        "path": "./modules/local",
+        "type": "path"
+      },
+      "parent": []
+    },
+    "root": {
+      "inputs": {
+        "local": "local"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

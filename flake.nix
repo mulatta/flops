@@ -37,13 +37,35 @@
           formatter = formatter.${system};
         };
       });
+      nix-darwin =
+        let
+          lock = lib.importJSON ./dev/flake.lock;
+          source = builtins.fetchTree lock.nodes.${lock.nodes.root.inputs.nix-darwin}.locked;
+          flake =
+            source
+            // (import "${source}/flake.nix").outputs {
+              self = flake;
+              inherit nixpkgs;
+            };
+        in
+        flake;
     in
     {
       inherit devShells formatter;
 
-      checks = eachSystem (system: {
-        devshell-default = devShells.${system}.default;
-        formatting = formatter.${system}.check self;
-      });
+      nixosModules.default = ./nix/module/nixos.nix;
+      darwinModules.default = ./nix/module/darwin.nix;
+
+      checks = eachSystem (
+        system:
+        {
+          devshell-default = devShells.${system}.default;
+          formatting = formatter.${system}.check self;
+        }
+        // import ./dev/checks {
+          flops = self;
+          inherit nix-darwin system;
+        }
+      );
     };
 }

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "inputs": {
+    "flops": {
+      "type": "github",
+      "rev": "1111111111111111111111111111111111111111",
+      "narHash": "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "lastModified": 1700000000
+    },
+    "nixpkgs": {
+      "type": "github",
+      "rev": "2222222222222222222222222222222222222222",
+      "narHash": "sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=",
+      "lastModified": 1700000001
+    }
+  }
+}

@@ -1,0 +1,112 @@
+{
+  flops,
+  nix-darwin,
+  system,
+}:
+let
+  inherit (flops.inputs) nixpkgs;
+  inherit (nixpkgs) lib;
+  pkgs = nixpkgs.legacyPackages.${system};
+
+  source =
+    name:
+    builtins.path {
+      path = ../fixtures + "/${name}";
+      name = "source";
+    };
+
+  nixos =
+    name:
+    ((import ../fixtures/${name}/flake.nix).outputs {
+      self.outPath = source name;
+      inherit flops nixpkgs;
+    }).nixosConfigurations.machine;
+
+  darwin =
+    modules:
+    nix-darwin.lib.darwinSystem {
+      modules = [
+        {
+          nixpkgs.hostPlatform = "aarch64-darwin";
+          system.stateVersion = 6;
+        }
+      ]
+      ++ modules;
+    };
+
+  darwinWith =
+    name:
+    darwin [
+      flops.darwinModules.default
+      { flops.flake.outPath = source name; }
+    ];
+
+  banner =
+    machine:
+    machine.extendModules {
+      modules = [
+        (
+          { config, ... }:
+          {
+            system.systemBuilderCommands = "cp ${config.flops.flake}/README.md $out/banner";
+          }
+        )
+      ];
+    };
+in
+{
+  source-only = import ./source-only.nix {
+    inherit pkgs;
+    iets = flops.inputs.iets.packages.${system}.default;
+    pairs = {
+      nixos = {
+        a = nixos "a";
+        b = nixos "b";
+        equal = true;
+      };
+      darwin = {
+        a = darwinWith "a";
+        b = darwinWith "b";
+        equal = true;
+      };
+      banner = {
+        a = banner (nixos "a");
+        b = banner (nixos "b");
+        equal = false;
+      };
+    };
+  };
+
+  class = import ./class.nix {
+    inherit pkgs flops;
+    nixos =
+      modules:
+      lib.nixosSystem {
+        modules = [ { nixpkgs.hostPlatform = "x86_64-linux"; } ] ++ modules;
+      };
+    inherit darwin;
+  };
+}
+// lib.optionalAttrs (system == "x86_64-linux") {
+  build-nixos = import ./build.nix {
+    inherit pkgs;
+    machine = nixos "a";
+    source = source "a";
+    expected = ../fixtures/a-inputs.json;
+  };
+
+  inputs = import ./inputs.nix {
+    inherit pkgs lib;
+    machine = nixos "a";
+    source = source "rel";
+    expected = ../fixtures/rel-inputs.json;
+  };
+}
+// lib.optionalAttrs (system == "aarch64-darwin") {
+  build-darwin = import ./build.nix {
+    inherit pkgs;
+    machine = darwinWith "a";
+    source = source "a";
+    expected = ../fixtures/a-inputs.json;
+  };
+}

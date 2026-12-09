@@ -1,6 +1,7 @@
 # Machine module
 
-Status: design. Nothing described here is implemented yet.
+Status: `flops.flake`, `flops.source.enable`, and `flops.inputs.enable` are
+implemented. `flops.model` is design only.
 
 The machine module adds the `flops.*` options to a NixOS or nix-darwin
 configuration. Both platforms use the same options.
@@ -56,10 +57,17 @@ source has no `.git` directory.
 
 The module reads `flake.lock` from the source of `flops.flake` with
 `lib.importJSON`. It lists each input of the root node, follows `follows`
-references, and copies the `locked` attributes. It does not read
+references, and copies `type`, `rev`, `narHash`, and `lastModified` from the
+`locked` attributes, and `path` for a relative path input. It does not read
 `flops.flake.inputs`, because Nix gives a relative path input the metadata of
 the root flake. The format is in
 [Files on the machine](files.md#inputsjson).
+
+The module writes the file in `system.systemBuilderCommands` too.
+
+A flake without a `flake.lock` in its source fails evaluation while this
+option is on. Nix writes no `flake.lock` for a flake without inputs, and a
+`flake.lock` that git does not track is not in the source.
 
 ## Model
 

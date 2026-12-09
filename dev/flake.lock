@@ -1,0 +1,29 @@
+{
+  "nodes": {
+    "nix-darwin": {
+      "inputs": {
+        "nixpkgs": []
+      },
+      "locked": {
+        "lastModified": 1796591634,
+        "narHash": "sha256-IZQXVfDEH3uBVS77qbAltNd0Fjx832dkcCbbWFV4M3w=",
+        "owner": "nix-darwin",
+        "repo": "nix-darwin",
+        "rev": "47d60cdb05938286ffaa99a5a8bdb88fff23b983",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-darwin",
+        "repo": "nix-darwin",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "nix-darwin": "nix-darwin"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

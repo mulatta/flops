@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "inputs": {
+    "local": {
+      "type": "path",
+      "path": "./modules/local",
+      "rev": null,
+      "narHash": null,
+      "lastModified": null
+    }
+  }
+}
