@@ -665,6 +665,7 @@ fn planned(current: &str, out: &str, dry_activate: &str) -> Vec<(&'static str, S
         ("current", format!("{current}\n")),
         ("profile", format!("{current}\n")),
         ("gc-root", format!("/nix/var/nix/gcroots/flops/{name}\n")),
+        ("dry-activate-status", "0\n".into()),
         ("dry-activate", dry_activate.into()),
     ]
 }
@@ -854,16 +855,28 @@ fn a_failed_dry_activation_is_an_error() {
     let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
     let out = repo.out(&rev);
     repo.reply("root@web1.test", &sections(&nixos(B, "", A, "")));
-    repo.reply_plan(
-        "root@web1.test",
-        &planned(
-            B,
-            &out,
-            "Could not acquire lock\n@flops dry-activate-failed\n1\n",
-        ),
-    );
+    let mut reply = planned(B, &out, "Could not acquire lock\n");
+    reply[3].1 = "1\n".into();
+    repo.reply_plan("root@web1.test", &reply);
     let (code, value) = repo.json(&["plan", "web1", "--to", &rev]);
     assert_eq!((code, &value["error"]["code"]), (2, &json!("tool-failed")));
     let message = value["error"]["message"].as_str().unwrap();
     assert!(message.contains("Could not acquire lock"), "{message}");
+}
+
+#[test]
+fn a_current_system_that_changes_while_planning_refuses_the_plan() {
+    let repo = Repo::new("plan-moved");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    let out = repo.out(&rev);
+    repo.reply("root@web1.test", &sections(&nixos(B, "", A, "")));
+    repo.reply_plan("root@web1.test", &planned(A, &out, ""));
+    let file = repo.root.join("web1.plan");
+    let (code, value) = repo.json(&["plan", "web1", "--to", &rev, "-o", file.to_str().unwrap()]);
+    assert_eq!(
+        (code, &value["error"]["code"]),
+        (3, &json!("binding-changed")),
+        "{value}"
+    );
+    assert!(!file.exists());
 }

@@ -274,5 +274,5 @@ differs from the plan.
 | `unresolved` | An observed path has no source link, or its source evaluates to another path |
 | `unreachable` | `ssh` could not connect or log in to the machine. Its `source` is `"ssh"`, and the exit code is 75. |
 | `unsupported-platform` | The command does not support the machine's class |
-| `binding-changed` | `apply` found a binding that differs from the plan |
+| `binding-changed` | `apply` found a binding that differs from the plan, or `current` changed while `plan` ran. The exit code is 3. |
 | `locked` | Another deploy holds the machine |

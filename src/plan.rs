@@ -80,11 +80,14 @@ pub fn host_key(stderr: &str) -> Option<String> {
 }
 
 pub fn parse(out: &str, host_key: Option<String>, text: &str) -> Result<Reading, String> {
-    let sections = Sections::new(text);
-    let dry_activate = sections.get("dry-activate")?;
-    if sections.has("dry-activate-failed") {
+    let (head, dry_activate) = text
+        .split_once("\n@flops dry-activate\n")
+        .ok_or("the reply has no dry-activate section")?;
+    let sections = Sections::new(head);
+    let status = sections.get("dry-activate-status")?.trim();
+    if status != "0" {
         return Err(format!(
-            "switch-to-configuration dry-activate failed: {}",
+            "switch-to-configuration dry-activate exited with {status}: {}",
             dry_activate.trim_end()
         ));
     }
@@ -111,9 +114,11 @@ pub fn script(out: &str) -> String {
         r#"s() {{ printf '@flops %s\n' "$1"; }}
 [ "$(id -u)" = 0 ] || {{ echo "flops plan needs root on the machine" >&2; exit 1; }}
 s current; readlink /run/current-system
-s profile; readlink -f /nix/var/nix/profiles/system
+s profile; readlink -e /nix/var/nix/profiles/system
 s gc-root; mkdir -p {GC_ROOTS} && nix-store --realise {out} --add-root {root} || exit 1
-s dry-activate; {switch} dry-activate 2>&1 || {{ status=$?; s dry-activate-failed; echo "$status"; }}
+output=$({switch} dry-activate 2>&1); status=$?
+s dry-activate-status; echo "$status"
+s dry-activate; printf '%s\n' "$output"
 "#
     )
 }
@@ -147,6 +152,7 @@ mod tests {
             "@flops current\n{CURRENT}\n\
              @flops profile\n{CURRENT}\n\
              @flops gc-root\n\
+             @flops dry-activate-status\n0\n\
              @flops dry-activate\n{dry_activate}"
         )
     }
@@ -206,6 +212,17 @@ would stop the following user units: g.service
     }
 
     #[test]
+    fn dry_activate_output_that_looks_like_a_section_stays_in_other() {
+        let text = reply("@flops profile\nsetting up /etc...\n");
+        let reading = parse(OUT, None, &text).unwrap();
+        assert_eq!(
+            reading.predict.other,
+            ["@flops profile", "setting up /etc..."]
+        );
+        assert_eq!(reading.bindings.profile, Some(CURRENT.into()));
+    }
+
+    #[test]
     fn the_gc_root_is_named_by_the_target_path() {
         assert_eq!(
             gc_root(OUT),
@@ -239,7 +256,8 @@ would stop the following user units: g.service
 
     #[test]
     fn a_failed_dry_activation_is_an_error_with_its_output() {
-        let text = reply("activation script failed\n@flops dry-activate-failed\n1\n");
+        let text = reply("activation script failed\n")
+            .replace("dry-activate-status\n0\n", "dry-activate-status\n1\n");
         let error = parse(OUT, None, &text).unwrap_err();
         assert!(error.contains("activation script failed"), "{error}");
     }

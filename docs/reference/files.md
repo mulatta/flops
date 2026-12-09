@@ -14,6 +14,11 @@ newer than it knows.
 | `/run/flops/lock` | `flops apply` | A deploy runs. Removed when it ends. |
 | `/nix/var/nix/gcroots/flops/<name of the target path>` | `flops plan` | A plan is made. Removed when its apply ends. |
 
+A GC root belongs to a target path, not to one plan. Two plans to the same
+target share one root, and a plan that fails after the root is registered
+leaves it in place for the next plan to the same target. Remove a root that
+no plan needs with `rm`.
+
 On NixOS, `/run/booted-system` holds the same `flake` and `flops/inputs.json`
 for the booted system.
 

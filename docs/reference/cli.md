@@ -55,9 +55,11 @@ front of the other options. The host key binding is the fingerprint on the
 it is the key that `ssh` verified for this connection. The script refuses to
 run unless it is root. It reads `/run/current-system` and the target of the
 system profile, realises the target with `nix-store --realise --add-root`,
-which registers the GC root, and runs the dry activation last. A machine
-whose `current` has no usable `flake` link still gets a plan, with the model
-and `sameModuloSource` unknown.
+which registers the GC root, and runs the dry activation last. When that
+reading of `current` differs from the one the plan resolved, `plan` exits 3
+with `binding-changed` and writes no plan. A machine whose `current` has no
+usable `flake` link still gets a plan, with the model and `sameModuloSource`
+unknown.
 
 `rollback` asks for confirmation on a terminal. With `--yes`, it does not ask.
 
@@ -182,7 +184,7 @@ machine.
 | 0 | Equal, nothing wrong, or the deploy was confirmed |
 | 1 | Different, the verification found a mismatch, or the deploy rolled back or failed |
 | 2 | Usage error, evaluation error, or an unsupported platform |
-| 3 | `apply` refused the plan: a binding changed, or another deploy holds the machine |
+| 3 | `apply` refused the plan: a binding changed, or another deploy holds the machine. `plan` refused to write a plan because `current` changed while it ran. |
 | 75 | A network or SSH failure. A retry may succeed. |
 
 When `switch-to-configuration` exits with 100, the init system changed and the

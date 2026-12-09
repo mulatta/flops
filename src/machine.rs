@@ -145,10 +145,6 @@ impl<'a> Sections<'a> {
             .map(String::as_str)
             .ok_or_else(|| format!("the reply has no {name} section"))
     }
-
-    pub fn has(&self, name: &str) -> bool {
-        self.0.contains_key(name)
-    }
 }
 
 pub fn parse(class: Class, text: &str) -> Result<Observation, String> {

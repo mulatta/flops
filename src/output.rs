@@ -49,6 +49,7 @@ impl Error {
     pub fn exit_code(&self) -> u8 {
         match self.code.as_str() {
             "unreachable" => 75,
+            "binding-changed" => 3,
             _ => 2,
         }
     }

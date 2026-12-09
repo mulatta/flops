@@ -422,6 +422,15 @@ fn plan(
     let generation = resolve::on_machine(host, &observation, &Ref::Current)?.generation;
     machine::send(&machine, &target.out, iets.verbose)?;
     let reading = plan::read(host, &machine, &target.out, iets.verbose)?;
+    if reading.bindings.current != observation.current.out {
+        return Err(Error::flops(
+            "binding-changed",
+            format!(
+                "{host}: current changed from {} to {} while flops planned",
+                observation.current.out, reading.bindings.current
+            ),
+        ));
+    }
     let result = PlanResult {
         flops: 1,
         host: host.to_string(),
