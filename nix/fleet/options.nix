@@ -91,6 +91,7 @@ in
           options = {
             module = mkOption {
               type = types.raw;
+              example = lib.literalExpression "./services/monitoring";
               description = "The service module, a path or a module of class `flops.service`.";
             };
             roles = mkOption {
@@ -107,6 +108,7 @@ in
                           options.settings = mkOption {
                             type = types.lazyAttrsOf types.anything;
                             default = { };
+                            example.retention = "90d";
                             description = "Settings for this machine.";
                           };
                         }
@@ -115,16 +117,19 @@ in
                     tags = mkOption {
                       type = types.listOf types.str;
                       default = [ ];
+                      example = [ "nixos" ];
                       description = "Puts every machine with one of these tags in the role.";
                     };
                     exclude = mkOption {
                       type = types.listOf types.str;
                       default = [ ];
+                      example = [ "web2" ];
                       description = "Removes these machines from the role.";
                     };
                     settings = mkOption {
                       type = types.lazyAttrsOf types.anything;
                       default = { };
+                      example.retention = "30d";
                       description = "Settings for every machine in the role.";
                     };
                   };

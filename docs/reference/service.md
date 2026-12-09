@@ -56,7 +56,7 @@ machines through roles. A service module has `_class = "flops.service"`.
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `_class` | `"flops.service"` | Required. Evaluation fails when a service module has no `_class` or another class. To read `_class` from a service module that is a function, flops calls the function with `lib`, `config`, and `options`. |
+| `_class` | `"flops.service"` | Required. Evaluation fails when a service module has no `_class` or another class. To read `_class` from a service module that is a function, flops calls the function with the arguments that the module system passes to a module: `lib`, `config`, `options`, and the module system's own arguments. flops evaluates a service module without `specialArgs`, so a service module cannot take `pkgs`, `inputs`, or `self`. Take them in `nixosModule` or `darwinModule`, which the machine's configuration evaluates. |
 | `manifest` | attribute set | See [Manifest](#manifest) |
 | `roles.<role>` | attribute set | See [Roles](#roles). Evaluation fails when a service has no role. |
 
@@ -66,7 +66,7 @@ machines through roles. A service module has `_class = "flops.service"`.
 |---|---|---|---|
 | `name` | string | required | The service name |
 | `description` | string | `""` | One line |
-| `constraints.maxInstances` | null or non-negative integer | `null` | The largest number of instances of this service in one fleet. flops counts the instances whose service has the same `manifest.name`. |
+| `constraints.maxInstances` | null or non-negative integer | `null` | The largest number of instances of this service in one fleet. flops counts the instances whose service has the same `manifest.name`, and the smallest `maxInstances` among them applies. |
 | `constraints.roles.<role>.min` | non-negative integer | `0` | The smallest number of machines in the role |
 | `constraints.roles.<role>.max` | null or non-negative integer | `null` | The largest number of machines in the role |
 

@@ -2,17 +2,10 @@
 { fleet, tags }:
 let
   classOf =
-    module: evaluation:
+    module: args:
     let
       value = if builtins.isPath module || builtins.isString module then import module else module;
-      attrs =
-        if lib.isFunction value then
-          value {
-            inherit lib;
-            inherit (evaluation) config options;
-          }
-        else
-          value;
+      attrs = if lib.isFunction value then value args else value;
     in
     attrs._class or null;
 
@@ -25,13 +18,14 @@ let
   instances = lib.mapAttrs (
     instanceName: instance:
     let
+      prefix = [
+        "services"
+        instanceName
+        "module"
+      ];
       evaluation = lib.evalModules {
         class = "flops.service";
-        prefix = [
-          "services"
-          instanceName
-          "module"
-        ];
+        inherit prefix;
         modules = [
           ./service.nix
           instance.module
@@ -86,7 +80,16 @@ let
 
       problem = "flops: service instance ${instanceName}:";
 
-      class = classOf instance.module evaluation;
+      class = classOf instance.module (
+        evaluation._module.args
+        // {
+          inherit lib;
+          inherit (evaluation) config options;
+          specialArgs = { };
+          _class = "flops.service";
+          _prefix = prefix;
+        }
+      );
 
       roleErrors = lib.concatLists (
         lib.mapAttrsToList (
@@ -140,11 +143,14 @@ let
       (
         name: group:
         let
-          limit = (lib.head group).manifest.constraints.maxInstances;
+          limits = lib.filter (limit: limit != null) (
+            map (service: service.manifest.constraints.maxInstances) group
+          );
+          limit = lib.foldl' lib.min (lib.head limits) limits;
           count = lib.length group;
         in
         lib.optional (
-          limit != null && count > limit
+          limits != [ ] && count > limit
         ) "flops: service ${name} has ${toString count} instances, but allows at most ${toString limit}"
       )
       (

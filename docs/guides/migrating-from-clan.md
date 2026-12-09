@@ -106,6 +106,10 @@ becomes `exclude` on the role:
 }
 ```
 
+`exclude` names machines. A clan tag that a function computes from another
+tag, such as `retired`, follows that tag. `exclude` does not: when a machine
+retires later, add it to `exclude` too.
+
 ## Settings
 
 clan merges role settings and machine settings. flops gives each option one
@@ -148,10 +152,14 @@ Otherwise, read the difference with `nix-diff`. Two causes are known:
 	Compare the sorted text of its two versions:
 
 	```console
-	$ text() { nix derivation show "$1" | jq -r '.derivations[].structuredAttrs.text'; }
-	$ diff <(text "$before" | sort) <(text "$after" | sort) && echo same lines
+	$ nix derivation show "$before" | jq -er '.derivations[].structuredAttrs.text' > before.txt
+	$ nix derivation show "$after" | jq -er '.derivations[].structuredAttrs.text' > after.txt
+	$ diff <(sort before.txt) <(sort after.txt) && echo same lines
 	same lines
 	```
+
+	`jq -e` fails when the derivation has no `text`, so an empty file cannot
+	pass as equal.
 
 	When the sorted lines on both sides are equal, the move changed only the
 	order. The changed file still changes the restart trigger of

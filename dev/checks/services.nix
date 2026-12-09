@@ -285,6 +285,20 @@ in
     assert evaluates (fleet [ (limited { server.machines.web1 = { }; }) ]).flops.data;
     assert !evaluates (fleet [ (limited { server.tags = [ "server" ]; }) ]).flops.data;
     assert !evaluates (fleet [ (limited { agent.machines.web1 = { }; }) ]).flops.data;
+    assert
+      !evaluates
+        (fleet [
+          {
+            services.a = {
+              module = services + "/unlimited.nix";
+              roles.server.machines.web1 = { };
+            };
+            services.b = {
+              module = services + "/limited.nix";
+              roles.server.machines.web1 = { };
+            };
+          }
+        ]).flops.data;
     pass "services-constraints" (
       rejected "services-max"
         "flops: service instance limited: role server has 2 machines, but service limited allows at most 1"
@@ -369,38 +383,48 @@ in
         ''
   );
 
-  services-class = pass "services-class" (
-    rejected "services-classless"
-      "flops: service instance x: the service module does not declare _class = \"flops.service\""
-      ''
+  services-class =
+    assert evaluates
+      (fleet [
         {
           services.x = {
-            module = ${services}/classless.nix;
+            module = services + "/arguments.nix";
             roles.server.machines.web1 = { };
           };
         }
-      ''
-    ++
-      rejected "services-classless-function"
+      ]).flops.data;
+    pass "services-class" (
+      rejected "services-classless"
         "flops: service instance x: the service module does not declare _class = \"flops.service\""
         ''
           {
             services.x = {
-              module = ${services}/classless-function.nix;
+              module = ${services}/classless.nix;
               roles.server.machines.web1 = { };
             };
           }
         ''
-    ++
-      rejected "services-nixos-class"
-        "flops: service instance x: the service module has _class = \"nixos\", not \"flops.service\""
-        ''
-          {
-            services.x = {
-              module = ${services}/nixos-class.nix;
-              roles.server.machines.web1 = { };
-            };
-          }
-        ''
-  );
+      ++
+        rejected "services-classless-function"
+          "flops: service instance x: the service module does not declare _class = \"flops.service\""
+          ''
+            {
+              services.x = {
+                module = ${services}/classless-function.nix;
+                roles.server.machines.web1 = { };
+              };
+            }
+          ''
+      ++
+        rejected "services-nixos-class"
+          "flops: service instance x: the service module has _class = \"nixos\", not \"flops.service\""
+          ''
+            {
+              services.x = {
+                module = ${services}/nixos-class.nix;
+                roles.server.machines.web1 = { };
+              };
+            }
+          ''
+    );
 }
