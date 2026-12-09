@@ -141,7 +141,10 @@ itself. flops reads the `flake` link inside the path, copies that source,
 evaluates the machine from it, and accepts the result when the output path
 equals the path exactly. The derivation and the model are then computed. When
 the path has no `flake` link, or the evaluation gives another path, the model
-is unknown and the command reports the error `unresolved`.
+is unknown and the command reports the error `unresolved`. flops evaluates
+the machine at the `attrPath` that the source's fleet records. When the source
+has no `flops.data` or does not declare the machine, flops uses the `attrPath`
+of the working tree's fleet.
 
 ## Evidence in text output
 
