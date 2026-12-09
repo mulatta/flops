@@ -1,5 +1,12 @@
 use std::fmt;
+use std::path::PathBuf;
 use std::str::FromStr;
+
+pub fn store_dir() -> PathBuf {
+    std::env::var_os("NIX_STORE_DIR")
+        .unwrap_or_else(|| "/nix/store".into())
+        .into()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ref {
@@ -39,7 +46,10 @@ impl FromStr for Ref {
             _ => {
                 if let Some(n) = s.strip_prefix("gen:") {
                     n.parse().map(Ref::Generation).map_err(|_| invalid())
-                } else if let Some(name) = s.strip_prefix("/nix/store/") {
+                } else if let Some(name) = s
+                    .strip_prefix(&*store_dir().to_string_lossy())
+                    .and_then(|rest| rest.strip_prefix('/'))
+                {
                     match name.is_empty() || name.contains('/') {
                         true => Err(invalid()),
                         false => Ok(Ref::StorePath(s.to_string())),

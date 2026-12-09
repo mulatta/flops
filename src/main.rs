@@ -194,7 +194,7 @@ fn system(
         machine,
         out,
         generation: observed.generation,
-        evidence: Evidence::Observed,
+        evidence: observed.evidence,
     })
 }
 
@@ -202,7 +202,7 @@ impl From<(&System, &str)> for SystemRef {
     fn from((system, drv): (&System, &str)) -> Self {
         SystemRef {
             revision: Revision::from(&system.source),
-            drv: Some(drv.to_string()),
+            drv: drv.to_string(),
             out: system.out.clone(),
             generation: system.generation,
             evidence: system.evidence,

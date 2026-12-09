@@ -59,7 +59,7 @@ impl fmt::Display for Error {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Evidence {
     Computed,
@@ -146,7 +146,7 @@ impl From<&System> for Revision {
 pub struct SystemRef {
     #[serde(flatten)]
     pub revision: Revision,
-    pub drv: Option<String>,
+    pub drv: String,
     pub out: String,
     pub generation: Option<u32>,
     pub evidence: Evidence,

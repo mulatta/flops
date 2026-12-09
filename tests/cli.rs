@@ -7,9 +7,11 @@ struct Repo {
     root: PathBuf,
     dir: PathBuf,
     cache: PathBuf,
+    store: PathBuf,
 }
 
 const SSH: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$(dirname "$0")/../ssh.args"
 while [ "$1" != "--" ]; do shift; done
 cat >/dev/null
 reply="$(dirname "$0")/../replies/$2"
@@ -26,17 +28,38 @@ impl Repo {
         for dir in ["bin", "replies"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
-        let ssh = root.join("bin/ssh");
-        std::fs::write(&ssh, SSH).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(&ssh, mode).unwrap();
         let repo = Repo {
             dir,
             cache: root.join("cache"),
+            store: root.join("store"),
             root,
         };
+        repo.stub("ssh", SSH);
+        repo.stub(
+            "nix",
+            "#!/bin/sh\nprintf '%s | %s\\n' \"$NIX_SSHOPTS\" \"$*\" >> \"$(dirname \"$0\")/../nix.args\"\nexit 1\n",
+        );
         repo.git(&["init", "--quiet"]);
         repo
+    }
+
+    fn stub(&self, name: &str, script: &str) {
+        let path = self.root.join("bin").join(name);
+        std::fs::write(&path, script).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&path, mode).unwrap();
+    }
+
+    fn source(&self, hash: char, flake: &str) -> String {
+        let name = format!("{}-source", hash.to_string().repeat(32));
+        let dir = self.store.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("flake.nix"), flake).unwrap();
+        dir.to_str().unwrap().to_string()
+    }
+
+    fn recorded(&self, tool: &str) -> String {
+        std::fs::read_to_string(self.root.join(format!("{tool}.args"))).unwrap_or_default()
     }
 
     fn git(&self, args: &[&str]) -> String {
@@ -76,6 +99,7 @@ impl Repo {
             .args(args)
             .env("XDG_CACHE_HOME", &self.cache)
             .env("PATH", self.path())
+            .env("NIX_STORE_DIR", &self.store)
             .current_dir(Path::new("/"))
             .output()
             .unwrap()
@@ -243,7 +267,7 @@ fn diff_reports_the_model_difference_of_one_machine() {
         result["to"]["out"]
             .as_str()
             .unwrap()
-            .starts_with("/nix/store/")
+            .starts_with(repo.store.to_str().unwrap())
     );
     assert_eq!(result["units"]["value"]["changed"], json!(["a.service"]));
 }
@@ -411,13 +435,14 @@ fn diff_from_a_machine_resolves_its_source() {
     let repo = Repo::new("resolve");
     let text = flake(&[machine("web1", "web1", &[("a.service", "1")])]);
     let rev = repo.commit(&[("flake.nix", &text)]);
+    let changed = repo.commit(&[(
+        "flake.nix",
+        &flake(&[machine("web1", "web1", &[("a.service", "2")])]),
+    )]);
     let (_, value) = repo.json(&["diff", "web1", "--from", &rev, "--to", &rev]);
     let out = value["result"]["to"]["out"].as_str().unwrap().to_string();
-    let source = repo.root.join("source");
-    std::fs::create_dir_all(&source).unwrap();
-    std::fs::write(source.join("flake.nix"), &text).unwrap();
-    let source = source.to_str().unwrap();
-    repo.reply("root@web1.test", &sections(&nixos(&out, source, A, "")));
+    let source = repo.source('1', &text);
+    repo.reply("root@web1.test", &sections(&nixos(&out, &source, A, "")));
 
     let (code, value) = repo.json(&["diff", "web1", "--to", &rev]);
     assert_eq!(code, 0, "{value}");
@@ -429,12 +454,46 @@ fn diff_from_a_machine_resolves_its_source() {
     assert!(from["drv"].as_str().unwrap().ends_with(".drv"), "{value}");
     assert_eq!(value["result"]["sameModuloSource"]["value"], json!(true));
 
+    let (code, value) = repo.json(&["diff", "web1", "--from", "gen:2", "--to", &rev]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["result"]["from"]["generation"], json!(2));
+
+    let (code, value) = repo.json(&["diff", "web1", "--from", "gen:9", "--to", &rev]);
+    assert_eq!((code, &value["error"]["code"]), (2, &json!("usage")));
+
+    let (code, value) = repo.json(&["diff", "web1", "--from", "booted", "--to", &rev]);
+    assert_eq!((code, &value["error"]["code"]), (2, &json!("unresolved")));
+
+    let output = repo.flops(&["diff", "web1", "--to", &rev]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[1],
+        format!("~ from current generation 2 {out}"),
+        "{text}"
+    );
+    assert!(lines[2].starts_with("= to "), "{text}");
+
     let (code, value) = repo.json(&["status", "--to", &rev]);
     assert_eq!(code, 0, "{value}");
     assert_eq!(
         value["result"]["machines"][0]["differs"],
         json!({ "value": false, "evidence": "computed" })
     );
+    let (code, value) = repo.json(&["status", "--to", &changed]);
+    assert_eq!(code, 1, "{value}");
+    assert_eq!(
+        value["result"]["machines"][0]["differs"],
+        json!({ "value": true, "evidence": "computed" })
+    );
+
+    let ssh = repo.recorded("ssh");
+    assert!(
+        ssh.lines().all(|line| line
+            == "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s"),
+        "{ssh}"
+    );
+    assert_eq!(repo.recorded("nix"), "");
 }
 
 #[test]
@@ -442,15 +501,13 @@ fn a_source_that_evaluates_to_another_path_is_unresolved() {
     let repo = Repo::new("unresolved");
     let text = flake(&[machine("web1", "web1", &[])]);
     let rev = repo.commit(&[("flake.nix", &text)]);
-    let source = repo.root.join("source");
-    std::fs::create_dir_all(&source).unwrap();
-    std::fs::write(source.join("flake.nix"), &text).unwrap();
+    let source = repo.source('1', &text);
 
-    for link in [source.to_str().unwrap(), ""] {
+    for link in [source.as_str(), "", "/etc", "--option"] {
         repo.reply("root@web1.test", &sections(&nixos(B, link, A, "")));
         let (code, value) = repo.json(&["diff", "web1", "--to", &rev]);
-        assert_eq!(code, 2, "{value}");
-        assert_eq!(value["error"]["code"], json!("unresolved"));
+        assert_eq!(code, 2, "{link}: {value}");
+        assert_eq!(value["error"]["code"], json!("unresolved"), "{link}");
 
         let (code, value) = repo.json(&["status", "--to", &rev]);
         assert_eq!(code, 2, "{value}");
@@ -459,6 +516,61 @@ fn a_source_that_evaluates_to_another_path_is_unresolved() {
             json!({ "value": null, "evidence": null, "reason": "unresolved" })
         );
     }
+    assert_eq!(repo.recorded("nix"), "");
+}
+
+#[test]
+fn a_remote_source_missing_here_is_copied_with_batch_ssh_options() {
+    let repo = Repo::new("copy");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    let missing = repo.store.join(format!("{}-source", "2".repeat(32)));
+    let missing = missing.to_str().unwrap();
+    repo.reply("root@web1.test", &sections(&nixos(B, missing, A, "")));
+    let (code, value) = repo.json(&["diff", "web1", "--to", &rev]);
+    assert_eq!((code, &value["error"]["code"]), (2, &json!("tool-failed")));
+    assert_eq!(
+        repo.recorded("nix"),
+        format!(
+            "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 | --extra-experimental-features nix-command copy --from ssh-ng://root@web1.test -- {missing}\n"
+        )
+    );
+}
+
+#[test]
+fn darwin_has_no_booted_system_failed_units_or_listeners() {
+    let repo = Repo::new("darwin");
+    let rev = repo.commit(&[("flake.nix", &flake(&[host("laptop", "darwin")]))]);
+    repo.reply(
+        "root@laptop.test",
+        &[
+            ("current", &format!("{A}\n")),
+            ("current-source", ""),
+            ("profile", "system-7-link\n"),
+            ("generations", &format!("7 {A} \n")),
+        ],
+    );
+    let (code, value) = repo.json(&["diff", "laptop", "--from", "booted", "--to", &rev]);
+    assert_eq!(code, 2, "{value}");
+    assert_eq!(value["error"]["code"], json!("unsupported-platform"));
+
+    let (code, value) = repo.json(&["show", "laptop"]);
+    assert_eq!(code, 0, "{value}");
+    let result = &value["result"];
+    assert_eq!(result["generations"]["value"][0]["number"], json!(7));
+    for field in ["booted", "failedUnits", "listeners"] {
+        assert_eq!(
+            result[field]["reason"],
+            json!("unsupported-platform"),
+            "{field}"
+        );
+    }
+
+    let output = repo.flops(&["show", "laptop"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "= computed  ~ observed  ! proven");
+    assert!(lines.len() > 1, "{text}");
+    assert!(lines[1..].iter().all(|l| l.starts_with("~ ")), "{text}");
 }
 
 #[test]
@@ -470,19 +582,38 @@ fn a_failing_systemctl_is_an_error_not_an_empty_list() {
         machines.here = { class = "nixos"; targetHost = null; attrPath = [ "nixosConfigurations" "here" ]; };"#
             .to_string()]),
     )]);
-    let bin = repo.root.join("bin");
-    for (name, body) in [
-        ("readlink", format!("#!/bin/sh\necho {A}\n")),
-        ("systemctl", "#!/bin/sh\nexit 1\n".to_string()),
-        ("ss", "#!/bin/sh\n".to_string()),
-    ] {
-        std::fs::write(bin.join(name), body).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(bin.join(name), mode).unwrap();
-    }
+    repo.stub("readlink", &format!("#!/bin/sh\necho {A}\n"));
+    repo.stub("systemctl", "#!/bin/sh\nexit 1\n");
+    repo.stub("ss", "#!/bin/sh\n");
     let (code, value) = repo.json(&["status"]);
     assert_eq!(code, 2, "{value}");
     let machine = &value["result"]["machines"][0];
     assert_eq!(machine["error"]["code"], json!("tool-failed"));
     assert_eq!(machine["failedUnits"]["value"], json!(null));
+}
+
+#[test]
+fn a_store_path_resolves_through_its_flake_link_as_computed() {
+    let repo = Repo::new("store-path");
+    let text = flake(&[machine("web1", "web1", &[])]);
+    let rev = repo.commit(&[("flake.nix", &text)]);
+    let (_, value) = repo.json(&["diff", "web1", "--from", &rev, "--to", &rev]);
+    let out = value["result"]["to"]["out"].as_str().unwrap().to_string();
+    let source = repo.source('1', &text);
+    std::fs::create_dir_all(&out).unwrap();
+    std::os::unix::fs::symlink(&source, Path::new(&out).join("flake")).unwrap();
+
+    let (code, value) = repo.json(&["diff", "web1", "--from", &out, "--to", &rev]);
+    assert_eq!(code, 0, "{value}");
+    let from = &value["result"]["from"];
+    assert_eq!(from["ref"], json!(out));
+    assert_eq!(from["evidence"], json!("computed"));
+    assert_eq!(repo.recorded("ssh"), "");
+
+    let output = repo.flops(&["diff", "web1", "--from", &out, "--to", &rev]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.lines().nth(1).unwrap().starts_with("= from "),
+        "{text}"
+    );
 }
