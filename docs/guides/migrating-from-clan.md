@@ -135,5 +135,24 @@ $ iets diff --json \
 The move changed nothing on a machine when the two derivations are equal, or
 equal modulo source when the source link is on. The rule is in
 [Two systems are equal when they differ only in the source link](../design.md#two-systems-are-equal-when-they-differ-only-in-the-source-link).
-A machine with a difference got a different service configuration. The most
-common cause is a setting that clan merged and flops replaced.
+Otherwise, read the difference with `nix-diff`. Two causes are known:
+
+- A setting that clan merged and flops replaced. The service's configuration
+	changed. Restate the setting per machine.
+- The order of a list option, such as `systemd.tmpfiles.rules`. flops adds
+	the service's modules where the machine imports
+	`flops.externalModules.<machine>`, and clan added them at another place in
+	the module list, so the definitions of a list merge in another order. The
+	generated file then has the same lines in another order. `nix-diff`
+	names the derivation that differs, for example `nixos-tmpfiles.d`.
+	Compare the sorted text of its two versions:
+
+	```console
+	$ text() { nix derivation show "$1" | jq -r '.derivations[].structuredAttrs.text'; }
+	$ diff <(text "$before" | sort) <(text "$after" | sort) && echo same lines
+	same lines
+	```
+
+	When the sorted lines on both sides are equal, the move changed only the
+	order. The changed file still changes the restart trigger of
+	`systemd-tmpfiles-resetup.service`.
