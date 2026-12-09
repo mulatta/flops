@@ -1,0 +1,231 @@
+# Fleet
+
+Status: design. Nothing described here is implemented yet.
+
+The fleet module declares your machines, their tags, and the services that
+span machines. flops evaluates it once and produces the machine
+configurations, a module per external machine, the data that the CLI reads,
+and checks.
+
+## Entry points
+
+Both entry points take the same fleet modules and produce the same outputs.
+
+With flake-parts:
+
+```nix
+{
+	outputs = inputs@{ flake-parts, ... }:
+		flake-parts.lib.mkFlake { inherit inputs; } {
+			imports = [ inputs.flops.flakeModules.default ];
+			flops.imports = [ ./flops.nix ];
+		};
+}
+```
+
+`flops = ./flops.nix;` works too. The flake-parts module declares
+`flake.darwinConfigurations` with its type only, so it merges with the
+declaration of nix-darwin's or clan's flake module. It adds `flops.checks` to
+`checks`.
+
+Without flake-parts:
+
+```nix
+{
+	outputs = inputs:
+		inputs.flops.lib.fleet {
+			inherit inputs;
+			modules = [ ./flops.nix ];
+		};
+}
+```
+
+`flops.lib.fleet` returns an attribute set of flake outputs. When your flake
+defines other outputs with the same names, merge each output by key, for
+example `nixosConfigurations = fleet.nixosConfigurations // mine;`. A
+top-level `//` replaces a whole output. Add `flops.checks` to your `checks`
+yourself.
+
+| Argument of `flops.lib.fleet` | Type | Meaning |
+|---|---|---|
+| `inputs` | attribute set | The flake's inputs, including `self` |
+| `modules` | list of fleet modules | The fleet declaration |
+
+## Fleet module
+
+A fleet module is a module of class `flops.fleet`. By convention it lives in
+`flops.nix` at the root of the repository.
+
+```nix
+{
+	tags.server = "Runs services that other machines use.";
+
+	machines.web1 = {
+		class = "nixos";
+		system = "x86_64-linux";
+		targetHost = "root@web1.example";
+		tags = [ "server" ];
+		modules = [ ./machines/web1 ];
+	};
+
+	machines.laptop = {
+		class = "darwin";
+		system = "aarch64-darwin";
+		modules = [ ./machines/laptop ];
+	};
+
+	services.monitoring = {
+		module = ./services/monitoring;
+		roles.server.machines.web1 = { };
+		roles.agent.tags = [ "nixos" ];
+	};
+}
+```
+
+### Top-level options
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `tags.<name>` | string | none | Declares a tag, with a one-line description |
+| `machines.<name>` | machine | none | See [Machines](#machines) |
+| `services.<name>` | service instance | none | See [Service instances](#service-instances) |
+| `nixpkgs` | flake | `inputs.nixpkgs` | Provides `lib.nixosSystem` |
+| `nix-darwin` | null or flake | `inputs.nix-darwin`, or `null` when the input does not exist | Provides `lib.darwinSystem`. Required when a machine has `class = "darwin"`. |
+| `specialArgs` | lazy attribute set of raw values | `{ inherit inputs self; }` | Passed to every generated configuration. flops replaces `self`, and `inputs.self`, with a copy that has no fetch metadata. See [Fetch metadata](#fetch-metadata). |
+| `confirmTimeout` | positive integer | `120` | Seconds that `flops apply` waits for confirmation before it rolls back |
+
+## Machines
+
+The attribute name is the machine name. The CLI uses the same name.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `class` | `"nixos"` or `"darwin"` | required | The platform |
+| `system` | string | required | The platform string, for example `x86_64-linux`. flops sets `nixpkgs.hostPlatform` to it with `lib.mkDefault`. |
+| `targetHost` | null or string | `null` | `user@host` for SSH. `null` means the machine that runs the CLI. |
+| `tags` | list of declared tags | `[ ]` | See [Tags](#tags) |
+| `modules` | list of modules | `[ ]` | The machine's own configuration |
+| `confirmTimeout` | positive integer | the top-level `confirmTimeout` | Overrides the default for this machine |
+| `external` | boolean | `false` | The configuration is built outside flops. See [Configurations built elsewhere](#configurations-built-elsewhere). |
+| `attrPath` | list of strings | `[ "nixosConfigurations" <name> ]` or `[ "darwinConfigurations" <name> ]` | Where the CLI finds the configuration in the flake |
+
+## Tags
+
+A machine's `tags` accepts declared tags only. A role's `tags` and the CLI's
+`@tag` accept declared tags and these built-in tags, which flops computes
+from each machine's class:
+
+| Tag | Machines |
+|---|---|
+| `all` | Every machine |
+| `nixos` | Every machine with `class = "nixos"` |
+| `darwin` | Every machine with `class = "darwin"` |
+
+Evaluation fails when:
+
+- A fleet module declares a built-in tag.
+- A machine lists a built-in tag or an undeclared tag.
+- A role names a tag that is neither declared nor built in.
+
+A declared tag that no machine has is a warning.
+
+## Service instances
+
+The attribute name is the instance name. An instance applies one service
+module to the machines that its roles select.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `module` | path or service module | required | The service module. Its format is in [Service module](service.md). |
+| `roles.<role>.machines.<machine>.settings` | lazy attribute set of anything | `{ }` | Puts the machine in the role, with settings for this machine |
+| `roles.<role>.tags` | list of tags | `[ ]` | Puts every machine with one of these tags in the role |
+| `roles.<role>.exclude` | list of machine names | `[ ]` | Removes these machines from the role |
+| `roles.<role>.settings` | lazy attribute set of anything | `{ }` | Settings for every machine in the role |
+
+A machine is in a role when `machines` names it or `tags` matches it, and
+`exclude` does not name it. Evaluation fails when `machines` or `exclude`
+names a machine that the fleet does not declare.
+
+flops merges the settings of a machine in a role from three layers:
+
+1. The option defaults of the role's `interface` in the service module.
+2. `roles.<role>.settings`, at the priority of `lib.mkDefault`.
+3. `roles.<role>.machines.<machine>.settings`, at normal priority.
+
+The priority applies per option. A machine that defines an option replaces the
+role's whole value for that option, including an `attrsOf` or a list:
+
+| Role settings | Machine settings | Result |
+|---|---|---|
+| `{ labels.env = "prod"; targets = [ "a" ]; }` | `{ labels.rack = "r1"; targets = [ "b" ]; }` | `{ labels.rack = "r1"; targets = [ "b" ]; }` |
+| `{ labels.env = "prod"; port = 80; }` | `{ port = 8080; }` | `{ labels.env = "prod"; port = 8080; }` |
+
+## Outputs
+
+| Output | Content |
+|---|---|
+| `nixosConfigurations.<machine>` | For each machine with `class = "nixos"` and `external = false`: `nixpkgs.lib.nixosSystem` with the machine's `modules`, the machine module, `flops.flake`, the modules that the machine's services contribute, and `specialArgs` |
+| `darwinConfigurations.<machine>` | The same for `class = "darwin"`, with `nix-darwin.lib.darwinSystem` |
+| `flops.externalModules.<machine>` | For each machine with `external = true`: one module of the machine's class with the machine module, `flops.flake`, and the service modules |
+| `flops.data` | Plain data for the CLI: machines with `class`, `system`, `targetHost`, `tags`, `external`, `attrPath`, and `confirmTimeout`; declared tags; and the machine names in every role. It contains no configuration and no module. |
+| `flops.checks.<system>` | Derivations that fail when a check in [Checks](#checks) fails |
+
+Each output is computed per machine on demand. Evaluating one machine does not
+evaluate the service modules of other machines.
+
+`flops.data` and `flops.externalModules` read only the fleet declaration. They
+never read a machine configuration. Machine configurations depend on the
+fleet, and the fleet does not depend on them.
+
+## Fetch metadata
+
+The `self` that generated configurations receive has no `rev`, `shortRev`,
+`dirtyRev`, `dirtyShortRev`, `revCount`, `lastModified`, or
+`lastModifiedDate`. These values depend on how the flake was fetched, and a
+module that reads them would make the system path depend on it.
+`self.outPath`, `self.narHash`, `self.inputs`, and the flake's outputs stay.
+
+External machines receive whatever `self` the other tool passes.
+
+## Configurations built elsewhere
+
+Set `external = true` for a machine whose configuration another tool builds,
+for example clan. flops then produces no configuration for the machine. Import
+`flops.externalModules.<machine>` into the configuration that the other tool
+builds.
+
+With clan, one line imports the module into every external machine:
+
+```nix
+clan.machines = lib.mapAttrs (_: module: { imports = [ module ]; }) self.flops.externalModules;
+```
+
+The CLI evaluates the configuration at `attrPath`.
+
+## Checks
+
+These checks read machine configurations, so they live in
+`flops.checks.<system>` and never run while `flops.data` or
+`flops.externalModules` is evaluated. `flops.checks` fails when:
+
+- An external machine has no configuration at its `attrPath`.
+- An external machine's configuration has `flops.flake = null`, because it
+  does not import `flops.externalModules.<machine>`.
+- An external machine's configuration has a class that differs from the
+  machine's `class`.
+- A configuration's final `nixpkgs.hostPlatform` differs from the machine's
+  `system`.
+
+Every system in `flops.checks` shares one evaluation of the fleet.
+
+Unknown tags, unknown machine names, and violated service constraints are not
+checks. They fail evaluation, as [Tags](#tags) and
+[Service module](service.md#manifest) describe.
+
+## Planned
+
+| Feature | Meaning |
+|---|---|
+| `machines/<name>/configuration.nix` | Added to `modules` when the file exists |
+| `flops.nix` | Imported by the flake-parts module when the file exists |
+| Shared package sets | One import of nixpkgs per system, shared by every machine of that system |

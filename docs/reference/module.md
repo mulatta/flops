@@ -1,0 +1,97 @@
+# Machine module
+
+Status: design. Nothing described here is implemented yet.
+
+The machine module adds the `flops.*` options to a NixOS or nix-darwin
+configuration. Both platforms use the same options.
+
+| Platform | Module | `_class` |
+|---|---|---|
+| NixOS | `inputs.flops.nixosModules.default` | `"nixos"` |
+| nix-darwin | `inputs.flops.darwinModules.default` | `"darwin"` |
+
+The module system rejects a module whose `_class` differs from the
+configuration's class.
+
+You do not import the machine module yourself when you use the
+[fleet](fleet.md). The fleet imports it into every machine and sets
+`flops.flake`.
+
+## Options
+
+| Option | Type | Default | Effect |
+|---|---|---|---|
+| `flops.flake` | null or `types.raw` | `null` | The flake that builds this system. While it is `null`, the module changes nothing. |
+| `flops.source.enable` | boolean | `true` | Link the source of `flops.flake` at `$out/flake` in the system. |
+| `flops.inputs.enable` | boolean | `true` | Write `$out/flops/inputs.json` from the `flake.lock` of `flops.flake`. |
+| `flops.model` | read-only submodule | computed | The model of this system that the CLI compares. See [Model](#model). |
+
+`types.raw` keeps the flake as one definition that the module system neither
+merges nor evaluates. Define `flops.flake` in one module only.
+
+## What each option produces
+
+### `flops.source.enable`
+
+The module appends one line to `system.systemBuilderCommands`:
+
+```sh
+ln -s /nix/store/<hash>-source $out/flake
+```
+
+The CLI's comparison treats this exact line as the only allowed difference
+between two systems that differ in source. See
+[design](../design.md#two-systems-are-equal-when-they-differ-only-in-the-source-link).
+
+`system.systemBuilderCommands` is an internal option in both NixOS and
+nix-darwin. The flops test suite builds a system on each platform and checks
+the link.
+
+On a running system, `/run/current-system/flake` is the source tree of the
+running system. On NixOS, `/run/booted-system/flake` is the source tree of the
+booted system. nix-darwin has no `/run/booted-system`. The store copy of the
+source has no `.git` directory.
+
+### `flops.inputs.enable`
+
+The module reads `flake.lock` from the source of `flops.flake` with
+`lib.importJSON`. It lists each input of the root node, follows `follows`
+references, and copies the `locked` attributes. It does not read
+`flops.flake.inputs`, because Nix gives a relative path input the metadata of
+the root flake. The format is in
+[Files on the machine](files.md#inputsjson).
+
+## Model
+
+`flops.model` is plain data that the CLI reads with an evaluation. Reading it
+builds nothing: every string in it has its store path context discarded.
+
+| Attribute | Type | Content |
+|---|---|---|
+| `class` | `"nixos"` or `"darwin"` | The platform |
+| `units.<name>.textHash` | string | The SHA-256 of `systemd.units.<name>.text`. Two systems differ in a unit when this hash differs. |
+| `units.<name>.restartIfChanged` | null or boolean | From `systemd.services.<name>`. `null` for a unit that is not a service. |
+| `units.<name>.reloadIfChanged` | null or boolean | The same |
+| `units.<name>.stopIfChanged` | null or boolean | The same |
+| `units.<name>.wantedBy` | list of strings | From the unit's options |
+| `firewall.enable` | boolean | `networking.firewall.enable` |
+| `firewall.tcp`, `firewall.udp` | list of ports | `allowedTCPPorts` and `allowedUDPPorts` |
+| `firewall.tcpRanges`, `firewall.udpRanges` | list of `{ from, to }` | `allowedTCPPortRanges` and `allowedUDPPortRanges` |
+| `firewall.interfaces.<name>` | the four lists above | The per-interface settings |
+| `firewall.unmodeled` | list of strings | The names of raw rule options that are not empty: `extraCommands`, `extraInputRules`, `extraForwardRules`, and the raw nftables ruleset. A port opened there is not in the lists. |
+| `vhosts` | list of strings | The nginx virtual host names, with their aliases |
+| `stateDirs` | list of strings | The `StateDirectory=` values, and the paths under `/var/lib` in `systemd.tmpfiles.settings` |
+
+The model covers units that NixOS options declare. Units that come only from
+`systemd.packages` are not in it. `systemd.tmpfiles.rules` strings are not
+parsed.
+
+On nix-darwin in v0, `units`, `firewall`, `vhosts`, and `stateDirs` are empty.
+
+## Platform differences
+
+| | NixOS | nix-darwin |
+|---|---|---|
+| Source link | `system.systemBuilderCommands` | `system.systemBuilderCommands` |
+| `/run/booted-system` | Created at boot | Does not exist |
+| Model | Complete | `class` only |

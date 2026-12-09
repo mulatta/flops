@@ -1,0 +1,400 @@
+# flops design
+
+Status: design. Nothing described here is implemented yet.
+
+This document explains why flops works the way it does. The exact options,
+commands, and formats are in the [reference](reference/).
+
+## What flops answers
+
+flops answers three questions about machines built from a Nix flake:
+
+1. What runs on the machine now?
+2. What changes if you deploy a given revision?
+3. How do we know?
+
+It then deploys and rolls back on the basis of those answers.
+
+The third question shapes the rest of the design. Every value flops prints
+carries the kind of evidence behind it:
+
+| Evidence | Meaning | Example |
+|---|---|---|
+| computed | Evaluation or a derivation comparison produced the value. Anyone with the flake gets the same value. | The units whose text a commit changes |
+| observed | The machine reported the value. It is only as good as the machine's word. | The path of `/run/current-system`, the failed units, a restart prediction |
+| proven | A checker showed the property for every input. | Reserved. No checker exists in v0. |
+
+A store path is a hash of what went into it, so anyone who evaluates the
+commit again can check the step from a commit to a path. Nobody can check the
+step from a path to "this is what runs" in the same way.
+`/run/current-system` is a symlink that the activation script writes, and
+systemd may still run units that an older generation started. flops keeps the
+two kinds of claim apart, so that you can see which part of an answer you could
+recheck yourself.
+
+## Parts
+
+flops has three parts. Each part owns different data.
+
+| Part | Owns | Runs |
+|---|---|---|
+| Fleet (`flops.nix`) | The machines, how to reach them, their tags, their configurations, and the services that span machines | Once per flake evaluation |
+| Machine module (`flops.*` in each configuration) | What a system carries about itself: its source, its locked inputs, and a model of its units and ports | Inside each NixOS or nix-darwin evaluation |
+| CLI (`flops`) | Comparisons across evaluations, everything that needs the machine, plans, and the ledger | On your workstation, over SSH |
+
+The boundary between the flake and the CLI follows one rule. A check that the
+fleet declaration or one evaluation of one commit can answer belongs in the
+flake: an evaluation error, an assertion, a `system.checks` entry, or a flake
+check. A check that needs two evaluations or the machine itself belongs in the
+CLI.
+
+## The fleet builds the configurations
+
+The fleet declares each machine with its own modules, and flops builds the
+configuration with `nixosSystem` or `darwinSystem`. clan works the same way.
+
+The alternative was to let you build the configurations and have each one
+import the modules that the fleet produces. That design has three problems:
+
+- **The list of machines lives in two places.** A machine in
+  `nixosConfigurations` that the fleet does not declare is invisible to flops.
+- **A missing import fails silently.** A configuration that does not import
+  its fleet module still evaluates and builds. It has no source link and no
+  services, and only a check finds the omission.
+- **The fleet and the configurations refer to each other.** The fleet needs
+  the configuration to find it, and the configuration needs the fleet for its
+  modules. The reference works through lazy evaluation only. A check that
+  reads the configuration while the fleet computes the modules becomes a
+  cycle.
+
+When flops builds the configurations, the fleet is the only list of machines,
+and dependencies point one way: the configurations depend on the fleet.
+`flops.data` and `flops.externalModules` read only the fleet declaration. The checks
+that read configurations live in `flops.checks`, apart from the data that the
+configurations need.
+
+A fleet still has to work while another tool builds the configurations. A fleet
+that clan builds moves to flops in steps. For such a machine, you set
+`external = true` and import `flops.externalModules.<machine>` into the
+configuration that the other tool builds. Services can then move from clan to
+flops one at a time, and clan keeps the machine construction and the secrets
+until the last step.
+
+Machine modules are explicit. `machines.<name>.modules` lists them, and flops
+reads no directory by convention in v0. A path convention is a contract that
+the code does not show. Reading `machines/<name>/configuration.nix`
+automatically is planned, and the file will join the same `modules` list.
+
+## The fleet is a module
+
+The fleet is evaluated with `lib.evalModules` and the class `flops.fleet`, so
+`flops.nix` is a module. Both entry points evaluate the same modules:
+`flops.flakeModules.default` for flake-parts and `flops.lib.fleet` without it.
+Your fleet file does not change when you change the entry point.
+
+A fleet produces several top-level outputs: `nixosConfigurations`,
+`darwinConfigurations`, and `flops`. With `flops.lib.fleet`, you merge them
+with your other outputs by hand. The flake-parts module declares
+`flake.darwinConfigurations`, which flake-parts itself does not declare, and
+adds `flops.checks` to `checks`. It is the convenient entry point for flakes
+that already use flake-parts.
+
+The module system adds little to an evaluation. A prototype fleet of six
+machines and nine service instances took 12,000 function calls and about 6 ms
+to evaluate. A NixOS configuration takes several seconds. flops therefore uses
+the module system for the fleet, and evaluates machines with
+[iets](https://github.com/numtide/iets).
+
+## The fleet decides what it can decide
+
+A role that selects machines by a misspelled tag selects nothing. The
+configurations still evaluate and build, and the service is missing on every
+machine it should run on. A warning is too weak for that outcome, and so is a
+flake check that a flake can forget to run.
+
+Everything that the fleet declaration alone decides therefore fails
+evaluation of `flops.data` and of the machine configurations:
+
+- A tag that is neither declared nor built in.
+- A machine name in a role's `machines` or `exclude` that the fleet does not
+  declare.
+- A violated `manifest.constraints` of a service.
+
+Computing role membership reads only the fleet declaration. It needs no
+configuration, so these errors cannot form a cycle. Only the checks that read a
+configuration, such as the class of an external machine, live in
+`flops.checks`.
+
+Tags cannot be computed. Every "all machines except one" case is a role with
+`tags` and `exclude`, so each machine's `tags` list is the only place that
+assigns tags. The built-in tags `all`, `nixos`, and `darwin` come from each
+machine's class, and a machine cannot list them.
+
+## Services are clan services with three changes
+
+A flops service has the shape of a clan service: roles, an interface for the
+role's settings, a function that returns a module for each machine in the role,
+and constraints on the number of machines. Three things differ:
+
+- **Settings layer by priority.** Role settings enter at the priority of
+  `lib.mkDefault`, so a machine's own settings override them without
+  `lib.mkForce`. The priority applies per option. When a machine defines one
+  key of an `attrsOf` option, the role's whole value for that option drops out.
+  A clan service merges the two, so a moved service may need its settings
+  restated per machine.
+- **The service sees only the fleet.** A service gets the names, classes,
+  tags, and settings of the machines in each role. It cannot read another
+  machine's configuration in v0. Reading values from another configuration is
+  planned, the same way that colmena's `nodes` argument works.
+- **Service modules declare `_class = "flops.service"`.** The module system
+  checks the class only when both sides name one, so flops also checks it
+  explicitly when it loads a service module.
+
+## The system carries its source
+
+The machine module links the flake source into the system.
+`/run/current-system/flake` is the tree that produced the running system, and
+`/run/booted-system/flake` is the tree that produced the booted one on NixOS.
+The link is part of the closure, so the hash of the system path binds the
+system to its source.
+
+Two other designs were considered.
+
+**The revision in the path.** srvos writes the metadata of the flake that
+built the system into a telegraf input when `srvos.flake = self`. The
+metadata includes `rev`, `lastModified`, and `narHash`. It depends on how the
+flake was fetched, not on what the flake contains. A `git+file:` fetch has a
+`rev` and the commit time. A `path:` fetch has no `rev`, and it takes
+`lastModified` from file times. `clan machines update` evaluates the flake from
+a bare store path, which Nix treats as `path:`. The same commit therefore gave
+one system path in CI and a different one in a clan deploy. In the fleet where
+this was measured, most series of the metric reported `rev` as null, because
+the deploys went through clan.
+
+**A ledger only.** The system carries nothing, and a record on the machine maps
+each generation to a commit. The system path then stays independent of the
+commit, but the link between source and system is a record that can be
+missing or wrong.
+
+The source link has two costs:
+
+- Every commit produces a new toplevel for every machine, including a commit
+  that changes only documentation.
+- The whole flake source is on every machine.
+
+Comparing systems with the source masked removes the first cost, as the next
+section describes. The second cost is accepted. A flake that holds material
+that must not reach every machine should turn off `flops.source.enable`.
+
+The source link records no commit. A store copy of the source has no `.git`.
+To name the commit, search the repository for commits whose tree gives the
+same source, or read the ledger.
+
+The link uses `system.systemBuilderCommands`, which is an internal option in
+both NixOS and nix-darwin. srvos and other projects use it too. The flops test
+suite builds a NixOS and a nix-darwin system with the link and checks the link
+in the output, so a change to the option fails the suite.
+
+v0 adds no flake registry entry for the source. A registry entry of type
+`path` that points at the `/run/current-system/flake` symlink fails with
+"is a symlink" on Nix 2.36, and an entry that points at the store path changes
+the registry file with every commit. Evaluate the source by its path instead:
+`nix eval /run/current-system/flake#…`.
+
+## Two systems are equal when they differ only in the source link
+
+With the source link, a commit that changes only documentation still changes
+the toplevel. flops compares the toplevel derivations with `iets diff --json`,
+which leaves out each derivation's own output paths. Two systems are equal
+modulo source when all of these conditions hold:
+
+1. The toplevel derivations have no differing input derivations.
+2. The input sources differ only by one `-source` path that replaces another.
+3. The builder, the arguments, and the outputs are the same.
+4. The environment or the structured attributes differ only in the one line
+   that the machine module adds, `ln -s <source> $out/flake`, and in that line
+   only by the source path.
+
+A difference anywhere else at the root makes the systems unequal. A module
+that copies a file from the source into the toplevel, for example
+`cp ${self}/banner $out/banner`, adds another use of the source path, and a
+change to that file is a real change.
+
+The rule applies at the root only. When a module puts the flake source inside a
+unit, the unit's derivation differs and condition 1 fails. That result is
+correct. The source is then part of the unit, and the unit changes with every
+commit.
+
+The rule was tested on a NixOS and a nix-darwin system. Each system was built
+from two trees that differ in one README line:
+
+- The derivation comparison reported equal modulo source.
+- The built outputs differed only in the `flake` link, once each file's own
+  output path was masked.
+- `switch-to-configuration dry-activate` on the running NixOS machine reported
+  no unit to stop, restart, reload, or start.
+
+## Paths must not depend on how the flake was fetched
+
+A system path must be the same whether the flake comes from a git checkout,
+from a forge, or from a store copy of the same tree. Otherwise a CI cache and a
+deploy disagree about the same commit.
+
+The machine module therefore never puts the metadata of the flake itself into
+the system:
+
+- `inputs.json` is read from `flake.lock`. The metadata that Nix attaches to a
+  relative path input is the root flake's own metadata, so flops does not use
+  it.
+- The fleet passes the machines it builds a `self` without `rev`, `shortRev`,
+  `dirtyRev`, `dirtyShortRev`, `revCount`, `lastModified`, and
+  `lastModifiedDate`. A module cannot read fetch metadata by accident. Machines
+  with `external = true` are not covered.
+- The source link depends on the content of the source only.
+
+`path:` of a working directory is outside this contract. Nix copies
+everything in the directory, including `.git`, untracked files, and ignored
+files, so the source differs from the git tree. The CLI warns when the flake
+reference is such a path.
+
+The CLI evaluates each machine at the attribute path that the fleet records,
+`nixosConfigurations.<name>` or `darwinConfigurations.<name>`. The same path
+and the same source give the same derivation, so a CI build of that
+configuration is a cache hit for the deploy.
+
+## Observed systems are resolved through their source
+
+`current`, `booted`, and `gen:N` name an output path on the machine. A path
+has no derivation and no model by itself. flops resolves it:
+
+1. Read the `flake` link inside the path on the machine.
+2. Copy that source to the workstation.
+3. Evaluate the machine's configuration from that source.
+4. Accept the result only when its output path equals the observed path
+   exactly.
+
+The derivation and the model of an accepted result are computed. The claim
+that this path runs on the machine stays observed. A path without a `flake`
+link, or one whose evaluation gives another path, has no model, and flops
+reports the comparison as unknown.
+
+The ledger works the same way. A ledger line names a revision. flops evaluates
+that revision and accepts it only when the output path equals the running path
+exactly. Equality modulo source is not enough here, because two trees that
+differ in one README line are equal modulo source and still different commits.
+
+## Plans bind to the machine
+
+`flops plan` writes a plan, and `flops apply` runs that plan and nothing else.
+A plan records what it was computed against: the machine's host key, the
+current system, the target of the system profile, the mode, and the restart
+prediction. `flops apply` reads them again and refuses the plan when any of
+them changed. It refuses when a second dry activation predicts something else,
+instead of comparing the set of active units, which changes with every SSH
+login.
+
+Two observations led to this design:
+
+- **An implicit comparison target gives a wrong answer that looks right.** A
+  dry activation against the prefetched `/run/next-system` was once read as a
+  prediction for a merged commit. The prefetched system came from an older
+  commit. flops has no implicit targets, and every output names both sides.
+- **A restart prediction depends on the machine.**
+  `switch-to-configuration` decides from the old units, the new units, and the
+  units that are active at that moment. Activation scripts can also start
+  units. A prediction is therefore observed, and it is valid only for the
+  machine state that it was made against.
+
+Making a plan runs `switch-to-configuration dry-activate`, which needs root on
+the machine and runs the dry-activation scripts of the target system. A plan
+is therefore not a privilege boundary. It is a review step for people and
+agents who already hold the right to deploy: the plan shows what would happen,
+and only an approved plan runs.
+
+The plan also registers a temporary GC root for the target path on the
+machine, so that the path survives until `apply` finishes.
+
+## Apply confirms before it commits
+
+`flops apply` runs in a transient systemd unit on the machine, independent of
+the SSH session. The unit:
+
+1. Takes a lock for the machine, so that a second apply waits or fails.
+2. Checks the plan's bindings.
+3. Activates the target with `switch-to-configuration test`. The profile and
+   the boot entry stay unchanged.
+4. Waits `confirmTimeout` seconds for a confirmation that carries this
+   deploy's token.
+5. On confirmation, sets the system profile and runs
+   `switch-to-configuration boot`. Without one, activates the previous system
+   again.
+6. Writes the result to the ledger and releases the lock.
+
+The CLI confirms over a new SSH connection with connection sharing off. A
+master connection that survived the switch does not prove that the machine
+still accepts logins.
+
+Activating first and committing after confirmation matters when the machine
+hangs during the wait. A reboot then boots the previous generation, because
+the boot entry still points at it. The ledger has a start line for the deploy,
+so the interrupted deploy leaves a trace.
+
+The unit runs a script that uses only the tools of the target system. No flops
+binary has to be built for the machine's platform or copied to it.
+
+deploy-rs implements a similar confirmation and had two failures that this
+design avoids:
+
+- In deploy-rs issue 411, the cancel file was created before `deactivate()`
+  ran. The waiting process exited, the SSH session closed, and the close
+  killed the rollback.
+- A canary file from a timed-out deploy stayed behind, and a retry of the
+  same closure confirmed early and then rolled back. Pull request 415 fixed
+  it.
+
+Each flops deploy has its own token, so a file left by an earlier deploy
+cannot confirm a later one.
+
+v0 deploys NixOS machines only. nix-darwin has no `switch-to-configuration`,
+no dry activation, and no systemd, so `plan`, `apply`, `rollback`, and
+`verify` refuse a darwin machine.
+
+## The ledger
+
+The machine keeps `/var/lib/flops/ledger.jsonl`. Each deploy writes a start
+line and a result line. The ledger names the commit, which the source link
+cannot do.
+
+`apply` also records what `verify` needs: the prediction, and the
+`InvocationID` of every unit before and after the switch. A unit restarted
+when its `InvocationID` changed. `verify` reads both records by deploy id, so
+it works from any workstation and after the plan file is gone.
+
+The ledger is observed evidence. A deploy that bypasses flops leaves no line,
+and a deploy from a dirty tree names no commit that anyone can reproduce.
+
+## What flops takes from other tools
+
+| Tool | Taken | Not taken |
+|---|---|---|
+| clan | Machine construction from a fleet declaration. Service instances with roles, a settings interface, and constraints. Built-in tags for each class. | Secret generation and storage. Exports keyed by scope strings. Computed tags. |
+| deploy-rs | Rollback when the new generation is not confirmed. Checks that a library gives to the flake. Several profiles per machine, later, for Home Manager. | Its rollback implementation. |
+| colmena | Tags and `@tag` selection. Refusing a deploy that names no machine. Separate goals for switch, boot, and test. Ad hoc queries across the fleet, later. | Evaluating every machine in one process. |
+| flakelet | Building an artifact separately from activating it. Holding an artifact that failed, so that a retry does not restart a working service. Health probes as units. Exit code 75 for network failures. | Per-service deploys. flakelet support is planned. |
+
+None of these tools records where a running system came from, and none
+compares a prediction with what happened. Those two features are why flops
+exists.
+
+## Out of scope
+
+- Monitoring. flops writes files on the machine in documented formats, and
+  your monitoring reads them.
+- Secrets. Keep them in clan vars, sops-nix, or agenix.
+- Building and CI. flops evaluates. Builds come from your cache or your
+  builder.
+- Whether a service behaves correctly. The service's own VM tests check that.
+- Deploys to nix-darwin, per-service deploys, and flakelet. All three are
+  planned.
+- Formal verification. The `proven` evidence level is reserved for it, and the
+  firewall is the planned first target.
