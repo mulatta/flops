@@ -239,7 +239,7 @@ A machine is in `changed` when its two systems are not equal modulo source.
 | `mode` | `"switch"`, `"boot"`, or `"test"` |
 | `from` | The machine's `current` when the plan was made. `generation` is the newest profile generation with that path. |
 | `to` | A [system reference](#system-references) |
-| `bound.hostKey` | The SHA256 fingerprint of the machine's `/etc/ssh/ssh_host_ed25519_key.pub` when the plan was made |
+| `bound.hostKey` | The SHA256 fingerprint of the host key that `ssh` verified when the plan was made, or `null` for a machine whose `targetHost` is `null` |
 | `bound.current` | The machine's `/run/current-system` when the plan was made |
 | `bound.profile` | The store path that the system profile resolves to when the plan was made, or `null` when the machine has no system profile |
 | `bound.gcRoot` | The temporary GC root that keeps `to.out` on the machine until `apply` ends. Its name is the name of `to.out`, so a second plan to the same target reuses it. |

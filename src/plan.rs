@@ -15,7 +15,7 @@ pub enum Mode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bindings {
-    pub host_key: String,
+    pub host_key: Option<String>,
     pub current: String,
     pub profile: Option<String>,
     pub gc_root: String,
@@ -67,7 +67,19 @@ pub fn predict(text: &str) -> Prediction {
     prediction
 }
 
-pub fn parse(out: &str, text: &str) -> Result<Reading, String> {
+pub fn host_key(stderr: &str) -> Option<String> {
+    stderr
+        .lines()
+        .filter_map(|line| {
+            (line.strip_prefix("debug1: Server host key: "))
+                .or_else(|| line.strip_prefix("debug1: Server host certificate: "))
+        })
+        .flat_map(str::split_whitespace)
+        .find(|word| word.starts_with("SHA256:"))
+        .map(|word| word.trim_end_matches(',').to_string())
+}
+
+pub fn parse(out: &str, host_key: Option<String>, text: &str) -> Result<Reading, String> {
     let sections = Sections::new(text);
     let dry_activate = sections.get("dry-activate")?;
     if sections.has("dry-activate-failed") {
@@ -76,12 +88,9 @@ pub fn parse(out: &str, text: &str) -> Result<Reading, String> {
             dry_activate.trim_end()
         ));
     }
-    let host_key = (sections.get("host-key")?.split_whitespace())
-        .find(|word| word.starts_with("SHA256:"))
-        .ok_or("the reply has no SHA256 host key fingerprint")?;
     Ok(Reading {
         bindings: Bindings {
-            host_key: host_key.to_string(),
+            host_key,
             current: machine::readlink(sections.get("current")?).ok_or("current has no target")?,
             profile: machine::readlink(sections.get("profile")?),
             gc_root: gc_root(out),
@@ -101,7 +110,6 @@ pub fn script(out: &str) -> String {
     format!(
         r#"s() {{ printf '@flops %s\n' "$1"; }}
 [ "$(id -u)" = 0 ] || {{ echo "flops plan needs root on the machine" >&2; exit 1; }}
-s host-key; ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub || exit 1
 s current; readlink /run/current-system
 s profile; readlink -f /nix/var/nix/profiles/system
 s gc-root; mkdir -p {GC_ROOTS} && nix-store --realise {out} --add-root {root} || exit 1
@@ -111,8 +119,19 @@ s dry-activate; {switch} dry-activate 2>&1 || {{ status=$?; s dry-activate-faile
 }
 
 pub fn read(name: &str, machine: &Machine, out: &str, verbose: bool) -> Result<Reading, Error> {
-    let text = machine::session(name, machine, &script(out), verbose)?;
-    parse(out, &text).map_err(|e| Error::flops("tool-failed", format!("{name}: {e}")))
+    let options = ["-v", "-o", "ControlPath=none"];
+    let reply = machine::session(name, machine, &options, &script(out), verbose)?;
+    let host_key = match (&machine.target_host, host_key(&reply.stderr)) {
+        (Some(host), None) => {
+            return Err(Error::flops(
+                "tool-failed",
+                format!("{name}: ssh -v reported no host key fingerprint for {host}"),
+            ));
+        }
+        (_, key) => key,
+    };
+    parse(out, host_key, &reply.stdout)
+        .map_err(|e| Error::flops("tool-failed", format!("{name}: {e}")))
 }
 
 #[cfg(test)]
@@ -125,8 +144,7 @@ mod tests {
 
     fn reply(dry_activate: &str) -> String {
         format!(
-            "@flops host-key\n256 {KEY} root@web1 (ED25519)\n\
-             @flops current\n{CURRENT}\n\
+            "@flops current\n{CURRENT}\n\
              @flops profile\n{CURRENT}\n\
              @flops gc-root\n\
              @flops dry-activate\n{dry_activate}"
@@ -169,13 +187,14 @@ would stop the following user units: g.service
     fn a_reading_binds_the_host_key_current_profile_and_gc_root() {
         let reading = parse(
             OUT,
+            Some(KEY.into()),
             &reply("would restart the following units: a.service\n"),
         )
         .unwrap();
         assert_eq!(
             reading.bindings,
             Bindings {
-                host_key: KEY.into(),
+                host_key: Some(KEY.into()),
                 current: CURRENT.into(),
                 profile: Some(CURRENT.into()),
                 gc_root:
@@ -197,15 +216,31 @@ would stop the following user units: g.service
     #[test]
     fn a_machine_without_a_profile_binds_none() {
         let text = reply("").replace(&format!("@flops profile\n{CURRENT}\n"), "@flops profile\n");
-        assert_eq!(parse(OUT, &text).unwrap().bindings.profile, None);
+        assert_eq!(parse(OUT, None, &text).unwrap().bindings.profile, None);
     }
 
     #[test]
-    fn a_reply_without_a_host_key_or_with_a_failed_dry_activation_is_an_error() {
-        let text = reply("").replace(&format!("256 {KEY} root@web1 (ED25519)\n"), "");
-        assert!(parse(OUT, &text).unwrap_err().contains("host key"));
+    fn the_host_key_is_the_one_ssh_verified() {
+        let key = |stderr: &str| host_key(stderr);
+        assert_eq!(
+            key(&format!(
+                "debug1: kex: algorithm: x\ndebug1: Server host key: ssh-ed25519 {KEY}\n"
+            )),
+            Some(KEY.into())
+        );
+        assert_eq!(
+            key(&format!(
+                "debug1: Server host certificate: ssh-ed25519-cert-v01@openssh.com {KEY}, serial 0 ID \"web1\" CA ssh-ed25519 SHA256:BBBB valid forever\n"
+            )),
+            Some(KEY.into())
+        );
+        assert_eq!(key("debug1: Connecting to web1 port 22.\n"), None);
+    }
+
+    #[test]
+    fn a_failed_dry_activation_is_an_error_with_its_output() {
         let text = reply("activation script failed\n@flops dry-activate-failed\n1\n");
-        let error = parse(OUT, &text).unwrap_err();
+        let error = parse(OUT, None, &text).unwrap_err();
         assert!(error.contains("activation script failed"), "{error}");
     }
 

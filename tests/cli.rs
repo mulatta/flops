@@ -13,6 +13,9 @@ struct Repo {
 const SSH: &str = r#"#!/bin/sh
 root="$(dirname "$0")/.."
 printf '%s\n' "$*" >> "$root/ssh.args"
+case " $* " in
+*" -v "*) echo "debug1: Server host key: ssh-ed25519 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" >&2 ;;
+esac
 while [ "$1" != "--" ]; do shift; done
 script="$(cat)"
 reply="$root/replies/$2"
@@ -659,7 +662,6 @@ const KEY: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 fn planned(current: &str, out: &str, dry_activate: &str) -> Vec<(&'static str, String)> {
     let name = Path::new(out).file_name().unwrap().to_str().unwrap();
     vec![
-        ("host-key", format!("256 {KEY} root@web1 (ED25519)\n")),
         ("current", format!("{current}\n")),
         ("profile", format!("{current}\n")),
         ("gc-root", format!("/nix/var/nix/gcroots/flops/{name}\n")),
@@ -763,11 +765,15 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
         "{script}"
     );
     let ssh = repo.recorded("ssh");
-    assert!(
-        ssh.lines().all(|line| line
-            == "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s"),
+    assert_eq!(
+        ssh.lines().collect::<Vec<_>>(),
+        [
+            "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s",
+            "-v -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s",
+        ],
         "{ssh}"
     );
+    assert!(!value["result"].to_string().contains("debug1"), "{value}");
 
     let (code, again) = repo.json(&["plan", "web1", "--to", &next, "--test"]);
     assert_eq!(code, 0, "{again}");
@@ -837,7 +843,7 @@ fn plan_copies_a_target_that_the_local_store_has() {
     assert_eq!(
         repo.recorded("nix"),
         format!(
-            "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 | --extra-experimental-features nix-command copy --to ssh-ng://root@web1.test -- {out}\n"
+            "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 | --extra-experimental-features nix-command copy --to ssh-ng://root@web1.test --no-check-sigs -- {out}\n"
         )
     );
 }

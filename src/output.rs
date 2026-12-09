@@ -661,7 +661,10 @@ fn plan_text(plan: &PlanResult, out: &mut Vec<String>) {
             Mode::Test => "test",
         }
     ));
-    out.push(format!("~ host key {}", bound.host_key));
+    out.push(match &bound.host_key {
+        Some(key) => format!("~ host key {key}"),
+        None => "~ no host key, the machine is local".to_string(),
+    });
     out.push(match &bound.profile {
         Some(profile) => format!("~ profile {profile}"),
         None => "~ no system profile".to_string(),

@@ -192,37 +192,49 @@ pub fn observe(name: &str, machine: &Machine, verbose: bool) -> Result<Observati
         Class::Nixos => format!("{SCRIPT}{NIXOS}"),
         Class::Darwin => SCRIPT.to_string(),
     };
-    let text = session(name, machine, &script, verbose)?;
-    parse(machine.class, &text).map_err(|e| Error::flops("tool-failed", format!("{name}: {e}")))
+    let reply = session(name, machine, &[], &script, verbose)?;
+    parse(machine.class, &reply.stdout)
+        .map_err(|e| Error::flops("tool-failed", format!("{name}: {e}")))
+}
+
+pub struct Reply {
+    pub stdout: String,
+    pub stderr: String,
 }
 
 pub fn session(
     name: &str,
     machine: &Machine,
+    options: &[&str],
     script: &str,
     verbose: bool,
-) -> Result<String, Error> {
+) -> Result<Reply, Error> {
     let mut words = vec!["sh", "-s"];
     if let Some(host) = &machine.target_host {
         let ssh = std::iter::once("ssh")
+            .chain(options.iter().copied())
             .chain(SSH_OPTIONS)
             .chain(["--", host]);
         words.splice(0..0, ssh);
     }
     let output = run(&words, None, script.as_bytes(), verbose)?;
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let reply = Reply {
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    };
+    let stderr: Vec<&str> = (reply.stderr.lines())
+        .filter(|line| !line.starts_with("debug1: "))
+        .collect();
+    let stderr = stderr.join("\n");
     match (output.status.code(), &machine.target_host) {
-        (Some(0), _) => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
-        (Some(255), Some(host)) => {
-            Err(Error::unreachable(format!("{host}: {}", stderr.trim_end())))
-        }
+        (Some(0), _) => Ok(reply),
+        (Some(255), Some(host)) => Err(Error::unreachable(format!("{host}: {stderr}"))),
         _ => Err(Error::flops(
             "tool-failed",
             format!(
-                "{name}: {} exited with {}: {}",
+                "{name}: {} exited with {}: {stderr}",
                 words.join(" "),
                 output.status,
-                stderr.trim_end()
             ),
         )),
     }
@@ -256,16 +268,18 @@ pub fn send(machine: &Machine, path: &str, verbose: bool) -> Result<(), Error> {
 
 fn copy(host: &str, direction: &str, path: &str, verbose: bool) -> Result<(), Error> {
     let store = store_url(host)?;
-    let words = [
+    let mut words = vec![
         "nix",
         "--extra-experimental-features",
         "nix-command",
         "copy",
         direction,
         &store,
-        "--",
-        path,
     ];
+    if direction == "--to" {
+        words.push("--no-check-sigs");
+    }
+    words.extend(["--", path]);
     let options = SSH_OPTIONS.join(" ");
     let output = run(&words, Some(("NIX_SSHOPTS", &options)), &[], verbose)?;
     match output.status.success() {

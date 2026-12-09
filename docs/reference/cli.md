@@ -43,17 +43,21 @@ implicit system as its default.
 `plan` runs `switch-to-configuration dry-activate`, which needs root and runs
 the dry-activation scripts of the target system. flops does not build the
 target. When the local store has the target path, flops copies it with
-`nix copy --to ssh-ng://TARGETHOST`. Otherwise the path must be in the
+`nix copy --to ssh-ng://TARGETHOST --no-check-sigs`, which the machine
+accepts from a trusted user such as root. Otherwise the path must be in the
 machine's store or in a cache that the machine trusts.
 
 `plan` evaluates and resolves both systems before it writes to the machine.
 It then sends one script to `sh -s` over the `ssh` call of
-[Reading a machine](#reading-a-machine). The script refuses to run unless it
-is root. It reads the fingerprint of `/etc/ssh/ssh_host_ed25519_key.pub`,
-`/run/current-system`, and the target of the system profile. It then realises
-the target with `nix-store --realise --add-root`, which registers the GC root,
-and runs the dry activation last. A machine whose `current` has no usable
-`flake` link still gets a plan, with the model and `sameModuloSource` unknown.
+[Reading a machine](#reading-a-machine), with `-v -o ControlPath=none` in
+front of the other options. The host key binding is the fingerprint on the
+`Server host key` or `Server host certificate` line that `ssh -v` prints, so
+it is the key that `ssh` verified for this connection. The script refuses to
+run unless it is root. It reads `/run/current-system` and the target of the
+system profile, realises the target with `nix-store --realise --add-root`,
+which registers the GC root, and runs the dry activation last. A machine
+whose `current` has no usable `flake` link still gets a plan, with the model
+and `sameModuloSource` unknown.
 
 `rollback` asks for confirmation on a terminal. With `--yes`, it does not ask.
 
