@@ -1,7 +1,7 @@
 # CLI
 
-Status: `status`, `show`, `diff`, `impact`, and every reference form are
-implemented. `plan`, `apply`, `rollback`, `verify`, and `log` are design.
+Status: `status`, `show`, `diff`, and `impact` are implemented. `diff` takes
+every reference form, and `impact` takes git revisions and `wt`. `plan`, `apply`, `rollback`, `verify`, and `log` are design.
 
 ```
 flops [--flake PATH] [--json] [-v] COMMAND [ARGS]
@@ -29,7 +29,7 @@ that CI builds from git.
 | `status [SELECTOR…] [--to REF]` | One line per machine: running path, profile generation, whether booted differs from current, source, and failed units. With `--to`, also whether the machine differs from `REF`. | Read |
 | `show HOST` | The full state of one machine | Read |
 | `diff HOST [--from REF] --to REF` | The model difference between two systems: units, firewall, virtual hosts, state directories, and whether the systems are equal modulo source | Read, when either side is a machine value |
-| `impact [SELECTOR…] --from REF --to REF` | The machines whose system changes, other than by source, and the machines that one side adds or removes | None. Both sides must be git revisions or store paths. |
+| `impact [SELECTOR…] --from REF --to REF` | The machines whose system changes, other than by source, and the machines that one side adds or removes | None. Both sides must be git revisions or `wt`. |
 | `plan HOST --to REF [--boot \| --test] [-o FILE]` | Predict restarts with a dry activation and write a plan bound to the machine's state | Root, and adds store paths |
 | `apply PLAN` | Run the plan | Root |
 | `rollback HOST [--to gen:N] [--yes]` | Make a plan to the previous generation, or to generation N, and apply it after you confirm | Root |
@@ -38,25 +38,6 @@ that CI builds from git.
 
 `diff` without `--from` compares from `current`. No other option has an
 implicit system as its default.
-
-## Reading a machine
-
-flops reads a machine with one `ssh -o BatchMode=yes -o ConnectTimeout=10
-TARGETHOST sh -s` per machine and sends the commands on standard input. A
-machine whose `targetHost` is `null` runs `sh -s` locally. The commands are
-`readlink` of `/run/current-system`, `/run/booted-system`, the system profile,
-each profile generation, and the `flake` link inside each of those paths, then
-`systemctl --failed --no-legend --plain` and `ss -tlnH`. A darwin machine runs
-only the `readlink` commands. `status` reads the selected machines in parallel.
-
-flops runs `ssh` and `nix` from `PATH`, so your SSH configuration applies. When
-a source that a machine names is missing from the local store, flops copies it
-with `nix copy --from ssh-ng://TARGETHOST`.
-
-`status` exits with the largest code of its machines. A machine that `ssh`
-cannot reach gives 75. A machine whose comparison with `--to` has no answer,
-for example because its system is `unresolved`, gives 2. A machine that
-differs from `REF` gives 1. Failed units do not change the exit code.
 
 `plan` runs `switch-to-configuration dry-activate`, which needs root and runs
 the dry-activation scripts of the target system. The target path must be in
@@ -77,11 +58,43 @@ In the default mode and with `--test`, `apply` waits `confirmTimeout`
 seconds for confirmation and activates the previous system again when none
 arrives.
 
+## Reading a machine
+
+flops reads a machine with one `ssh` call and sends the commands on standard
+input:
+
+```
+ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- TARGETHOST sh -s
+```
+
+A machine whose `targetHost` is `null` runs `sh -s` locally. The commands are
+`readlink` of `/run/current-system`, `/run/booted-system`, the system profile,
+each profile generation, and the `flake` link inside each of those paths, then
+`systemctl --failed --no-legend --plain` and `ss -tlnH`. A darwin machine runs
+only the `readlink` commands. `status` reads the selected machines in parallel.
+A machine whose `systemctl` or `ss` fails reports the error `tool-failed`.
+
+flops runs `ssh` and `nix` from `PATH`, so your SSH configuration applies.
+flops resolves a machine's `flake` link only when it points into the Nix store,
+`NIX_STORE_DIR` or `/nix/store`. When that source is missing from the local
+store, flops copies it with `nix copy --from ssh-ng://TARGETHOST -- SOURCE`
+and passes the `ssh` options above in `NIX_SSHOPTS`. A `targetHost` that is
+not a plain `[user@]host` is a usage error here, because it would change the
+store URL.
+
+`status` exits with the largest code of its machines. A machine that `ssh`
+cannot connect or log in to gives 75. A machine whose comparison with `--to`
+has no answer, for example because its system is `unresolved`, gives 2. A
+machine that differs from `REF` gives 1. Failed units do not change the exit
+code. When the current path is exactly the out path of `REF`, `status --to`
+reports that the machine does not differ without resolving its source, and
+`diff` still needs the `flake` link.
+
 ## Platforms
 
 | Command | NixOS | nix-darwin |
 |---|---|---|
-| `status`, `show` | Complete | Current path, profile generation, and source only |
+| `status`, `show` | Complete | Current path, profile generations, and source only |
 | `diff`, `impact` | Complete | Complete, with an empty model except `class` |
 | `log` | Complete | Complete |
 | `plan`, `apply`, `rollback`, `verify` | Complete | Refused with exit code 2 |
@@ -120,7 +133,8 @@ is compared at the `attrPath` that each revision records, so a machine whose
 | `booted` | The target of `/run/booted-system`. NixOS only. | observed |
 | `gen:N` | System profile generation N | observed |
 
-flops never compares with `/run/next-system`.
+A store path is a path in `NIX_STORE_DIR`, or in `/nix/store` when that
+variable is not set. flops never compares with `/run/next-system`.
 
 A path from a store path, `current`, `booted`, or `gen:N` has no derivation by
 itself. flops reads the `flake` link inside the path, copies that source,

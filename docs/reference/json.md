@@ -45,7 +45,7 @@ Every place that names a system uses this object:
 | `ref` | string | The reference as given |
 | `rev` | null or string | The commit, when the reference is a git revision |
 | `dirty` | boolean | Whether the evaluated tree had uncommitted changes |
-| `drv` | null or string | The toplevel derivation. `null` when an observed path could not be resolved. |
+| `drv` | string | The toplevel derivation |
 | `out` | string | The toplevel output path |
 | `generation` | null or integer | The system profile generation, when read from the machine. For `current` and `booted`, the newest generation with the same path. |
 | `evidence` | `"computed"`, `"observed"`, or `"proven"` | How `out` was obtained |
@@ -101,7 +101,7 @@ A value that flops could not obtain is `{ "value": null, "evidence": null,
 | `current`, `booted` | The targets of `/run/current-system` and `/run/booted-system` |
 | `profile` | The generation that the system profile points at, or `null` when the machine has no system profile |
 | `source` | The target of the `flake` link in `current`, or `null` when `current` has none |
-| `differs` | `null` without `--to`. With `--to`, `true` when `current` and `REF` are not equal modulo source. The reason is `unresolved` when `current` or `REF` could not be resolved through its source. |
+| `differs` | `null` without `--to`. With `--to`, `true` when `current` and `REF` are not equal modulo source, and `false` without resolving the source when `current` is the out path of `REF`. The reason is `unresolved` when `current` or `REF` could not be resolved through its source. |
 | `failedUnits` | The units that `systemctl --failed` lists |
 
 On a darwin machine, `booted` and `failedUnits` have the reason
@@ -272,7 +272,7 @@ differs from the plan.
 | `usage` | A bad command line, an unknown machine or tag, or a reference that names no commit |
 | `tool-failed` | `git` or `iets` could not run, failed without an error record, or printed output that flops cannot read |
 | `unresolved` | An observed path has no source link, or its source evaluates to another path |
-| `unreachable` | `ssh` could not connect to the machine. Its `source` is `"ssh"`, and the exit code is 75. |
+| `unreachable` | `ssh` could not connect or log in to the machine. Its `source` is `"ssh"`, and the exit code is 75. |
 | `unsupported-platform` | The command does not support the machine's class |
 | `binding-changed` | `apply` found a binding that differs from the plan |
 | `locked` | Another deploy holds the machine |
