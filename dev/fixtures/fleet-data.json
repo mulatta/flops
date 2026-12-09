@@ -1,0 +1,49 @@
+{
+  "machines": {
+    "ext": {
+      "attrPath": ["nixosConfigurations", "ext"],
+      "class": "nixos",
+      "confirmTimeout": 60,
+      "external": true,
+      "system": "x86_64-linux",
+      "tags": ["server"],
+      "targetHost": "root@ext.example"
+    },
+    "laptop": {
+      "attrPath": ["darwinConfigurations", "laptop"],
+      "class": "darwin",
+      "confirmTimeout": 120,
+      "external": false,
+      "system": "aarch64-darwin",
+      "tags": [],
+      "targetHost": null
+    },
+    "web1": {
+      "attrPath": ["nixosConfigurations", "web1"],
+      "class": "nixos",
+      "confirmTimeout": 120,
+      "external": false,
+      "system": "x86_64-linux",
+      "tags": ["server"],
+      "targetHost": "root@web1.example"
+    }
+  },
+  "tags": {
+    "all": {
+      "description": "Every machine",
+      "machines": ["ext", "laptop", "web1"]
+    },
+    "darwin": {
+      "description": "Every machine with class darwin",
+      "machines": ["laptop"]
+    },
+    "nixos": {
+      "description": "Every machine with class nixos",
+      "machines": ["ext", "web1"]
+    },
+    "server": {
+      "description": "Runs services that other machines use.",
+      "machines": ["ext", "web1"]
+    }
+  }
+}

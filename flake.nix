@@ -37,22 +37,14 @@
           formatter = formatter.${system};
         };
       });
-      nix-darwin =
-        let
-          lock = lib.importJSON ./dev/flake.lock;
-          source = builtins.fetchTree lock.nodes.${lock.nodes.root.inputs.nix-darwin}.locked;
-          flake =
-            source
-            // (import "${source}/flake.nix").outputs {
-              self = flake;
-              inherit nixpkgs;
-            };
-        in
-        flake;
+
+      dev = import ./dev/lock.nix { inherit lib nixpkgs; };
     in
     {
       inherit devShells formatter;
 
+      lib.fleet = import ./nix/fleet { inherit lib; };
+      flakeModules.default = ./nix/fleet/flake-module.nix;
       nixosModules.default = ./nix/module/nixos.nix;
       darwinModules.default = ./nix/module/darwin.nix;
 
@@ -64,7 +56,7 @@
         }
         // import ./dev/checks {
           flops = self;
-          inherit nix-darwin system;
+          inherit dev system;
         }
       );
     };

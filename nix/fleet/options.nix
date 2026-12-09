@@ -1,0 +1,116 @@
+{
+  config,
+  lib,
+  inputs,
+  ...
+}:
+let
+  inherit (lib) types mkOption;
+  fleet = config;
+in
+{
+  options = {
+    tags = mkOption {
+      type = types.attrsOf types.str;
+      default = { };
+      example.server = "Runs services that other machines use.";
+      description = "Declared tags, each with a one-line description.";
+    };
+
+    machines = mkOption {
+      default = { };
+      description = "The machines of the fleet, keyed by machine name.";
+      type = types.attrsOf (
+        types.submodule (
+          { name, config, ... }:
+          {
+            options = {
+              class = mkOption {
+                type = types.enum [
+                  "nixos"
+                  "darwin"
+                ];
+                description = "The platform.";
+              };
+              system = mkOption {
+                type = types.str;
+                example = "x86_64-linux";
+                description = "The platform string. flops sets `nixpkgs.hostPlatform` to it with `lib.mkDefault`.";
+              };
+              targetHost = mkOption {
+                type = types.nullOr types.str;
+                default = null;
+                example = "root@web1.example";
+                description = "`user@host` for SSH. `null` means the machine that runs the CLI.";
+              };
+              tags = mkOption {
+                type = types.listOf (types.enum (lib.attrNames fleet.tags));
+                default = [ ];
+                description = "Declared tags of this machine.";
+              };
+              modules = mkOption {
+                type = types.listOf types.deferredModule;
+                default = [ ];
+                description = "The machine's own configuration.";
+              };
+              confirmTimeout = mkOption {
+                type = types.ints.positive;
+                default = fleet.confirmTimeout;
+                defaultText = lib.literalExpression "confirmTimeout";
+                description = "Seconds that `flops apply` waits for confirmation on this machine.";
+              };
+              external = mkOption {
+                type = types.bool;
+                default = false;
+                description = "The configuration is built outside flops.";
+              };
+              attrPath = mkOption {
+                type = types.listOf types.str;
+                default = [
+                  {
+                    nixos = "nixosConfigurations";
+                    darwin = "darwinConfigurations";
+                  }
+                  .${config.class}
+                  name
+                ];
+                defaultText = lib.literalExpression ''[ "nixosConfigurations" name ] or [ "darwinConfigurations" name ]'';
+                description = "Where the CLI finds the configuration in the flake.";
+              };
+            };
+          }
+        )
+      );
+    };
+
+    nixpkgs = mkOption {
+      type = types.raw;
+      default = inputs.nixpkgs;
+      defaultText = lib.literalExpression "inputs.nixpkgs";
+      description = "The flake that provides `lib.nixosSystem`.";
+    };
+
+    nix-darwin = mkOption {
+      type = types.nullOr types.raw;
+      default = inputs.nix-darwin or null;
+      defaultText = lib.literalExpression "inputs.nix-darwin or null";
+      description = "The flake that provides `lib.darwinSystem`.";
+    };
+
+    specialArgs = mkOption {
+      type = types.lazyAttrsOf types.raw;
+      default = {
+        inherit inputs;
+        inherit (inputs) self;
+      };
+      defaultText = lib.literalExpression "{ inherit inputs self; }";
+      description = "Passed to every generated configuration. flops replaces `self`, and `inputs.self`, with a copy that has no fetch metadata.";
+    };
+
+    confirmTimeout = mkOption {
+      type = types.ints.positive;
+      default = 120;
+      description = "Seconds that `flops apply` waits for confirmation before it rolls back.";
+    };
+  };
+}

@@ -1,0 +1,110 @@
+{ lib }:
+{ inputs, modules }:
+let
+  fleet =
+    (lib.evalModules {
+      class = "flops.fleet";
+      specialArgs = { inherit inputs; };
+      modules = [ ./options.nix ] ++ modules;
+    }).config;
+
+  fetchMetadata = [
+    "rev"
+    "shortRev"
+    "dirtyRev"
+    "dirtyShortRev"
+    "revCount"
+    "lastModified"
+    "lastModifiedDate"
+    "submodules"
+  ];
+
+  self = removeAttrs inputs.self fetchMetadata // {
+    sourceInfo = removeAttrs inputs.self.sourceInfo fetchMetadata;
+  };
+
+  specialArgs =
+    fleet.specialArgs
+    // {
+      inherit self;
+    }
+    // lib.optionalAttrs (fleet.specialArgs ? inputs) {
+      inputs = fleet.specialArgs.inputs // {
+        inherit self;
+      };
+    };
+
+  tags = import ./membership.nix { inherit lib; } fleet;
+
+  checkedDeclaration = builtins.deepSeq [
+    tags
+    (lib.mapAttrs (_: machine: machine.tags) fleet.machines)
+  ] { };
+
+  machineModule = machine: {
+    _class = machine.class;
+    imports = [
+      checkedDeclaration
+      {
+        nixos = ../module/nixos.nix;
+        darwin = ../module/darwin.nix;
+      }
+      .${machine.class}
+    ];
+    flops.flake = self;
+  };
+
+  systemFunctions = {
+    nixos = fleet.nixpkgs.lib.nixosSystem;
+    darwin =
+      if fleet.nix-darwin == null then
+        throw "flops: a machine has class darwin, so the fleet needs nix-darwin"
+      else
+        fleet.nix-darwin.lib.darwinSystem;
+  };
+
+  configurations =
+    class:
+    lib.mapAttrs (
+      _: machine:
+      systemFunctions.${class} {
+        inherit specialArgs;
+        modules = machine.modules ++ [
+          (machineModule machine)
+          { nixpkgs.hostPlatform = lib.mkDefault machine.system; }
+        ];
+      }
+    ) (lib.filterAttrs (_: machine: machine.class == class && !machine.external) fleet.machines);
+
+  unused = lib.attrNames (lib.filterAttrs (tag: _: tags.${tag}.machines == [ ]) fleet.tags);
+in
+{
+  nixosConfigurations = configurations "nixos";
+  darwinConfigurations = configurations "darwin";
+  flops = {
+    data =
+      lib.warnIf (unused != [ ])
+        "flops: declared tags that no machine has: ${lib.concatStringsSep ", " unused}"
+        {
+          machines = lib.mapAttrs (_: machine: {
+            inherit (machine)
+              class
+              system
+              targetHost
+              tags
+              external
+              attrPath
+              confirmTimeout
+              ;
+          }) fleet.machines;
+          inherit tags;
+        };
+    externalModules = lib.mapAttrs (_: machineModule) (
+      lib.filterAttrs (_: machine: machine.external) fleet.machines
+    );
+    checks = import ./checks.nix {
+      inherit lib fleet;
+      inherit (inputs) self;
+    };
+  };
+}

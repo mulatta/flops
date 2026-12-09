@@ -1,6 +1,6 @@
 # Fleet
 
-Status: design. Nothing described here is implemented yet.
+Status: implemented except `services`, which is design only.
 
 The fleet module declares your machines, their tags, and the services that
 span machines. flops evaluates it once and produces the machine
@@ -54,7 +54,8 @@ yourself.
 ## Fleet module
 
 A fleet module is a module of class `flops.fleet`. By convention it lives in
-`flops.nix` at the root of the repository.
+`flops.nix` at the root of the repository. Fleet modules receive the flake's
+`inputs` as a module argument.
 
 ```nix
 {
@@ -168,7 +169,7 @@ role's whole value for that option, including an `attrsOf` or a list:
 | `darwinConfigurations.<machine>` | The same for `class = "darwin"`, with `nix-darwin.lib.darwinSystem` |
 | `flops.externalModules.<machine>` | For each machine with `external = true`: one module of the machine's class with the machine module, `flops.flake`, and the service modules |
 | `flops.data` | Plain data for the CLI: machines with `class`, `system`, `targetHost`, `tags`, `external`, `attrPath`, and `confirmTimeout`; declared tags; and the machine names in every role. It contains no configuration and no module. |
-| `flops.checks.<system>` | Derivations that fail when a check in [Checks](#checks) fails |
+| `flops.checks.<system>` | For each system in `lib.systems.flakeExposed`, a derivation `flops-<machine>` per machine that fails when a check in [Checks](#checks) fails for that machine |
 
 Each output is computed per machine on demand. Evaluating one machine does not
 evaluate the service modules of other machines.
@@ -177,13 +178,27 @@ evaluate the service modules of other machines.
 never read a machine configuration. Machine configurations depend on the
 fleet, and the fleet does not depend on them.
 
+### `flops.data`
+
+`nix eval --json .#flops.data` prints an object with two keys:
+
+| Key | Content |
+|---|---|
+| `machines.<name>` | `class`, `system`, `targetHost`, `tags`, `external`, `attrPath`, and `confirmTimeout` of the machine. `tags` lists the declared tags that the machine lists, without built-in tags. |
+| `tags.<name>` | Every declared and built-in tag, with its `description` and the sorted names of its `machines` |
+
+The CLI resolves `@tag` through `tags`, so a tag that is missing there is a
+usage error.
+
 ## Fetch metadata
 
 The `self` that generated configurations receive has no `rev`, `shortRev`,
-`dirtyRev`, `dirtyShortRev`, `revCount`, `lastModified`, or
-`lastModifiedDate`. These values depend on how the flake was fetched, and a
-module that reads them would make the system path depend on it.
-`self.outPath`, `self.narHash`, `self.inputs`, and the flake's outputs stay.
+`dirtyRev`, `dirtyShortRev`, `revCount`, `lastModified`, `lastModifiedDate`,
+or `submodules`, and neither has its `sourceInfo`. These values depend on how
+the flake was fetched, and a module that reads them would make the system path
+depend on it. `self.outPath`, `self.narHash`, `self.inputs`, and the flake's
+outputs stay. `flops.flake` of every machine and `inputs.self` in
+`specialArgs` are the same copy.
 
 External machines receive whatever `self` the other tool passes.
 

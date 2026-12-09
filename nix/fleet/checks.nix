@@ -1,0 +1,43 @@
+{
+  lib,
+  fleet,
+  self,
+}:
+let
+  problems = lib.mapAttrs (
+    name: machine:
+    let
+      configuration = lib.attrByPath machine.attrPath null self;
+      platform = configuration.config.nixpkgs.hostPlatform.system;
+    in
+    if configuration == null then
+      [ "${name} has no configuration at ${lib.showAttrPath machine.attrPath}" ]
+    else
+      lib.optional (
+        configuration.config.flops.flake or null == null
+      ) "${name} does not import flops.externalModules.${name}"
+      ++ lib.optional (
+        configuration.class != machine.class
+      ) "${name} has class ${configuration.class}, but the fleet declares ${machine.class}"
+      ++ lib.optional (
+        platform != machine.system
+      ) "${name} has hostPlatform ${platform}, but the fleet declares ${machine.system}"
+  ) fleet.machines;
+in
+lib.genAttrs lib.systems.flakeExposed (
+  system:
+  lib.mapAttrs' (
+    name: found:
+    lib.nameValuePair "flops-${name}" (
+      fleet.nixpkgs.legacyPackages.${system}.runCommand "flops-${name}" { } (
+        if found == [ ] then
+          "touch $out"
+        else
+          ''
+            printf 'flops: machine %s\n' ${lib.escapeShellArgs found} >&2
+            exit 1
+          ''
+      )
+    )
+  ) problems
+)

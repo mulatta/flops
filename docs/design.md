@@ -1,7 +1,7 @@
 # flops design
 
-Status: design. Only the machine module's source link and `inputs.json`
-are implemented.
+Status: design. The machine module's source link and `inputs.json`, and the
+fleet without services, are implemented.
 
 This document explains why flops works the way it does. The exact options,
 commands, and formats are in the [reference](reference/).
@@ -248,8 +248,8 @@ the system:
   relative path input is the root flake's own metadata, so flops does not use
   it.
 - The fleet passes the machines it builds a `self` without `rev`, `shortRev`,
-  `dirtyRev`, `dirtyShortRev`, `revCount`, `lastModified`, and
-  `lastModifiedDate`. A module cannot read fetch metadata by accident. Machines
+  `dirtyRev`, `dirtyShortRev`, `revCount`, `lastModified`,
+  `lastModifiedDate`, and `submodules`, also in its `sourceInfo`. A module cannot read fetch metadata by accident. Machines
   with `external = true` are not covered.
 - The source link depends on the content of the source only.
 

@@ -1,10 +1,11 @@
 {
   flops,
-  nix-darwin,
+  dev,
   system,
 }:
 let
   inherit (flops.inputs) nixpkgs;
+  inherit (dev) nix-darwin;
   inherit (nixpkgs) lib;
   pkgs = nixpkgs.legacyPackages.${system};
 
@@ -86,6 +87,15 @@ in
       };
     inherit darwin;
   };
+}
+// import ./fleet.nix {
+  inherit
+    pkgs
+    lib
+    flops
+    nixpkgs
+    ;
+  inherit (dev) nix-darwin flake-parts clan-core;
 }
 // lib.optionalAttrs (system == "x86_64-linux") {
   build-nixos = import ./build.nix {
