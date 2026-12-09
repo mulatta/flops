@@ -194,7 +194,8 @@ pub struct FirewallChanges {
     pub unmodeled: Vec<String>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ModelDiff {
     pub units: UnitChanges,
     pub firewall: FirewallChanges,

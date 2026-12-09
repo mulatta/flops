@@ -11,10 +11,14 @@ struct Repo {
 }
 
 const SSH: &str = r#"#!/bin/sh
-printf '%s\n' "$*" >> "$(dirname "$0")/../ssh.args"
+root="$(dirname "$0")/.."
+printf '%s\n' "$*" >> "$root/ssh.args"
 while [ "$1" != "--" ]; do shift; done
-cat >/dev/null
-reply="$(dirname "$0")/../replies/$2"
+script="$(cat)"
+reply="$root/replies/$2"
+case "$script" in
+*dry-activate*) printf '%s\n' "$script" > "$root/plan.script"; reply="$reply.plan" ;;
+esac
 [ -f "$reply" ] || { echo "ssh: Could not resolve hostname $2" >&2; exit 255; }
 cat "$reply"
 "#;
@@ -648,4 +652,212 @@ fn a_source_without_a_fleet_resolves_at_the_attribute_path_of_the_working_tree()
     std::os::unix::fs::symlink(&source, Path::new(&out).join("flake")).unwrap();
     let (code, value) = repo.json(&["diff", "web1", "--from", &out, "--to", "HEAD"]);
     assert_eq!(code, 0, "{value}");
+}
+
+const KEY: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+fn planned(current: &str, out: &str, dry_activate: &str) -> Vec<(&'static str, String)> {
+    let name = Path::new(out).file_name().unwrap().to_str().unwrap();
+    vec![
+        ("host-key", format!("256 {KEY} root@web1 (ED25519)\n")),
+        ("current", format!("{current}\n")),
+        ("profile", format!("{current}\n")),
+        ("gc-root", format!("/nix/var/nix/gcroots/flops/{name}\n")),
+        ("dry-activate", dry_activate.into()),
+    ]
+}
+
+impl Repo {
+    fn reply_plan(&self, host: &str, sections: &[(&'static str, String)]) {
+        let text: String = sections
+            .iter()
+            .map(|(name, body)| format!("@flops {name}\n{body}"))
+            .collect();
+        std::fs::write(self.root.join("replies").join(format!("{host}.plan")), text).unwrap();
+    }
+
+    fn out(&self, rev: &str) -> String {
+        let (_, value) = self.json(&["diff", "web1", "--from", rev, "--to", rev]);
+        value["result"]["to"]["out"].as_str().unwrap().to_string()
+    }
+}
+
+#[test]
+fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
+    let repo = Repo::new("plan");
+    let text = flake(&[machine("web1", "web1", &[("a.service", "1")])]);
+    let rev = repo.commit(&[("flake.nix", &text)]);
+    let next = repo.commit(&[(
+        "flake.nix",
+        &flake(&[machine("web1", "web1", &[("a.service", "2")])]),
+    )]);
+    let (current, out) = (repo.out(&rev), repo.out(&next));
+    let source = repo.source('1', &text);
+    repo.reply(
+        "root@web1.test",
+        &sections(&nixos(&current, &source, A, "")),
+    );
+    repo.reply_plan(
+        "root@web1.test",
+        &planned(
+            &current,
+            &out,
+            "would activate the configuration...\nwould restart the following units: a.service\n",
+        ),
+    );
+    let file = repo.root.join("web1.plan");
+
+    let (code, value) = repo.json(&["plan", "web1", "--to", &next, "-o", file.to_str().unwrap()]);
+    assert_eq!(code, 0, "{value}");
+    let plan = &value["result"];
+    assert_eq!(plan["flops"], json!(1));
+    assert_eq!(plan["host"], json!("web1"));
+    assert_eq!(plan["mode"], json!("switch"));
+    assert_eq!(
+        plan["from"],
+        json!({ "ref": "current", "out": current, "generation": 2, "evidence": "observed" })
+    );
+    assert_eq!(plan["to"]["rev"], json!(next));
+    assert_eq!(plan["to"]["out"], json!(out));
+    assert!(
+        plan["to"]["drv"].as_str().unwrap().ends_with(".drv"),
+        "{plan}"
+    );
+    let root = format!(
+        "/nix/var/nix/gcroots/flops/{}",
+        Path::new(&out).file_name().unwrap().to_str().unwrap()
+    );
+    assert_eq!(
+        plan["bound"],
+        json!({ "hostKey": KEY, "current": current, "profile": current, "gcRoot": root })
+    );
+    assert_eq!(
+        plan["sameModuloSource"],
+        json!({ "value": false, "evidence": "computed" })
+    );
+    assert_eq!(
+        plan["predict"],
+        json!({
+            "value": {
+                "stop": [],
+                "restart": ["a.service"],
+                "reload": [],
+                "start": [],
+                "other": ["would activate the configuration..."]
+            },
+            "evidence": "observed"
+        })
+    );
+    assert_eq!(
+        plan["model"]["value"]["units"]["changed"],
+        json!(["a.service"])
+    );
+    assert_eq!(plan["model"]["evidence"], json!("computed"));
+    let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(&written, plan);
+
+    let script = std::fs::read_to_string(repo.root.join("plan.script")).unwrap();
+    assert!(script.contains(&format!("--add-root '{root}'")), "{script}");
+    assert!(
+        script.contains(&format!("'{out}/bin/switch-to-configuration' dry-activate")),
+        "{script}"
+    );
+    let ssh = repo.recorded("ssh");
+    assert!(
+        ssh.lines().all(|line| line
+            == "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s"),
+        "{ssh}"
+    );
+
+    let (code, again) = repo.json(&["plan", "web1", "--to", &next, "--test"]);
+    assert_eq!(code, 0, "{again}");
+    assert_eq!(again["result"]["bound"], plan["bound"]);
+    assert_eq!(again["result"]["mode"], json!("test"));
+
+    let output = repo.flops(&["plan", "web1", "--to", &next]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[1],
+        format!("~ from current generation 2 {current}"),
+        "{text}"
+    );
+    assert!(text.contains("\n~ would restart: a.service\n"), "{text}");
+    assert!(text.contains(&format!("\n~ gc root {root}\n")), "{text}");
+}
+
+#[test]
+fn plan_without_a_source_link_still_predicts() {
+    let repo = Repo::new("plan-unresolved");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    let out = repo.out(&rev);
+    repo.reply("root@web1.test", &sections(&nixos(B, "", A, "")));
+    repo.reply_plan("root@web1.test", &planned(B, &out, ""));
+
+    let (code, value) = repo.json(&["plan", "web1", "--to", &rev, "--boot"]);
+    assert_eq!(code, 0, "{value}");
+    let plan = &value["result"];
+    assert_eq!(plan["mode"], json!("boot"));
+    for field in ["sameModuloSource", "model"] {
+        assert_eq!(
+            plan[field],
+            json!({ "value": null, "evidence": null, "reason": "unresolved" }),
+            "{field}"
+        );
+    }
+    assert_eq!(plan["bound"]["current"], json!(B));
+}
+
+#[test]
+fn plan_refuses_a_darwin_machine_with_exit_2() {
+    let repo = Repo::new("plan-darwin");
+    let rev = repo.commit(&[("flake.nix", &flake(&[host("laptop", "darwin")]))]);
+    let (code, value) = repo.json(&["plan", "laptop", "--to", &rev]);
+    assert_eq!(code, 2, "{value}");
+    assert_eq!(value["error"]["code"], json!("unsupported-platform"));
+    assert_eq!(repo.recorded("ssh"), "");
+    assert_eq!(repo.recorded("nix"), "");
+}
+
+#[test]
+fn plan_copies_a_target_that_the_local_store_has() {
+    let repo = Repo::new("plan-copy");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    let out = repo.out(&rev);
+    std::fs::create_dir_all(&out).unwrap();
+    repo.reply("root@web1.test", &sections(&nixos(B, "", A, "")));
+    repo.reply_plan("root@web1.test", &planned(B, &out, ""));
+
+    let (code, value) = repo.json(&["plan", "web1", "--to", &rev]);
+    assert_eq!((code, &value["error"]["code"]), (2, &json!("tool-failed")));
+    assert!(
+        !repo.root.join("plan.script").exists(),
+        "planned after a failed copy"
+    );
+    assert_eq!(
+        repo.recorded("nix"),
+        format!(
+            "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 | --extra-experimental-features nix-command copy --to ssh-ng://root@web1.test -- {out}\n"
+        )
+    );
+}
+
+#[test]
+fn a_failed_dry_activation_is_an_error() {
+    let repo = Repo::new("plan-failed");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    let out = repo.out(&rev);
+    repo.reply("root@web1.test", &sections(&nixos(B, "", A, "")));
+    repo.reply_plan(
+        "root@web1.test",
+        &planned(
+            B,
+            &out,
+            "Could not acquire lock\n@flops dry-activate-failed\n1\n",
+        ),
+    );
+    let (code, value) = repo.json(&["plan", "web1", "--to", &rev]);
+    assert_eq!((code, &value["error"]["code"]), (2, &json!("tool-failed")));
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(message.contains("Could not acquire lock"), "{message}");
 }

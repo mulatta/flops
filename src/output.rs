@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::compare::{Changes, Condition, FirewallChanges, ModelDiff, UnitChanges, Verdict};
 use crate::eval::Source as System;
 use crate::machine::{Generation, Listener, Observation};
+use crate::plan::{Bindings, Mode, Prediction};
 
 pub const LEGEND: &str = "= computed  ~ observed  ! proven";
 
@@ -285,11 +286,35 @@ impl ShowResult {
     }
 }
 
+#[derive(Debug, Serialize)]
+pub struct Current {
+    #[serde(rename = "ref")]
+    pub reference: &'static str,
+    pub out: String,
+    pub generation: Option<u32>,
+    pub evidence: Evidence,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanResult {
+    pub flops: u8,
+    pub host: String,
+    pub mode: Mode,
+    pub from: Current,
+    pub to: SystemRef,
+    pub bound: Bindings,
+    pub same_modulo_source: Obtained<bool>,
+    pub predict: Evidenced<Prediction>,
+    pub model: Obtained<ModelDiff>,
+}
+
 pub enum Report {
     Status(StatusResult),
     Show(ShowResult),
     Diff(Box<DiffResult>),
     Impact(ImpactResult),
+    Plan(Box<PlanResult>),
 }
 
 impl Report {
@@ -302,6 +327,7 @@ impl Report {
             Report::Show(_) => 0,
             Report::Diff(diff) => u8::from(!diff.same_modulo_source.value),
             Report::Impact(impact) => u8::from(impact.differs()),
+            Report::Plan(_) => 0,
         }
     }
 
@@ -312,6 +338,7 @@ impl Report {
             Report::Show(show) => show_text(show, &mut out),
             Report::Diff(diff) => diff_text(diff, &mut out),
             Report::Impact(impact) => impact_text(impact, &mut out),
+            Report::Plan(plan) => plan_text(plan, &mut out),
         }
         out.join("\n") + "\n"
     }
@@ -340,6 +367,7 @@ pub fn json(command: &str, report: Result<&Report, &Error>) -> String {
         Ok(Report::Show(show)) => envelope(command, Some(show), None),
         Ok(Report::Diff(diff)) => envelope(command, Some(diff), None),
         Ok(Report::Impact(impact)) => envelope(command, Some(impact), None),
+        Ok(Report::Plan(plan)) => envelope(command, Some(plan), None),
         Err(error) => envelope::<()>(command, None, Some(error)),
     };
     text + "\n"
@@ -485,7 +513,22 @@ fn diff_text(diff: &DiffResult, out: &mut Vec<String>) {
             format!("= same modulo source: no, {}", reasons.join("; "))
         }
     });
-    let units = &diff.units.value;
+    model_text(
+        &diff.units.value,
+        &diff.firewall.value,
+        &diff.vhosts.value,
+        &diff.state_dirs.value,
+        out,
+    );
+}
+
+fn model_text(
+    units: &UnitChanges,
+    firewall: &FirewallChanges,
+    vhosts: &Changes,
+    dirs: &Changes,
+    out: &mut Vec<String>,
+) {
     lines(
         out,
         "units",
@@ -495,7 +538,6 @@ fn diff_text(diff: &DiffResult, out: &mut Vec<String>) {
             ("removed", &units.removed),
         ],
     );
-    let firewall = &diff.firewall.value;
     if firewall.enable.from != firewall.enable.to {
         out.push(format!(
             "= firewall enable: {} -> {}",
@@ -511,7 +553,6 @@ fn diff_text(diff: &DiffResult, out: &mut Vec<String>) {
             ("unmodeled", &firewall.unmodeled),
         ],
     );
-    let (vhosts, dirs) = (&diff.vhosts.value, &diff.state_dirs.value);
     lines(
         out,
         "vhosts",
@@ -563,4 +604,67 @@ fn impact_text(impact: &ImpactResult, out: &mut Vec<String>) {
     if !impact.differs() {
         out.push("= no machine changes".to_string());
     }
+}
+
+fn plan_text(plan: &PlanResult, out: &mut Vec<String>) {
+    let from = &plan.from;
+    out.push(match from.generation {
+        Some(n) => format!("~ from current generation {n} {}", from.out),
+        None => format!("~ from current {}", from.out),
+    });
+    out.push(format!(
+        "= to {} {}",
+        revision(&plan.to.revision),
+        plan.to.out
+    ));
+    out.push(match &plan.same_modulo_source {
+        Obtained::Known(same) => format!(
+            "= same modulo source: {}",
+            match same.value {
+                true => "yes",
+                false => "no",
+            }
+        ),
+        Obtained::Unknown { reason, .. } => format!("  same modulo source: unknown, {reason}"),
+    });
+    match &plan.model {
+        Obtained::Known(model) => {
+            let model = &model.value;
+            model_text(
+                &model.units,
+                &model.firewall,
+                &model.vhosts,
+                &model.state_dirs,
+                out,
+            )
+        }
+        Obtained::Unknown { reason, .. } => out.push(format!("  model: unknown, {reason}")),
+    }
+    let predict = &plan.predict.value;
+    for (verb, units) in [
+        ("stop", &predict.stop),
+        ("restart", &predict.restart),
+        ("reload", &predict.reload),
+        ("start", &predict.start),
+    ] {
+        if !units.is_empty() {
+            out.push(format!("~ would {verb}: {}", units.join(", ")));
+        }
+    }
+    out.extend(predict.other.iter().map(|line| format!("~ {line}")));
+    let bound = &plan.bound;
+    out.push(format!(
+        "  mode {}",
+        match plan.mode {
+            Mode::Switch => "switch",
+            Mode::Boot => "boot",
+            Mode::Test => "test",
+        }
+    ));
+    out.push(format!("~ host key {}", bound.host_key));
+    out.push(match &bound.profile {
+        Some(profile) => format!("~ profile {profile}"),
+        None => "~ no system profile".to_string(),
+    });
+    out.push(format!("~ gc root {}", bound.gc_root));
 }

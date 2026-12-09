@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
@@ -120,24 +121,39 @@ pub fn generations(text: &str) -> Result<Vec<Generation>, String> {
     Ok(generations)
 }
 
-pub fn parse(class: Class, text: &str) -> Result<Observation, String> {
-    let mut sections = std::collections::BTreeMap::new();
-    let mut name = None;
-    for line in text.lines() {
-        if let Some(next) = line.strip_prefix("@flops ") {
-            name = Some(next);
-            sections.insert(next, String::new());
-        } else if let Some(body) = name.and_then(|n| sections.get_mut(n)) {
-            body.push_str(line);
-            body.push('\n');
+pub struct Sections<'a>(BTreeMap<&'a str, String>);
+
+impl<'a> Sections<'a> {
+    pub fn new(text: &'a str) -> Sections<'a> {
+        let mut sections = BTreeMap::new();
+        let mut name = None;
+        for line in text.lines() {
+            if let Some(next) = line.strip_prefix("@flops ") {
+                name = Some(next);
+                sections.insert(next, String::new());
+            } else if let Some(body) = name.and_then(|n| sections.get_mut(n)) {
+                body.push_str(line);
+                body.push('\n');
+            }
         }
+        Sections(sections)
     }
-    let section = |name: &str| {
-        sections
+
+    pub fn get(&self, name: &str) -> Result<&str, String> {
+        self.0
             .get(name)
             .map(String::as_str)
             .ok_or_else(|| format!("the reply has no {name} section"))
-    };
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+}
+
+pub fn parse(class: Class, text: &str) -> Result<Observation, String> {
+    let sections = Sections::new(text);
+    let section = |name: &str| sections.get(name);
     let link = |name: &str| -> Result<Link, String> {
         Ok(Link {
             out: readlink(section(name)?).ok_or_else(|| format!("{name} has no target"))?,
@@ -176,6 +192,16 @@ pub fn observe(name: &str, machine: &Machine, verbose: bool) -> Result<Observati
         Class::Nixos => format!("{SCRIPT}{NIXOS}"),
         Class::Darwin => SCRIPT.to_string(),
     };
+    let text = session(name, machine, &script, verbose)?;
+    parse(machine.class, &text).map_err(|e| Error::flops("tool-failed", format!("{name}: {e}")))
+}
+
+pub fn session(
+    name: &str,
+    machine: &Machine,
+    script: &str,
+    verbose: bool,
+) -> Result<String, Error> {
     let mut words = vec!["sh", "-s"];
     if let Some(host) = &machine.target_host {
         let ssh = std::iter::once("ssh")
@@ -186,8 +212,7 @@ pub fn observe(name: &str, machine: &Machine, verbose: bool) -> Result<Observati
     let output = run(&words, None, script.as_bytes(), verbose)?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     match (output.status.code(), &machine.target_host) {
-        (Some(0), _) => parse(machine.class, &String::from_utf8_lossy(&output.stdout))
-            .map_err(|e| Error::flops("tool-failed", format!("{name}: {e}"))),
+        (Some(0), _) => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
         (Some(255), Some(host)) => {
             Err(Error::unreachable(format!("{host}: {}", stderr.trim_end())))
         }
@@ -216,19 +241,27 @@ pub fn store_url(host: &str) -> Result<String, Error> {
 }
 
 pub fn fetch(machine: &Machine, path: &str, verbose: bool) -> Result<(), Error> {
-    let Some(host) = &machine.target_host else {
-        return Ok(());
-    };
-    if std::path::Path::new(path).exists() {
-        return Ok(());
+    match &machine.target_host {
+        Some(host) if !std::path::Path::new(path).exists() => copy(host, "--from", path, verbose),
+        _ => Ok(()),
     }
+}
+
+pub fn send(machine: &Machine, path: &str, verbose: bool) -> Result<(), Error> {
+    match &machine.target_host {
+        Some(host) if std::path::Path::new(path).exists() => copy(host, "--to", path, verbose),
+        _ => Ok(()),
+    }
+}
+
+fn copy(host: &str, direction: &str, path: &str, verbose: bool) -> Result<(), Error> {
     let store = store_url(host)?;
     let words = [
         "nix",
         "--extra-experimental-features",
         "nix-command",
         "copy",
-        "--from",
+        direction,
         &store,
         "--",
         path,
@@ -240,7 +273,7 @@ pub fn fetch(machine: &Machine, path: &str, verbose: bool) -> Result<(), Error> 
         false => Err(Error::flops(
             "tool-failed",
             format!(
-                "cannot copy {path} from {host}: {}",
+                "nix copy {direction} {store} {path} failed: {}",
                 String::from_utf8_lossy(&output.stderr).trim_end()
             ),
         )),

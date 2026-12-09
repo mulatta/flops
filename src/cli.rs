@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use lexopt::prelude::*;
 
 use crate::output::Error;
+use crate::plan::Mode;
 use crate::reference::{Ref, Selector};
 
 pub const USAGE: &str = "\
@@ -14,6 +15,8 @@ commands:
   diff HOST [--from REF] --to REF       the model difference between two systems
   impact [SELECTOR...] --from REF --to REF
                                         the machines whose system changes
+  plan HOST --to REF [--boot | --test] [-o FILE]
+                                        predict restarts and bind a plan to the machine
 
 options:
   --flake PATH  the flake that declares the fleet (default: .)
@@ -50,6 +53,12 @@ pub enum Command {
         from: Ref,
         to: Ref,
     },
+    Plan {
+        host: String,
+        to: Ref,
+        mode: Mode,
+        output: Option<PathBuf>,
+    },
 }
 
 impl Command {
@@ -61,11 +70,12 @@ impl Command {
             Command::Show { .. } => "show",
             Command::Diff { .. } => "diff",
             Command::Impact { .. } => "impact",
+            Command::Plan { .. } => "plan",
         }
     }
 }
 
-const PLANNED: &[&str] = &["plan", "apply", "rollback", "verify", "log"];
+const PLANNED: &[&str] = &["apply", "rollback", "verify", "log"];
 
 #[derive(Debug)]
 pub struct Rejected {
@@ -82,7 +92,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, Rejected> {
         while let Some(word) = words.next() {
             match word.as_str() {
                 "--json" => json = true,
-                "--flake" | "--from" | "--to" => {
+                "--flake" | "--from" | "--to" | "-o" => {
                     words.next();
                 }
                 w if !w.starts_with('-') => {
@@ -107,6 +117,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
     let mut command: Option<String> = None;
     let mut positionals: Vec<String> = Vec::new();
     let (mut from, mut to): (Option<Ref>, Option<Ref>) = (None, None);
+    let mut modes: Vec<Mode> = Vec::new();
+    let mut output: Option<PathBuf> = None;
     let reference = |parser: &mut lexopt::Parser| -> Result<Ref, Error> {
         let text = parser.value().map_err(usage)?.string().map_err(usage)?;
         text.parse()
@@ -121,6 +133,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
             Long("version") => command = Some("version".into()),
             Long("from") => from = Some(reference(&mut parser)?),
             Long("to") => to = Some(reference(&mut parser)?),
+            Long("boot") => modes.push(Mode::Boot),
+            Long("test") => modes.push(Mode::Test),
+            Short('o') => output = Some(parser.value().map_err(usage)?.into()),
             Value(value) => {
                 let value = value.string().map_err(usage)?;
                 match command {
@@ -178,6 +193,16 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
                 to,
             }
         }
+        Some("plan") => match (&positionals[..], &modes[..]) {
+            ([host], [] | [_]) => Command::Plan {
+                host: host.clone(),
+                to: required()?,
+                mode: modes.first().copied().unwrap_or(Mode::Switch),
+                output,
+            },
+            ([_], _) => return Err(Error::usage("plan takes one of --boot and --test")),
+            _ => return Err(Error::usage("plan takes one HOST")),
+        },
         Some(name) if PLANNED.contains(&name) => {
             return Err(Error::usage(format!("flops {name} is not implemented yet")));
         }
@@ -248,6 +273,38 @@ mod tests {
     }
 
     #[test]
+    fn plan_takes_one_host_a_reference_a_mode_and_a_file() {
+        assert_eq!(
+            args("plan web1 --to main").unwrap().command,
+            Command::Plan {
+                host: "web1".into(),
+                to: Ref::Rev("main".into()),
+                mode: Mode::Switch,
+                output: None,
+            }
+        );
+        assert_eq!(
+            args("plan web1 --to gen:3 --boot -o web1.plan")
+                .unwrap()
+                .command,
+            Command::Plan {
+                host: "web1".into(),
+                to: Ref::Generation(3),
+                mode: Mode::Boot,
+                output: Some("web1.plan".into()),
+            }
+        );
+        let parsed = args("plan --test web1 --to wt").unwrap().command;
+        assert!(matches!(
+            parsed,
+            Command::Plan {
+                mode: Mode::Test,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn missing_or_malformed_arguments_are_usage_errors() {
         for line in [
             "impact --to main",
@@ -258,6 +315,11 @@ mod tests {
             "impact @ --from a --to b",
             "frobnicate",
             "plan web1",
+            "plan --to main",
+            "plan a b --to main",
+            "plan web1 --to main --boot --test",
+            "plan web1 --to main -o",
+            "apply web1.plan",
             "show",
             "show a b",
             "impact --from /nix/store/00000000000000000000000000000000-a --to main",
@@ -285,6 +347,8 @@ mod tests {
             ),
             (true, "diff", "usage")
         );
+        let rejected = args("--json plan -o web1.plan web1 --boot --test --to main").unwrap_err();
+        assert_eq!((rejected.json, rejected.command.as_str()), (true, "plan"));
         let rejected = args("--flake diff --to main --bogus").unwrap_err();
         assert_eq!((rejected.json, rejected.command.as_str()), (false, ""));
     }
