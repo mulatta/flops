@@ -1,6 +1,6 @@
 # Service module
 
-Status: design. Nothing described here is implemented yet.
+Status: implemented, except the attributes under [Planned](#planned).
 
 A service module describes a service that spans machines. A
 [service instance](fleet.md#service-instances) in the fleet applies it to
@@ -56,9 +56,9 @@ machines through roles. A service module has `_class = "flops.service"`.
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `_class` | `"flops.service"` | Required. flops rejects a service module without it. The module system also rejects the module where another class is expected. flops cannot see inside a service module that is a function until it calls the function. |
+| `_class` | `"flops.service"` | Required. Evaluation fails when a service module has no `_class` or another class. To read `_class` from a service module that is a function, flops calls the function with `lib`, `config`, and `options`. |
 | `manifest` | attribute set | See [Manifest](#manifest) |
-| `roles.<role>` | attribute set | See [Roles](#roles). A service has at least one role. |
+| `roles.<role>` | attribute set | See [Roles](#roles). Evaluation fails when a service has no role. |
 
 ## Manifest
 
@@ -66,9 +66,9 @@ machines through roles. A service module has `_class = "flops.service"`.
 |---|---|---|---|
 | `name` | string | required | The service name |
 | `description` | string | `""` | One line |
-| `constraints.maxInstances` | null or integer | `null` | The largest number of instances of this service in one fleet |
-| `constraints.roles.<role>.min` | integer | `0` | The smallest number of machines in the role |
-| `constraints.roles.<role>.max` | null or integer | `null` | The largest number of machines in the role |
+| `constraints.maxInstances` | null or non-negative integer | `null` | The largest number of instances of this service in one fleet. flops counts the instances whose service has the same `manifest.name`. |
+| `constraints.roles.<role>.min` | non-negative integer | `0` | The smallest number of machines in the role |
+| `constraints.roles.<role>.max` | null or non-negative integer | `null` | The largest number of machines in the role |
 
 A violated constraint fails evaluation of `flops.data` and of every machine
 configuration. Role membership comes from the fleet declaration alone, so the
@@ -89,7 +89,12 @@ check needs no configuration.
 | `instanceName` | The instance name in the fleet |
 | `machine` | `{ name, class, tags }` of the machine that this call is for |
 | `settings` | The merged settings of this machine in this role. The merge order is in [Service instances](fleet.md#service-instances). |
-| `roles.<role>.machines.<machine>` | `{ class, tags, settings }` of every machine in every role of this instance |
+| `roles.<role>.machines.<machine>` | `{ class, tags, settings }` of every machine in every role of this instance. Every role of the service module is present. A role that the instance leaves empty has `machines = { }`. |
+
+`tags` lists the declared tags that the machine lists, without built-in tags,
+as in [`flops.data`](fleet.md#flopsdata). Call `perInstance` with an attribute
+set pattern that ends in `...`, so that a later argument does not break the
+service.
 
 Every argument comes from the fleet declaration. No argument reads a machine
 configuration.
@@ -102,6 +107,7 @@ configuration.
 | `darwinModule` | module | Added to the machine's configuration when the machine's class is `darwin` |
 
 A machine whose class has no module in the result gets nothing from this call.
+Any other attribute in the result fails evaluation.
 
 ## Planned
 

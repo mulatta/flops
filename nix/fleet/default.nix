@@ -36,6 +36,8 @@ let
 
   tags = import ./membership.nix { inherit lib; } fleet;
 
+  services = import ./services.nix { inherit lib; } { inherit fleet tags; };
+
   checkedDeclaration = builtins.deepSeq [
     tags
     (lib.mapAttrs (_: machine: machine.tags) fleet.machines)
@@ -50,7 +52,8 @@ let
         darwin = ../module/darwin.nix;
       }
       .${machine.class}
-    ];
+    ]
+    ++ services.modules name machine;
     options.flops.machine = lib.mkOption {
       type = lib.types.str;
       internal = true;
@@ -90,7 +93,7 @@ in
   nixosConfigurations = configurations "nixos";
   darwinConfigurations = configurations "darwin";
   flops = {
-    data =
+    data = builtins.seq services.check (
       lib.warnIf (unused != [ ])
         "flops: declared tags that no machine has: ${lib.concatStringsSep ", " unused}"
         {
@@ -106,7 +109,8 @@ in
               ;
           }) fleet.machines;
           inherit tags;
-        };
+        }
+    );
     externalModules = lib.mapAttrs machineModule (
       lib.filterAttrs (_: machine: machine.external) fleet.machines
     );
