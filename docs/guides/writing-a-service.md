@@ -59,7 +59,8 @@ The exact attributes are in [Service module](../reference/service.md) and
 	`_class = "flops.service"` is required. Without it, evaluation fails.
 
 2. Write `server.nix` and `agent.nix` as functions that return a NixOS
-	module. `perInstance` passes them the machine names they need:
+	module. `perInstance` passes them the machine names they need.
+	`server.nix`:
 
 	```nix
 	{ agents, retention }:
@@ -75,6 +76,18 @@ The exact attributes are in [Service module](../reference/service.md) and
 					];
 				}
 			];
+		};
+	}
+	```
+
+	`agent.nix`:
+
+	```nix
+	{ servers }:
+	{
+		services.prometheus.exporters.node = {
+			enable = true;
+			openFirewall = servers != [ ];
 		};
 	}
 	```

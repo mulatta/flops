@@ -4,8 +4,46 @@ This guide moves one clan service to a flops service while clan still builds
 the machines. Move one service at a time. After each move, compare the
 systems before and after, so that you know the move changed nothing.
 
-The machines must already be in the fleet with `external = true`, and each
-clan machine must import its `flops.externalModules.<machine>`. See
+## Wire flops into the flake
+
+Before you move a service, declare every machine in the fleet with
+`external = true`, and import each machine's `flops.externalModules.<machine>`
+into its clan configuration. In a flake-parts flake with clan's flake module,
+`flake.nix` gets these lines:
+
+```nix
+{
+	inputs.flops.url = "github:mulatta/flops";
+	inputs.flops.inputs.nixpkgs.follows = "nixpkgs";
+
+	outputs = inputs@{ flake-parts, ... }:
+		flake-parts.lib.mkFlake { inherit inputs; } {
+			imports = [
+				inputs.clan-core.flakeModules.default
+				inputs.flops.flakeModules.default
+			];
+			flops.imports = [ ./flops.nix ];
+			clan.machines = builtins.mapAttrs (_: module: { imports = [ module ]; }) inputs.self.flops.externalModules;
+		};
+}
+```
+
+`flops.nix` lists the machines:
+
+```nix
+{
+	machines.web1 = {
+		class = "nixos";
+		system = "x86_64-linux";
+		targetHost = "root@web1.example";
+		external = true;
+	};
+}
+```
+
+To try a local checkout of flops, set the input to
+`git+file:///path/to/flops?rev=<commit>`, where `<commit>` is the full
+40-character commit hash. The options are in
 [Configurations built elsewhere](../reference/fleet.md#configurations-built-elsewhere).
 
 ## Change the service module
@@ -126,15 +164,19 @@ machine's settings.
 
 ## Compare the systems
 
-Compare each machine's system before and after the move. Evaluate the
-toplevel derivation of each machine on both commits, and compare the two with
-`iets diff`:
+Compare each machine's system before and after the move. Check out the
+commit before the move in the current directory and the commit after it in
+`../after`. Evaluate the toplevel derivation of each machine on both sides,
+and compare the two with `iets diff`:
 
 ```console
-$ iets diff --json \
-	"$(nix eval --raw .#nixosConfigurations.web1.config.system.build.toplevel.drvPath)" \
-	"$(nix eval --raw ../after#nixosConfigurations.web1.config.system.build.toplevel.drvPath)"
+$ before=$(nix eval --raw .#nixosConfigurations.web1.config.system.build.toplevel.drvPath)
+$ after=$(nix eval --raw ../after#nixosConfigurations.web1.config.system.build.toplevel.drvPath)
+$ iets diff --all --json "$before" "$after"
 ```
+
+`--all` walks every level of input derivations. The default depth can stop
+above the derivation that differs.
 
 The move changed nothing on a machine when the two derivations are equal, or
 equal modulo source when the source link is on. The rule is in
@@ -152,9 +194,14 @@ Otherwise, read the difference with `nix-diff`. Two causes are known:
 	Compare the sorted text of its two versions:
 
 	```console
-	$ nix derivation show "$before" | jq -er '.derivations[].structuredAttrs.text' > before.txt
-	$ nix derivation show "$after" | jq -er '.derivations[].structuredAttrs.text' > after.txt
-	$ diff <(sort before.txt) <(sort after.txt) && echo same lines
+	$ nix-diff --line-oriented "$before" "$after" | grep -o '/nix/store/[^ ]*-nixos-tmpfiles.d.drv'
+	/nix/store/…-nixos-tmpfiles.d.drv
+	/nix/store/…-nixos-tmpfiles.d.drv
+	$ old=/nix/store/…-nixos-tmpfiles.d.drv
+	$ new=/nix/store/…-nixos-tmpfiles.d.drv
+	$ nix derivation show "$old" | jq -er '.derivations[].structuredAttrs.text' > old.txt
+	$ nix derivation show "$new" | jq -er '.derivations[].structuredAttrs.text' > new.txt
+	$ diff <(sort old.txt) <(sort new.txt) && echo same lines
 	same lines
 	```
 
