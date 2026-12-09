@@ -77,7 +77,7 @@ builds nothing: every string in it has its store path context discarded.
 | Attribute | Type | Content |
 |---|---|---|
 | `class` | `"nixos"` or `"darwin"` | The platform |
-| `units.<name>.textHash` | string | The SHA-256 of `systemd.units.<name>.text`. Two systems differ in a unit when this hash differs. |
+| `units.<name>.textHash` | string | The SHA-256 of `systemd.units.<name>.text`, store paths included. Two systems differ in a unit when this hash differs. A rebuilt package that the unit refers to changes the hash, because it changes the unit file that `switch-to-configuration` compares. |
 | `units.<name>.restartIfChanged` | null or boolean | From `systemd.services.<name>`. `null` for a unit that `systemd.services` does not declare. |
 | `units.<name>.reloadIfChanged` | null or boolean | The same |
 | `units.<name>.stopIfChanged` | null or boolean | The same |
@@ -86,7 +86,8 @@ builds nothing: every string in it has its store path context discarded.
 | `firewall.tcp`, `firewall.udp` | list of ports | `allowedTCPPorts` and `allowedUDPPorts` |
 | `firewall.tcpRanges`, `firewall.udpRanges` | list of `{ from, to }` | `allowedTCPPortRanges` and `allowedUDPPortRanges` |
 | `firewall.interfaces.<name>` | the four lists above | The per-interface settings |
-| `firewall.unmodeled` | list of strings | The full names of the raw rule options that are set: `networking.firewall.extraCommands`, `networking.firewall.extraInputRules`, `networking.firewall.extraForwardRules`, `networking.nftables.ruleset`, and `networking.nftables.rulesetFile`. A port opened there is not in the lists. |
+| `firewall.trustedInterfaces` | list of strings | `networking.firewall.trustedInterfaces`. Every port is open on these interfaces. NixOS always lists `lo`. |
+| `firewall.unmodeled` | list of strings | The full names of the raw rule options that are set: `networking.firewall.extraCommands`, `networking.firewall.extraInputRules`, `networking.firewall.extraForwardRules`, `networking.nftables.ruleset`, `networking.nftables.rulesetFile`, and `networking.nftables.tables.<name>` for each enabled table with content. The firewall's own table `nixos-fw` is left out, because the options above generate it. A port opened there is not in the lists. |
 | `vhosts` | list of strings | The nginx virtual host names, with their aliases, while nginx is enabled |
 | `stateDirs` | list of strings | `/var/lib/<dir>` for each `StateDirectory=` entry of an enabled service, and the paths under `/var/lib/` in `systemd.tmpfiles.settings` |
 
@@ -98,8 +99,7 @@ not in the model. Units that come only from `systemd.packages` are not in it.
 NixOS adds a script that flushes the NAT chains to
 `networking.firewall.extraCommands` on every iptables firewall. While
 `networking.nat.enable` is off, that definition does not count, so
-`unmodeled` stays empty on a default system. `networking.nftables.tables` and
-`networking.firewall.trustedInterfaces` are not modeled.
+`unmodeled` stays empty on a default system.
 
 On nix-darwin in v0, `units`, `vhosts`, and `stateDirs` are empty, and
 `firewall` has `enable = false` and empty lists.

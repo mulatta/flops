@@ -21,12 +21,30 @@ let
     };
   };
 
-  hello =
-    package:
-    { pkgs, ... }:
-    {
-      system.extraDependencies = [ (package pkgs) ];
-    };
+  hello = package: { pkgs, ... }: probe "${package pkgs}/bin/hello";
+
+  tainted = with' [
+    (
+      { pkgs, ... }:
+      let
+        mark = builtins.substring 0 0 "${pkgs.hello}";
+      in
+      {
+        systemd.services.probe = {
+          wantedBy = [ "multi-user.target${mark}" ];
+          serviceConfig = {
+            ExecStart = "${pkgs.hello}/bin/hello";
+            StateDirectory = "probe${mark}";
+          };
+        };
+        services.nginx = {
+          enable = true;
+          virtualHosts."a.example".serverAliases = [ "www.a.example${mark}" ];
+        };
+        networking.firewall.trustedInterfaces = [ "eth1${mark}" ];
+      }
+    )
+  ];
 
   contextFree =
     value:
@@ -55,9 +73,11 @@ let
           {
             from = 60000;
             to = 60010;
+            extra = 1;
           }
         ];
         interfaces.eth0.allowedUDPPorts = [ 53 ];
+        trustedInterfaces = [ "eth1" ];
       };
     }
   ];
@@ -144,15 +164,18 @@ in
     assert !(model [ { systemd.services.probe.enable = false; } ]).units ? "probe.service";
     assert base.class == "nixos";
     assert contextFree base;
+    assert builtins.hasContext (lib.head tainted.config.systemd.services.probe.wantedBy);
+    assert contextFree tainted.config.flops.model;
     pkgs.runCommand "model-units" { } "touch $out";
 
   model-stdenv =
     let
-      gcc = with' [ (hello (pkgs: pkgs.hello)) ];
-      clang = with' [ (hello (pkgs: pkgs.hello.override { stdenv = pkgs.clangStdenv; })) ];
+      gcc = model [ (hello (pkgs: pkgs.hello)) ];
+      clang = model [ (hello (pkgs: pkgs.hello.override { stdenv = pkgs.clangStdenv; })) ];
     in
-    assert gcc.config.system.build.toplevel.drvPath != clang.config.system.build.toplevel.drvPath;
-    assert hashes gcc.config.flops.model.units == hashes clang.config.flops.model.units;
+    assert gcc.units."probe.service".textHash != clang.units."probe.service".textHash;
+    assert removeAttrs (hashes gcc.units) [ "probe.service" ] == hashes base.units;
+    assert removeAttrs (hashes clang.units) [ "probe.service" ] == hashes base.units;
     pkgs.runCommand "model-stdenv" { } "touch $out";
 
   model-no-build =
@@ -206,6 +229,11 @@ in
         tcpRanges = [ ];
         udpRanges = [ ];
       };
+    assert
+      lib.sort lib.lessThan firewall.firewall.trustedInterfaces == [
+        "eth1"
+        "lo"
+      ];
     assert firewall.firewall.unmodeled == [ ];
     assert
       (model [
@@ -223,6 +251,39 @@ in
         }
       ]).firewall.unmodeled == [ "networking.firewall.extraCommands" ];
     assert unmodeled { } == [ ];
+    assert
+      (model [
+        {
+          networking.nftables = {
+            enable = true;
+            tables.probe = {
+              family = "inet";
+              content = "chain input { }";
+            };
+            tables.off = {
+              enable = false;
+              family = "inet";
+              content = "chain input { }";
+            };
+          };
+        }
+      ]).firewall.unmodeled == [ "networking.nftables.tables.probe" ];
+    assert
+      (model [
+        {
+          networking.nftables.enable = true;
+          networking.nat = {
+            enable = true;
+            externalInterface = "eth0";
+            forwardPorts = [
+              {
+                destination = "10.0.0.2:80";
+                sourcePort = 8080;
+              }
+            ];
+          };
+        }
+      ]).firewall.unmodeled == [ "networking.nftables.tables.nixos-nat" ];
     assert
       unmodeled { extraInputRules = "tcp dport 9 accept"; } == [ "networking.firewall.extraInputRules" ];
     assert unmodeled { extraForwardRules = "accept"; } == [ "networking.firewall.extraForwardRules" ];
@@ -273,6 +334,7 @@ in
           tcpRanges = [ ];
           udpRanges = [ ];
           interfaces = { };
+          trustedInterfaces = [ ];
           unmodeled = [ ];
         };
         vhosts = [ ];

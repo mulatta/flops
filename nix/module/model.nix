@@ -13,11 +13,15 @@ let
 
   strings = map builtins.unsafeDiscardStringContext;
 
+  ranges = map (range: {
+    inherit (range) from to;
+  });
+
   ports = settings: {
     tcp = settings.allowedTCPPorts;
     udp = settings.allowedUDPPorts;
-    tcpRanges = settings.allowedTCPPortRanges;
-    udpRanges = settings.allowedUDPPortRanges;
+    tcpRanges = ranges settings.allowedTCPPortRanges;
+    udpRanges = ranges settings.allowedUDPPortRanges;
   };
 
   stateDirectories =
@@ -43,22 +47,31 @@ in
     firewall = ports firewall // {
       inherit (firewall) enable;
       interfaces = lib.mapAttrs (_: ports) firewall.interfaces;
+      trustedInterfaces = strings firewall.trustedInterfaces;
       unmodeled = lib.attrNames (
-        lib.filterAttrs (_: lib.id) {
-          "networking.firewall.extraCommands" = lib.any (
-            definition:
-            definition.value != ""
-            # nixpkgs' nat-iptables.nix adds a script that only flushes its chains, even with NAT off.
-            && !(
-              lib.hasSuffix "/nixos/modules/services/networking/nat-iptables.nix" definition.file
-              && !config.networking.nat.enable
+        lib.filterAttrs (_: lib.id) (
+          {
+            "networking.firewall.extraCommands" = lib.any (
+              definition:
+              definition.value != ""
+              # nixpkgs' nat-iptables.nix adds a script that only flushes its chains, even with NAT off.
+              && !(
+                lib.hasSuffix "/nixos/modules/services/networking/nat-iptables.nix" definition.file
+                && !config.networking.nat.enable
+              )
+            ) options.networking.firewall.extraCommands.definitionsWithLocations;
+            "networking.firewall.extraInputRules" = firewall.extraInputRules != "";
+            "networking.firewall.extraForwardRules" = firewall.extraForwardRules != "";
+            "networking.nftables.ruleset" = nftables.ruleset != "";
+            "networking.nftables.rulesetFile" = nftables.rulesetFile != null;
+          }
+          // lib.mapAttrs' (
+            name: table:
+            lib.nameValuePair "networking.nftables.tables.${name}" (
+              name != "nixos-fw" && table.enable && table.content != ""
             )
-          ) options.networking.firewall.extraCommands.definitionsWithLocations;
-          "networking.firewall.extraInputRules" = firewall.extraInputRules != "";
-          "networking.firewall.extraForwardRules" = firewall.extraForwardRules != "";
-          "networking.nftables.ruleset" = nftables.ruleset != "";
-          "networking.nftables.rulesetFile" = nftables.rulesetFile != null;
-        }
+          ) nftables.tables
+        )
       );
     };
 

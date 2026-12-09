@@ -31,6 +31,19 @@ let
     )
   );
 
+  range = lib.types.submodule {
+    options = {
+      from = lib.mkOption {
+        type = lib.types.port;
+        description = "The first port.";
+      };
+      to = lib.mkOption {
+        type = lib.types.port;
+        description = "The last port.";
+      };
+    };
+  };
+
   ports = {
     tcp = lib.mkOption {
       type = lib.types.listOf lib.types.port;
@@ -43,12 +56,12 @@ let
       description = "`allowedUDPPorts`.";
     };
     tcpRanges = lib.mkOption {
-      type = lib.types.listOf (lib.types.attrsOf lib.types.port);
+      type = lib.types.listOf range;
       default = [ ];
       description = "`allowedTCPPortRanges`.";
     };
     udpRanges = lib.mkOption {
-      type = lib.types.listOf (lib.types.attrsOf lib.types.port);
+      type = lib.types.listOf range;
       default = [ ];
       description = "`allowedUDPPortRanges`.";
     };
@@ -121,6 +134,11 @@ in
                   type = lib.types.attrsOf (lib.types.submodule { options = ports; });
                   default = { };
                   description = "The ports of `networking.firewall.interfaces`.";
+                };
+                trustedInterfaces = lib.mkOption {
+                  type = lib.types.listOf lib.types.str;
+                  default = [ ];
+                  description = "`networking.firewall.trustedInterfaces`. Every port is open on these interfaces.";
                 };
                 unmodeled = lib.mkOption {
                   type = lib.types.listOf lib.types.str;
