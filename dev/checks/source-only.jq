@@ -22,6 +22,7 @@ def changed_lines:
 | [$sources[] | .b // empty] as $new
 | [$changes[] | select(.what == "env" or .what == "structured attrs") | differing_values | changed_lines] as $lines
 | [
+    (.inputDrvs | length) == 0,
     ($changes | all(.what == "input source" or .what == "env" or .what == "structured attrs")),
     ($old | length) == 1,
     ($new | length) == 1,
