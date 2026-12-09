@@ -24,9 +24,12 @@ let
     udpRanges = ranges settings.allowedUDPPortRanges;
   };
 
+  fromNixpkgs =
+    module: definition: lib.hasSuffix "/nixos/modules/services/networking/${module}" definition.file;
+
   stateDirectories =
     service:
-    map (dir: "/var/lib/${dir}") (
+    map (dir: "/var/lib/${lib.head (lib.splitString ":" dir)}") (
       lib.filter (dir: dir != "") (
         lib.concatMap (lib.splitString " ") (lib.toList (service.serviceConfig.StateDirectory or [ ]))
       )
@@ -55,10 +58,7 @@ in
               definition:
               definition.value != ""
               # nixpkgs' nat-iptables.nix adds a script that only flushes its chains, even with NAT off.
-              && !(
-                lib.hasSuffix "/nixos/modules/services/networking/nat-iptables.nix" definition.file
-                && !config.networking.nat.enable
-              )
+              && !(fromNixpkgs "nat-iptables.nix" definition && !config.networking.nat.enable)
             ) options.networking.firewall.extraCommands.definitionsWithLocations;
             "networking.firewall.extraInputRules" = firewall.extraInputRules != "";
             "networking.firewall.extraForwardRules" = firewall.extraForwardRules != "";
@@ -68,7 +68,10 @@ in
           // lib.mapAttrs' (
             name: table:
             lib.nameValuePair "networking.nftables.tables.${name}" (
-              name != "nixos-fw" && table.enable && table.content != ""
+              table.enable
+              &&
+                lib.any (definition: definition.value != "" && !fromNixpkgs "firewall-nftables.nix" definition)
+                  options.networking.nftables.tables.valueMeta.attrs.${name}.configuration.options.content.definitionsWithLocations
             )
           ) nftables.tables
         )

@@ -87,9 +87,9 @@ builds nothing: every string in it has its store path context discarded.
 | `firewall.tcpRanges`, `firewall.udpRanges` | list of `{ from, to }` | `allowedTCPPortRanges` and `allowedUDPPortRanges` |
 | `firewall.interfaces.<name>` | the four lists above | The per-interface settings |
 | `firewall.trustedInterfaces` | list of strings | `networking.firewall.trustedInterfaces`. Every port is open on these interfaces. NixOS always lists `lo`. |
-| `firewall.unmodeled` | list of strings | The full names of the raw rule options that are set: `networking.firewall.extraCommands`, `networking.firewall.extraInputRules`, `networking.firewall.extraForwardRules`, `networking.nftables.ruleset`, `networking.nftables.rulesetFile`, and `networking.nftables.tables.<name>` for each enabled table with content. The firewall's own table `nixos-fw` is left out, because the options above generate it. A port opened there is not in the lists. |
+| `firewall.unmodeled` | list of strings | The full names of the raw rule options that are set: `networking.firewall.extraCommands`, `networking.firewall.extraInputRules`, `networking.firewall.extraForwardRules`, `networking.nftables.ruleset`, `networking.nftables.rulesetFile`, and `networking.nftables.tables.<name>` for each enabled table that has content from outside nixpkgs' `firewall-nftables.nix`. That module generates the firewall's own table `nixos-fw` from the options above, so `nixos-fw` is listed only when another module adds to it or defines it. A port opened there is not in the lists. |
 | `vhosts` | list of strings | The nginx virtual host names, with their aliases, while nginx is enabled |
-| `stateDirs` | list of strings | `/var/lib/<dir>` for each `StateDirectory=` entry of an enabled service, and the paths under `/var/lib/` in `systemd.tmpfiles.settings` |
+| `stateDirs` | list of strings | `/var/lib/<dir>` for each `StateDirectory=` entry of an enabled service, with `<dir>` the part before any `:`, and the paths under `/var/lib/` in `systemd.tmpfiles.settings` |
 
 The model covers the enabled units of `systemd.units`, the units that NixOS
 options declare. A unit with `enable = false` is masked on the machine and is

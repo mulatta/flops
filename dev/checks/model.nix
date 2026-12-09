@@ -97,7 +97,7 @@ let
         wantedBy = [ "multi-user.target" ];
         serviceConfig = {
           ExecStart = "/bin/true";
-          StateDirectory = "probe probe/nested";
+          StateDirectory = "probe probe/nested source:alias";
         };
       };
       systemd.services.masked = {
@@ -300,6 +300,34 @@ in
           };
         }
       ]).firewall.unmodeled == [ "networking.nftables.ruleset" ];
+    assert
+      (model [
+        {
+          networking.nftables.enable = true;
+          networking.firewall.enable = false;
+          networking.nftables.tables.nixos-fw = {
+            family = "inet";
+            content = "chain input { }";
+          };
+        }
+      ]).firewall.unmodeled == [ "networking.nftables.tables.nixos-fw" ];
+    assert
+      (model [
+        {
+          networking.nftables.enable = true;
+          networking.nftables.tables.nixos-fw.content = "chain probe { }";
+        }
+      ]).firewall.unmodeled == [ "networking.nftables.tables.nixos-fw" ];
+    assert
+      (model [
+        {
+          networking.firewall.enable = false;
+          networking.nftables = {
+            enable = true;
+            rulesetFile = builtins.toFile "ruleset.nft" "table inet probe { }";
+          };
+        }
+      ]).firewall.unmodeled == [ "networking.nftables.rulesetFile" ];
     pkgs.runCommand "model-firewall" { } "touch $out";
 
   model-state =
@@ -307,6 +335,7 @@ in
       lib.subtractLists base.stateDirs state.stateDirs == [
         "/var/lib/probe"
         "/var/lib/probe/nested"
+        "/var/lib/source"
         "/var/lib/probe-tmp"
       ];
     assert lib.all (lib.hasPrefix "/var/lib/") base.stateDirs;
