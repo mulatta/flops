@@ -1,6 +1,7 @@
 # CLI
 
-Status: design. Nothing described here is implemented yet.
+Status: `diff` and `impact` between git revisions and `wt` are implemented.
+The other commands and the other reference forms are design.
 
 ```
 flops [--flake PATH] [--json] [-v] COMMAND [ARGS]
@@ -82,7 +83,10 @@ error. `status` and `impact` without a selector select `@all`. `apply` and
 `rollback` act on one machine, which the plan or the argument names.
 
 `impact` reads the fleet of each revision separately. A machine that only one
-revision declares is reported as added or removed.
+revision declares is reported as added or removed. A machine name or a tag is
+known when either revision declares it. A machine that both revisions declare
+is compared at the `attrPath` that each revision records, so a machine whose
+`attrPath` changed is compared, not added and removed.
 
 ## References
 

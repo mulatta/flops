@@ -1,6 +1,6 @@
 # JSON output
 
-Status: design. Nothing described here is implemented yet.
+Status: the output of `diff` and `impact` is implemented. The rest is design.
 
 With `--json`, every command prints one JSON object on stdout. Logs go to
 stderr.
@@ -67,12 +67,69 @@ A value that flops could not obtain is `{ "value": null, "evidence": null,
 |---|---|
 | `status` | `machines`: one object per machine: `name`, `current`, `booted`, `profile`, `source`, `differs`, `failedUnits` |
 | `show` | `current`, `booted`, `profile`, `generations`, `failedUnits`, `listeners` |
-| `diff` | `from`, `to`, `sameModuloSource`, `units`, `firewall`, `vhosts`, `stateDirs` |
-| `impact` | `from`, `to`, `changed`, `added`, `removed`: lists of machine names, and `units` per changed machine |
+| `diff` | `from`, `to`, `sameModuloSource`, `units`, `firewall`, `vhosts`, `stateDirs`. See [diff](#diff). |
+| `impact` | `from`, `to`, `changed`, `added`, `removed`: lists of machine names, and `units` per changed machine. See [impact](#impact). |
 | `plan` | The plan object, see [Plan file](#plan-file) |
 | `apply` | `deploy`, `generation`, `result`, `rebootRequired` |
 | `verify` | `deploy`, `predicted`, `actual`, `result` |
 | `log` | `entries`: ledger lines, see [Files on the machine](files.md#ledgerjsonl) |
+
+### `diff`
+
+`from` and `to` are [system references](#system-references). Every other field
+is a value with evidence:
+
+```json
+{
+  "from": { "ref": "main", "rev": "3f2a…", "dirty": false, "drv": "/nix/store/…-nixos-system-web1-….drv", "out": "/nix/store/…", "generation": null, "evidence": "computed" },
+  "to": { "ref": "wt", "rev": null, "dirty": true, "drv": "/nix/store/…-nixos-system-web1-….drv", "out": "/nix/store/…", "generation": null, "evidence": "computed" },
+  "sameModuloSource": { "value": false, "evidence": "computed" },
+  "units": { "value": { "added": [], "removed": [], "changed": ["telegraf.service"] }, "evidence": "computed" },
+  "firewall": {
+    "value": {
+      "enable": { "from": true, "to": true },
+      "opens": ["tcp/443", "tcp/8000-8100"],
+      "closes": ["wg0 tcp/9100"],
+      "unmodeled": ["networking.firewall.extraInputRules"]
+    },
+    "evidence": "computed"
+  },
+  "vhosts": { "value": { "added": ["c.example"], "removed": [] }, "evidence": "computed" },
+  "stateDirs": { "value": { "added": ["/var/lib/new"], "removed": [] }, "evidence": "computed" }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `sameModuloSource` | The two toplevels are equal modulo source, as [the design](../design.md#two-systems-are-equal-when-they-differ-only-in-the-source-link) defines it |
+| `units` | The units that `flops.model` of one side has and the other has not, and the units whose model differs |
+| `firewall.enable` | `networking.firewall.enable` on each side |
+| `firewall.opens`, `firewall.closes` | The ports that only `to` or only `from` opens, as `PROTO/PORT` or `PROTO/FROM-TO`, with the interface name and a space in front for a port of one interface. A trusted interface opens every port and appears as `NAME all`. |
+| `firewall.unmodeled` | The raw rule options that are set on either side. A port they open is in no list. |
+| `vhosts`, `stateDirs` | The names and directories that only one side has |
+
+### `impact`
+
+`from` and `to` name the two revisions with `ref`, `rev`, and `dirty`, as in
+a system reference. Each machine has its own system, so they carry no `drv`
+or `out`.
+
+```json
+{
+  "from": { "ref": "main", "rev": "3f2a…", "dirty": false },
+  "to": { "ref": "HEAD", "rev": "8e0c…", "dirty": false },
+  "changed": { "value": ["web1"], "evidence": "computed" },
+  "added": { "value": ["db1"], "evidence": "computed" },
+  "removed": { "value": [], "evidence": "computed" },
+  "units": { "value": { "web1": { "added": [], "removed": [], "changed": ["nginx.service"] } }, "evidence": "computed" }
+}
+```
+
+A machine is in `changed` when its two systems are not equal modulo source.
+`units` has an entry for each changed machine, in the shape of `units` in
+`diff`.
+
+### `verify`
 
 `verify` reports `result` as `"match"`, `"mismatch"`, or `"unknown"`. It is
 `"unknown"` when the ledger lacks the records of the deploy.
@@ -152,6 +209,8 @@ differs from the plan.
 
 | Code from flops | Meaning |
 |---|---|
+| `usage` | A bad command line, an unknown machine or tag, or a reference that names no commit |
+| `tool-failed` | `git` or `iets` could not run, or printed output that flops cannot read |
 | `unresolved` | An observed path has no source link, or its source evaluates to another path |
 | `unsupported-platform` | The command does not support the machine's class |
 | `binding-changed` | `apply` found a binding that differs from the plan |
