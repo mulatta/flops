@@ -1,4 +1,7 @@
 {
   _class = "nixos";
-  imports = [ ./common.nix ];
+  imports = [
+    ./common.nix
+    ./model.nix
+  ];
 }

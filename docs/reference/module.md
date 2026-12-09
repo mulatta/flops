@@ -1,7 +1,6 @@
 # Machine module
 
-Status: `flops.flake`, `flops.source.enable`, and `flops.inputs.enable` are
-implemented. `flops.model` is design only.
+Status: implemented.
 
 The machine module adds the `flops.*` options to a NixOS or nix-darwin
 configuration. Both platforms use the same options.
@@ -79,7 +78,7 @@ builds nothing: every string in it has its store path context discarded.
 |---|---|---|
 | `class` | `"nixos"` or `"darwin"` | The platform |
 | `units.<name>.textHash` | string | The SHA-256 of `systemd.units.<name>.text`. Two systems differ in a unit when this hash differs. |
-| `units.<name>.restartIfChanged` | null or boolean | From `systemd.services.<name>`. `null` for a unit that is not a service. |
+| `units.<name>.restartIfChanged` | null or boolean | From `systemd.services.<name>`. `null` for a unit that `systemd.services` does not declare. |
 | `units.<name>.reloadIfChanged` | null or boolean | The same |
 | `units.<name>.stopIfChanged` | null or boolean | The same |
 | `units.<name>.wantedBy` | list of strings | From the unit's options |
@@ -87,15 +86,23 @@ builds nothing: every string in it has its store path context discarded.
 | `firewall.tcp`, `firewall.udp` | list of ports | `allowedTCPPorts` and `allowedUDPPorts` |
 | `firewall.tcpRanges`, `firewall.udpRanges` | list of `{ from, to }` | `allowedTCPPortRanges` and `allowedUDPPortRanges` |
 | `firewall.interfaces.<name>` | the four lists above | The per-interface settings |
-| `firewall.unmodeled` | list of strings | The names of raw rule options that are not empty: `extraCommands`, `extraInputRules`, `extraForwardRules`, and the raw nftables ruleset. A port opened there is not in the lists. |
-| `vhosts` | list of strings | The nginx virtual host names, with their aliases |
-| `stateDirs` | list of strings | The `StateDirectory=` values, and the paths under `/var/lib` in `systemd.tmpfiles.settings` |
+| `firewall.unmodeled` | list of strings | The full names of the raw rule options that are set: `networking.firewall.extraCommands`, `networking.firewall.extraInputRules`, `networking.firewall.extraForwardRules`, `networking.nftables.ruleset`, and `networking.nftables.rulesetFile`. A port opened there is not in the lists. |
+| `vhosts` | list of strings | The nginx virtual host names, with their aliases, while nginx is enabled |
+| `stateDirs` | list of strings | `/var/lib/<dir>` for each `StateDirectory=` entry of an enabled service, and the paths under `/var/lib/` in `systemd.tmpfiles.settings` |
 
-The model covers units that NixOS options declare. Units that come only from
-`systemd.packages` are not in it. `systemd.tmpfiles.rules` strings are not
-parsed.
+The model covers the enabled units of `systemd.units`, the units that NixOS
+options declare. A unit with `enable = false` is masked on the machine and is
+not in the model. Units that come only from `systemd.packages` are not in it.
+`systemd.tmpfiles.rules` strings are not parsed.
 
-On nix-darwin in v0, `units`, `firewall`, `vhosts`, and `stateDirs` are empty.
+NixOS adds a script that flushes the NAT chains to
+`networking.firewall.extraCommands` on every iptables firewall. While
+`networking.nat.enable` is off, that definition does not count, so
+`unmodeled` stays empty on a default system. `networking.nftables.tables` and
+`networking.firewall.trustedInterfaces` are not modeled.
+
+On nix-darwin in v0, `units`, `vhosts`, and `stateDirs` are empty, and
+`firewall` has `enable = false` and empty lists.
 
 ## Platform differences
 

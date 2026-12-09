@@ -88,6 +88,17 @@ in
     inherit darwin;
   };
 }
+// import ./model.nix {
+  inherit
+    pkgs
+    lib
+    flops
+    nixpkgs
+    ;
+  machine = nixos "a";
+  darwin = darwinWith "a";
+  source = source "a";
+}
 // import ./fleet.nix {
   inherit
     pkgs
