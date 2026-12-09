@@ -1,6 +1,6 @@
 # Files on the machine
 
-Status: design. Nothing described here is implemented yet.
+Status: design, except the GC roots that `flops plan` registers.
 
 These are the files that flops puts on a machine. Monitoring and other tools
 can read them. Each JSON file has a `version` field. A reader refuses a version
@@ -12,7 +12,7 @@ newer than it knows.
 | `/run/current-system/flops/inputs.json` | The machine module, at build time | `flake.lock` changes |
 | `/var/lib/flops/ledger.jsonl` | `flops apply` and `flops verify` | A deploy runs |
 | `/run/flops/lock` | `flops apply` | A deploy runs. Removed when it ends. |
-| `/nix/var/nix/gcroots/flops/` | `flops plan` | A plan is made. Removed when its apply ends. |
+| `/nix/var/nix/gcroots/flops/<name of the target path>` | `flops plan` | A plan is made. Removed when its apply ends. |
 
 On NixOS, `/run/booted-system` holds the same `flake` and `flops/inputs.json`
 for the booted system.

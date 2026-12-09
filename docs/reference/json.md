@@ -1,7 +1,7 @@
 # JSON output
 
-Status: the output of `status`, `show`, `diff`, and `impact` is implemented.
-The rest is design.
+Status: the output of `status`, `show`, `diff`, `impact`, and `plan`, and the
+plan file, are implemented. The rest is design.
 
 With `--json`, every command prints one JSON object on stdout. Logs go to
 stderr.
@@ -204,33 +204,30 @@ A machine is in `changed` when its two systems are not equal modulo source.
   "host": "web1",
   "mode": "switch",
   "from": { "ref": "current", "out": "/nix/store/…", "generation": 41, "evidence": "observed" },
-  "to": { "ref": "main", "rev": "…", "dirty": false, "drv": "/nix/store/….drv", "out": "/nix/store/…", "evidence": "computed" },
+  "to": { "ref": "main", "rev": "…", "dirty": false, "drv": "/nix/store/….drv", "out": "/nix/store/…", "generation": null, "evidence": "computed" },
   "bound": {
     "hostKey": "SHA256:…",
     "current": "/nix/store/…",
     "profile": "/nix/store/…",
-    "gcRoot": "/nix/var/nix/gcroots/flops/…"
+    "gcRoot": "/nix/var/nix/gcroots/flops/…-nixos-system-web1-…"
   },
-  "sameModuloSource": false,
+  "sameModuloSource": { "value": false, "evidence": "computed" },
   "predict": {
     "value": {
       "stop": [],
       "restart": ["telegraf.service"],
       "reload": [],
       "start": [],
-      "other": []
+      "other": ["would activate the configuration..."]
     },
     "evidence": "observed"
   },
   "model": {
     "value": {
-      "unitsChanged": ["telegraf.service"],
-      "opens": [],
-      "closes": [],
-      "unmodeled": [],
-      "vhostsAdded": [],
-      "vhostsRemoved": [],
-      "stateDirsAdded": []
+      "units": { "added": [], "removed": [], "changed": ["telegraf.service"] },
+      "firewall": { "enable": { "from": true, "to": true }, "opens": [], "closes": [], "unmodeled": [] },
+      "vhosts": { "added": [], "removed": [] },
+      "stateDirs": { "added": [], "removed": [] }
     },
     "evidence": "computed"
   }
@@ -240,12 +237,15 @@ A machine is in `changed` when its two systems are not equal modulo source.
 | Field | Meaning |
 |---|---|
 | `mode` | `"switch"`, `"boot"`, or `"test"` |
-| `bound.hostKey` | The fingerprint of the machine's SSH host key when the plan was made |
+| `from` | The machine's `current` when the plan was made. `generation` is the newest profile generation with that path. |
+| `to` | A [system reference](#system-references) |
+| `bound.hostKey` | The SHA256 fingerprint of the machine's `/etc/ssh/ssh_host_ed25519_key.pub` when the plan was made |
 | `bound.current` | The machine's `/run/current-system` when the plan was made |
-| `bound.profile` | The target of the system profile when the plan was made |
-| `bound.gcRoot` | The temporary GC root that keeps `to.out` on the machine until `apply` ends |
-| `predict` | The output of `switch-to-configuration dry-activate` on the machine. `other` holds the lines that are not a unit list, such as a pending reboot. |
-| `model` | The difference of `flops.model` between `from` and `to` |
+| `bound.profile` | The store path that the system profile resolves to when the plan was made, or `null` when the machine has no system profile |
+| `bound.gcRoot` | The temporary GC root that keeps `to.out` on the machine until `apply` ends. Its name is the name of `to.out`, so a second plan to the same target reuses it. |
+| `sameModuloSource` | As in [diff](#diff), between `from` and `to`. The reason is `unresolved` when `from` cannot be resolved through its source. |
+| `predict` | The output of `switch-to-configuration dry-activate` on the machine. `stop`, `restart`, `reload`, and `start` come from its `would … the following units:` lines. `other` holds every other line, such as the output of the activation scripts, a line about user units, units that it would not stop, and a pending restart of systemd. |
+| `model` | The difference of `flops.model` between `from` and `to`, in the shape of `units`, `firewall`, `vhosts`, and `stateDirs` in [diff](#diff). The reason is `unresolved` when `from` cannot be resolved through its source. |
 
 `flops apply` reads the host key, `/run/current-system`, and the profile again,
 and runs the dry activation again. It exits with code 3 when any of them

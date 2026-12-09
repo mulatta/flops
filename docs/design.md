@@ -2,7 +2,7 @@
 
 Status: design. The machine module's source link and `inputs.json`, the
 fleet with its services, the model, and the CLI's `status`, `show`, `diff`,
-and `impact` are implemented.
+`impact`, and `plan` are implemented.
 
 This document explains why flops works the way it does. The exact options,
 commands, and formats are in the [reference](reference/).
@@ -316,7 +316,9 @@ agents who already hold the right to deploy: the plan shows what would happen,
 and only an approved plan runs.
 
 The plan also registers a temporary GC root for the target path on the
-machine, so that the path survives until `apply` finishes.
+machine, so that the path survives until `apply` finishes. The root is named
+by the target path, so planning the same target twice reuses one root and
+gives the same bindings.
 
 ## Apply confirms before it commits
 

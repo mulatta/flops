@@ -1,7 +1,8 @@
 # CLI
 
-Status: `status`, `show`, `diff`, and `impact` are implemented. `diff` takes
-every reference form, and `impact` takes git revisions and `wt`. `plan`, `apply`, `rollback`, `verify`, and `log` are design.
+Status: `status`, `show`, `diff`, `impact`, and `plan` are implemented.
+`diff` and `plan` take every reference form, and `impact` takes git revisions
+and `wt`. `apply`, `rollback`, `verify`, and `log` are design.
 
 ```
 flops [--flake PATH] [--json] [-v] COMMAND [ARGS]
@@ -40,9 +41,19 @@ that CI builds from git.
 implicit system as its default.
 
 `plan` runs `switch-to-configuration dry-activate`, which needs root and runs
-the dry-activation scripts of the target system. The target path must be in
-the machine's store or in a cache that the machine trusts. flops does not
-build it.
+the dry-activation scripts of the target system. flops does not build the
+target. When the local store has the target path, flops copies it with
+`nix copy --to ssh-ng://TARGETHOST`. Otherwise the path must be in the
+machine's store or in a cache that the machine trusts.
+
+`plan` evaluates and resolves both systems before it writes to the machine.
+It then sends one script to `sh -s` over the `ssh` call of
+[Reading a machine](#reading-a-machine). The script refuses to run unless it
+is root. It reads the fingerprint of `/etc/ssh/ssh_host_ed25519_key.pub`,
+`/run/current-system`, and the target of the system profile. It then realises
+the target with `nix-store --realise --add-root`, which registers the GC root,
+and runs the dry activation last. A machine whose `current` has no usable
+`flake` link still gets a plan, with the model and `sameModuloSource` unknown.
 
 `rollback` asks for confirmation on a terminal. With `--yes`, it does not ask.
 
