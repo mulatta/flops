@@ -210,7 +210,7 @@ differs from the plan.
 | Code from flops | Meaning |
 |---|---|
 | `usage` | A bad command line, an unknown machine or tag, or a reference that names no commit |
-| `tool-failed` | `git` or `iets` could not run, or printed output that flops cannot read |
+| `tool-failed` | `git` or `iets` could not run, failed without an error record, or printed output that flops cannot read |
 | `unresolved` | An observed path has no source link, or its source evaluates to another path |
 | `unsupported-platform` | The command does not support the machine's class |
 | `binding-changed` | `apply` found a binding that differs from the plan |

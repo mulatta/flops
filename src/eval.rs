@@ -147,6 +147,16 @@ impl Flake {
                     &self.root,
                     &["status", "--porcelain", "--untracked-files=no"],
                 )?;
+                if !status.status.success() {
+                    return Err(Error::flops(
+                        "tool-failed",
+                        format!(
+                            "git status failed in {}: {}",
+                            self.root.display(),
+                            String::from_utf8_lossy(&status.stderr).trim_end()
+                        ),
+                    ));
+                }
                 Ok(Source {
                     reference: reference.clone(),
                     url: format!("git+file://{root}{}", query(&[&dir])),
@@ -214,10 +224,11 @@ impl Iets {
                 _ => {}
             }
         }
-        error.unwrap_or_else(|| Error {
-            code: "eval".into(),
-            source: ErrorSource::Iets,
-            message: format!("iets exited with {}", output.status),
+        error.unwrap_or_else(|| {
+            Error::flops(
+                "tool-failed",
+                format!("iets exited with {} and reported no error", output.status),
+            )
         })
     }
 
@@ -302,5 +313,36 @@ mod tests {
             source("path:/src").installable(&path),
             r#"path:/src#.nixosConfigurations."web1.example"."2x""#
         );
+    }
+
+    #[test]
+    fn an_iets_failure_without_an_error_record_is_tool_failed() {
+        use std::os::unix::process::ExitStatusExt;
+        for status in [1 << 8, 9].map(std::process::ExitStatus::from_raw) {
+            let output = Output {
+                status,
+                stdout: Vec::new(),
+                stderr: b"something broke\n".to_vec(),
+            };
+            let error = Iets::error(&output);
+            assert_eq!(
+                (error.code.as_str(), &error.source),
+                ("tool-failed", &ErrorSource::Flops),
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failing_git_status_is_an_error_not_a_clean_tree() {
+        let root = std::env::temp_dir().join(format!("flops-status-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let flake = Flake {
+            root,
+            dir: String::new(),
+            git: true,
+        };
+        let error = flake.resolve(&Ref::WorkTree).unwrap_err();
+        assert_eq!(error.code, "tool-failed");
     }
 }
