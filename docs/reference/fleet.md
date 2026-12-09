@@ -11,6 +11,15 @@ and checks.
 
 Both entry points take the same fleet modules and produce the same outputs.
 
+Add flops to the flake's inputs first:
+
+```nix
+{
+	inputs.flops.url = "github:mulatta/flops";
+	inputs.flops.inputs.nixpkgs.follows = "nixpkgs";
+}
+```
+
 With flake-parts:
 
 ```nix
@@ -91,7 +100,7 @@ A fleet module is a module of class `flops.fleet`. By convention it lives in
 | `machines.<name>` | machine | none | See [Machines](#machines) |
 | `services.<name>` | service instance | none | See [Service instances](#service-instances) |
 | `nixpkgs` | flake | `inputs.nixpkgs` | Provides `lib.nixosSystem` |
-| `nix-darwin` | null or flake | `inputs.nix-darwin`, or `null` when the input does not exist | Provides `lib.darwinSystem`. Required when a machine has `class = "darwin"`. |
+| `nix-darwin` | null or flake | `inputs.nix-darwin`, or `null` when the input does not exist | Provides `lib.darwinSystem`. Required when a machine has `class = "darwin"` and `external = false`: while it is `null`, evaluating that machine's configuration fails with "flops: a machine has class darwin, so the fleet needs nix-darwin". `flops.data` does not read it. |
 | `specialArgs` | lazy attribute set of raw values | `{ inherit inputs self; }` | Passed to every generated configuration. flops replaces `self`, and `inputs.self`, with a copy that has no fetch metadata. See [Fetch metadata](#fetch-metadata). |
 | `confirmTimeout` | positive integer | `120` | Seconds that `flops apply` waits for confirmation before it rolls back |
 
@@ -105,7 +114,7 @@ The attribute name is the machine name. The CLI uses the same name.
 | `system` | string | required | The platform string, for example `x86_64-linux`. flops sets `nixpkgs.hostPlatform` to it with `lib.mkDefault`. |
 | `targetHost` | null or string | `null` | `user@host` for SSH. `null` means the machine that runs the CLI. |
 | `tags` | list of declared tags | `[ ]` | See [Tags](#tags) |
-| `modules` | list of modules | `[ ]` | The machine's own configuration |
+| `modules` | list of modules | `[ ]` | The machine's own configuration. Ignored when `external = true`. |
 | `confirmTimeout` | positive integer | the top-level `confirmTimeout` | Overrides the default for this machine |
 | `external` | boolean | `false` | The configuration is built outside flops. See [Configurations built elsewhere](#configurations-built-elsewhere). |
 | `attrPath` | list of strings | `[ "nixosConfigurations" <name> ]` or `[ "darwinConfigurations" <name> ]` | Where the CLI finds the configuration in the flake |
@@ -126,7 +135,8 @@ Evaluation fails when:
 
 - A fleet module declares a built-in tag.
 - A machine lists a built-in tag or an undeclared tag.
-- A role names a tag that is neither declared nor built in.
+- A role names a tag that is neither declared nor built in. Planned with
+  services.
 
 A declared tag that no machine has is a warning.
 
@@ -167,8 +177,8 @@ role's whole value for that option, including an `attrsOf` or a list:
 |---|---|
 | `nixosConfigurations.<machine>` | For each machine with `class = "nixos"` and `external = false`: `nixpkgs.lib.nixosSystem` with the machine's `modules`, the machine module, `flops.flake`, the modules that the machine's services contribute, and `specialArgs` |
 | `darwinConfigurations.<machine>` | The same for `class = "darwin"`, with `nix-darwin.lib.darwinSystem` |
-| `flops.externalModules.<machine>` | For each machine with `external = true`: one module of the machine's class with the machine module, `flops.flake`, and the service modules |
-| `flops.data` | Plain data for the CLI: machines with `class`, `system`, `targetHost`, `tags`, `external`, `attrPath`, and `confirmTimeout`; declared tags; and the machine names in every role. It contains no configuration and no module. |
+| `flops.externalModules.<machine>` | For each machine with `external = true`: one module of the machine's class with the machine module, `flops.flake`, the internal option `flops.machine` set to the machine's name, and the service modules |
+| `flops.data` | Plain data for the CLI: `machines` and `tags`, as [`flops.data`](#flopsdata) describes. It contains no configuration and no module. |
 | `flops.checks.<system>` | For each system in `lib.systems.flakeExposed`, a derivation `flops-<machine>` per machine that fails when a check in [Checks](#checks) fails for that machine |
 
 Each output is computed per machine on demand. Evaluating one machine does not
@@ -212,10 +222,12 @@ builds.
 With clan, one line imports the module into every external machine:
 
 ```nix
-clan.machines = lib.mapAttrs (_: module: { imports = [ module ]; }) self.flops.externalModules;
+clan.machines = lib.mapAttrs (_: module: { imports = [ module ]; }) inputs.self.flops.externalModules;
 ```
 
-The CLI evaluates the configuration at `attrPath`.
+In a flake-parts flake, `inputs.self` is the flake itself. The CLI evaluates
+the configuration at `attrPath`. A configuration that does not import its
+module still evaluates and builds. `flops.checks` is where the omission fails.
 
 ## Checks
 
@@ -224,8 +236,10 @@ These checks read machine configurations, so they live in
 `flops.externalModules` is evaluated. `flops.checks` fails when:
 
 - An external machine has no configuration at its `attrPath`.
-- An external machine's configuration has `flops.flake = null`, because it
-  does not import `flops.externalModules.<machine>`.
+- An external machine's configuration does not import
+  `flops.externalModules.<machine>`, or imports the module of another machine.
+  Each module sets the internal option `flops.machine` to the name of its
+  machine, and the check compares that name.
 - An external machine's configuration has a class that differs from the
   machine's `class`.
 - A configuration's final `nixpkgs.hostPlatform` differs from the machine's

@@ -249,8 +249,9 @@ the system:
   it.
 - The fleet passes the machines it builds a `self` without `rev`, `shortRev`,
   `dirtyRev`, `dirtyShortRev`, `revCount`, `lastModified`,
-  `lastModifiedDate`, and `submodules`, also in its `sourceInfo`. A module cannot read fetch metadata by accident. Machines
-  with `external = true` are not covered.
+  `lastModifiedDate`, and `submodules`, also in its `sourceInfo`. A module
+  cannot read fetch metadata by accident. Machines with `external = true` are
+  not covered.
 - The source link depends on the content of the source only.
 
 `path:` of a working directory is outside this contract. Nix copies
