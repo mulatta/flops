@@ -74,8 +74,8 @@ pub fn host_key(stderr: &str) -> Option<String> {
             (line.strip_prefix("debug1: Server host key: "))
                 .or_else(|| line.strip_prefix("debug1: Server host certificate: "))
         })
-        .flat_map(str::split_whitespace)
-        .find(|word| word.starts_with("SHA256:"))
+        .filter_map(|line| line.split_whitespace().find(|w| w.starts_with("SHA256:")))
+        .next_back()
         .map(|word| word.trim_end_matches(',').to_string())
 }
 
@@ -106,37 +106,63 @@ fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
-pub fn script(out: &str) -> String {
+pub fn script(out: &str, current: &str) -> String {
     let root = quote(&gc_root(out));
     let switch = quote(&format!("{out}/bin/switch-to-configuration"));
-    let out = quote(out);
+    let (out, current) = (quote(out), quote(current));
     format!(
         r#"s() {{ printf '@flops %s\n' "$1"; }}
 [ "$(id -u)" = 0 ] || {{ echo "flops plan needs root on the machine" >&2; exit 1; }}
-s current; readlink /run/current-system
+s current; current=$(readlink /run/current-system); echo "$current"
+[ "$current" = {current} ] || exit 0
 s profile; readlink -e /nix/var/nix/profiles/system
+kept=; [ -L {root} ] && kept=1
 s gc-root; mkdir -p {GC_ROOTS} && nix-store --realise {out} --add-root {root} || exit 1
 output=$({switch} dry-activate 2>&1); status=$?
+[ "$status" = 0 ] || [ -n "$kept" ] || rm -f {root}
 s dry-activate-status; echo "$status"
 s dry-activate; printf '%s\n' "$output"
 "#
     )
 }
 
-pub fn read(name: &str, machine: &Machine, out: &str, verbose: bool) -> Result<Reading, Error> {
+pub fn read(
+    name: &str,
+    machine: &Machine,
+    out: &str,
+    current: &str,
+    verbose: bool,
+) -> Result<Reading, Error> {
+    let failed = |message: String| Error::flops("tool-failed", format!("{name}: {message}"));
+    if !crate::reference::in_store(out) {
+        return Err(failed(format!("the target {out} is not a store path")));
+    }
     let options = ["-v", "-o", "ControlPath=none"];
-    let reply = machine::session(name, machine, &options, &script(out), verbose)?;
+    let reply = machine::session(name, machine, &options, &script(out, current), verbose)?;
+    let head = (reply.stdout.split_once("\n@flops dry-activate\n"))
+        .map_or(reply.stdout.as_str(), |(head, _)| head);
+    let now = Sections::new(head)
+        .get("current")
+        .map(machine::readlink)
+        .map_err(failed)?;
+    if now.as_deref() != Some(current) {
+        return Err(Error::flops(
+            "binding-changed",
+            format!(
+                "{name}: current changed from {current} to {} while flops planned",
+                now.unwrap_or_default()
+            ),
+        ));
+    }
     let host_key = match (&machine.target_host, host_key(&reply.stderr)) {
         (Some(host), None) => {
-            return Err(Error::flops(
-                "tool-failed",
-                format!("{name}: ssh -v reported no host key fingerprint for {host}"),
-            ));
+            return Err(failed(format!(
+                "ssh -v reported no host key fingerprint for {host}"
+            )));
         }
         (_, key) => key,
     };
-    parse(out, host_key, &reply.stdout)
-        .map_err(|e| Error::flops("tool-failed", format!("{name}: {e}")))
+    parse(out, host_key, &reply.stdout).map_err(failed)
 }
 
 #[cfg(test)]
@@ -252,6 +278,13 @@ would stop the following user units: g.service
             Some(KEY.into())
         );
         assert_eq!(key("debug1: Connecting to web1 port 22.\n"), None);
+        let jump = "debug1: Server host key: ssh-ed25519 SHA256:JUMP\n";
+        assert_eq!(
+            key(&format!(
+                "{jump}debug1: Server host key: ssh-ed25519 {KEY}\n"
+            )),
+            Some(KEY.into())
+        );
     }
 
     #[test]
@@ -264,7 +297,7 @@ would stop the following user units: g.service
 
     #[test]
     fn the_script_realises_the_target_into_its_gc_root_before_the_dry_activation() {
-        let script = script(OUT);
+        let script = script(OUT, CURRENT);
         let realise = script.find(&format!("--add-root '{}'", gc_root(OUT)));
         let dry = script.find(&format!("'{OUT}/bin/switch-to-configuration' dry-activate"));
         assert!(

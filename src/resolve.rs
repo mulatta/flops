@@ -82,20 +82,11 @@ pub fn source<'a>(reference: &Ref, link: &'a Link) -> Result<&'a str, Error> {
         .source
         .as_deref()
         .ok_or_else(|| unresolved("which has no flake link".into()))?;
-    let store = crate::reference::store_dir();
-    let in_store = Path::new(source).strip_prefix(&store).is_ok_and(|rest| {
-        rest.components()
-            .next()
-            .is_some_and(|c| matches!(c, std::path::Component::Normal(_)))
-            && rest
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_)))
-    });
-    match in_store {
+    match crate::reference::in_store(source) {
         true => Ok(source),
         false => Err(unresolved(format!(
             "whose flake link {source} is outside {}",
-            store.display()
+            crate::reference::store_dir().display()
         ))),
     }
 }

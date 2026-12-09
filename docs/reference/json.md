@@ -239,10 +239,10 @@ A machine is in `changed` when its two systems are not equal modulo source.
 | `mode` | `"switch"`, `"boot"`, or `"test"` |
 | `from` | The machine's `current` when the plan was made. `generation` is the newest profile generation with that path. |
 | `to` | A [system reference](#system-references) |
-| `bound.hostKey` | The SHA256 fingerprint of the host key that `ssh` verified when the plan was made, or `null` for a machine whose `targetHost` is `null` |
+| `bound.hostKey` | The SHA256 fingerprint of the host key that `ssh` verified when the plan was made. For a host certificate it is the fingerprint of the certified key, which `ssh-keyscan` also prints. Through a `ProxyJump`, it is the key of the target, not of the jump host. `null` for a machine whose `targetHost` is `null`. |
 | `bound.current` | The machine's `/run/current-system` when the plan was made |
 | `bound.profile` | The store path that the system profile resolves to when the plan was made, or `null` when the machine has no system profile |
-| `bound.gcRoot` | The temporary GC root that keeps `to.out` on the machine until `apply` ends. Its name is the name of `to.out`, so a second plan to the same target reuses it. |
+| `bound.gcRoot` | The temporary GC root that keeps `to.out` on the machine until `apply` ends. Its name is the name of `to.out`, so a second plan to the same target reuses it. See [Files on the machine](files.md) for when it is removed. |
 | `sameModuloSource` | As in [diff](#diff), between `from` and `to`. The reason is `unresolved` when `from` cannot be resolved through its source. |
 | `predict` | The output of `switch-to-configuration dry-activate` on the machine. `stop`, `restart`, `reload`, and `start` come from its `would … the following units:` lines. `other` holds every other line, such as the output of the activation scripts, a line about user units, units that it would not stop, and a pending restart of systemd. |
 | `model` | The difference of `flops.model` between `from` and `to`, in the shape of `units`, `firewall`, `vhosts`, and `stateDirs` in [diff](#diff). The reason is `unresolved` when `from` cannot be resolved through its source. |

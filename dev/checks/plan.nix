@@ -85,6 +85,18 @@ pkgs.testers.runNixOSTest {
       before = target.succeed("readlink /run/current-system").strip()
       invocation = target.succeed("systemctl show -P InvocationID hello.service")
       target.fail("nix-store --check-validity ${changed}")
+      root = "/nix/var/nix/gcroots/flops/${baseNameOf changed}"
+
+      target.succeed("mkdir -p /run/nixos")
+      target.succeed("systemd-run --unit hold-switch ${lib.getExe' pkgs.util-linux "flock"} /run/nixos/switch-to-configuration.lock ${lib.getExe' pkgs.coreutils "sleep"} 600")
+      target.wait_until_fails("flock -n /run/nixos/switch-to-configuration.lock true", timeout=30)
+      status, reply = deployer.execute("${flopsBin} --flake /root/fleet --json plan target --to wt -o /root/failed.plan")
+      error = json.loads(reply)["error"]
+      assert status == 2 and error["code"] == "tool-failed", (status, error)
+      assert "Could not acquire lock" in error["message"], error
+      deployer.fail("test -e /root/failed.plan")
+      target.fail(f"test -L {root}")
+      target.succeed("systemctl stop hold-switch")
 
       started = time.monotonic()
       reply = deployer.succeed("${flopsBin} --flake /root/fleet --json plan target --to wt -o /root/target.plan")
@@ -97,11 +109,11 @@ pkgs.testers.runNixOSTest {
       assert predict["stop"] == predict["start"] == predict["reload"] == [], predict
 
       key = target.succeed("ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub").split()[1]
-      root = "/nix/var/nix/gcroots/flops/${baseNameOf changed}"
+      target.fail("test -e /nix/var/nix/profiles/system")
       assert plan["bound"] == {
           "hostKey": key,
           "current": before,
-          "profile": target.succeed("readlink -f /nix/var/nix/profiles/system").strip(),
+          "profile": None,
           "gcRoot": root,
       }, plan["bound"]
       assert plan["to"]["out"] == "${changed}", plan["to"]

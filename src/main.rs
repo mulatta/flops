@@ -421,16 +421,13 @@ fn plan(
         };
     let generation = resolve::on_machine(host, &observation, &Ref::Current)?.generation;
     machine::send(&machine, &target.out, iets.verbose)?;
-    let reading = plan::read(host, &machine, &target.out, iets.verbose)?;
-    if reading.bindings.current != observation.current.out {
-        return Err(Error::flops(
-            "binding-changed",
-            format!(
-                "{host}: current changed from {} to {} while flops planned",
-                observation.current.out, reading.bindings.current
-            ),
-        ));
-    }
+    let reading = plan::read(
+        host,
+        &machine,
+        &target.out,
+        &observation.current.out,
+        iets.verbose,
+    )?;
     let result = PlanResult {
         flops: 1,
         host: host.to_string(),
@@ -449,12 +446,16 @@ fn plan(
     };
     if let Some(file) = file {
         let text = serde_json::to_string_pretty(&result).expect("a plan serializes") + "\n";
-        std::fs::write(file, text).map_err(|e| {
-            Error::flops(
-                "tool-failed",
-                format!("cannot write {}: {e}", file.display()),
-            )
-        })?;
+        let mut partial = file.as_os_str().to_owned();
+        partial.push(".partial");
+        std::fs::write(&partial, text)
+            .and_then(|()| std::fs::rename(&partial, file))
+            .map_err(|e| {
+                Error::flops(
+                    "tool-failed",
+                    format!("cannot write {}: {e}", file.display()),
+                )
+            })?;
     }
     Ok(Report::Plan(Box::new(result)))
 }

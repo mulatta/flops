@@ -14,7 +14,10 @@ const SSH: &str = r#"#!/bin/sh
 root="$(dirname "$0")/.."
 printf '%s\n' "$*" >> "$root/ssh.args"
 case " $* " in
-*" -v "*) echo "debug1: Server host key: ssh-ed25519 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" >&2 ;;
+*" -v "*)
+  echo "debug1: Server host key: ssh-ed25519 SHA256:JJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJ" >&2
+  echo "debug1: Server host key: ssh-ed25519 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" >&2
+  ;;
 esac
 while [ "$1" != "--" ]; do shift; done
 script="$(cat)"
@@ -858,10 +861,25 @@ fn a_failed_dry_activation_is_an_error() {
     let mut reply = planned(B, &out, "Could not acquire lock\n");
     reply[3].1 = "1\n".into();
     repo.reply_plan("root@web1.test", &reply);
-    let (code, value) = repo.json(&["plan", "web1", "--to", &rev]);
+    let file = repo.root.join("web1.plan");
+    let (code, value) = repo.json(&["plan", "web1", "--to", &rev, "-o", file.to_str().unwrap()]);
     assert_eq!((code, &value["error"]["code"]), (2, &json!("tool-failed")));
     let message = value["error"]["message"].as_str().unwrap();
     assert!(message.contains("Could not acquire lock"), "{message}");
+    assert!(!file.exists());
+    let script = std::fs::read_to_string(repo.root.join("plan.script")).unwrap();
+    let root = format!(
+        "/nix/var/nix/gcroots/flops/{}",
+        Path::new(&out).file_name().unwrap().to_str().unwrap()
+    );
+    let (realise, removal) = (
+        script.find(&format!("--add-root '{root}'")),
+        script.find(&format!("rm -f '{root}'")),
+    );
+    assert!(
+        matches!((realise, removal), (Some(r), Some(d)) if r < d),
+        "{script}"
+    );
 }
 
 #[test]
@@ -879,4 +897,13 @@ fn a_current_system_that_changes_while_planning_refuses_the_plan() {
         "{value}"
     );
     assert!(!file.exists());
+    let script = std::fs::read_to_string(repo.root.join("plan.script")).unwrap();
+    let (guard, realise) = (
+        script.find(&format!("= '{B}' ] || exit 0")),
+        script.find("nix-store --realise"),
+    );
+    assert!(
+        matches!((guard, realise), (Some(g), Some(r)) if g < r),
+        "{script}"
+    );
 }

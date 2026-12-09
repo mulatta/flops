@@ -8,6 +8,14 @@ pub fn store_dir() -> PathBuf {
         .into()
 }
 
+pub fn in_store(path: &str) -> bool {
+    use std::path::{Component, Path};
+    Path::new(path).strip_prefix(store_dir()).is_ok_and(|rest| {
+        let mut components = rest.components();
+        matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ref {
     Rev(String),
@@ -122,6 +130,23 @@ mod tests {
     fn malformed_forms_are_rejected() {
         for text in ["", "gen:", "gen:x", "gen:-1", "/nix/store/", "/etc/passwd"] {
             assert!(text.parse::<Ref>().is_err(), "{text:?} parsed");
+        }
+    }
+
+    #[test]
+    fn a_store_path_is_one_name_inside_the_store() {
+        assert!(in_store(
+            "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-web1"
+        ));
+        for path in [
+            "/nix/store",
+            "/nix/store/",
+            "/nix/store/a/b",
+            "/nix/store/../etc",
+            "/etc/passwd",
+            "nix/store/a",
+        ] {
+            assert!(!in_store(path), "{path}");
         }
     }
 

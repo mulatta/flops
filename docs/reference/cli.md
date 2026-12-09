@@ -51,13 +51,16 @@ machine's store or in a cache that the machine trusts.
 It then sends one script to `sh -s` over the `ssh` call of
 [Reading a machine](#reading-a-machine), with `-v -o ControlPath=none` in
 front of the other options. The host key binding is the fingerprint on the
-`Server host key` or `Server host certificate` line that `ssh -v` prints, so
-it is the key that `ssh` verified for this connection. The script refuses to
-run unless it is root. It reads `/run/current-system` and the target of the
-system profile, realises the target with `nix-store --realise --add-root`,
-which registers the GC root, and runs the dry activation last. When that
-reading of `current` differs from the one the plan resolved, `plan` exits 3
-with `binding-changed` and writes no plan. A machine whose `current` has no
+last `Server host key` or `Server host certificate` line that `ssh -v`
+prints, so it is the key that `ssh` verified for the target, after any jump
+host. The script refuses to run unless it is root. It reads
+`/run/current-system` and stops before it writes anything when that differs
+from the `current` that the plan resolved; `plan` then exits 3 with
+`binding-changed` and writes no plan. Otherwise the script reads the target
+of the system profile, realises the target with
+`nix-store --realise --add-root`, which registers the GC root, and runs the
+dry activation last. `-o FILE` is written to a temporary file and renamed, so
+a failed plan leaves no file. A machine whose `current` has no
 usable `flake` link still gets a plan, with the model and `sameModuloSource`
 unknown.
 
