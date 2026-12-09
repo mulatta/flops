@@ -160,6 +160,17 @@ pub fn parse(class: Class, text: &str) -> Result<Observation, String> {
     })
 }
 
+const SSH_OPTIONS: [&str; 8] = [
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=10",
+    "-o",
+    "ServerAliveInterval=10",
+    "-o",
+    "ServerAliveCountMax=3",
+];
+
 pub fn observe(name: &str, machine: &Machine, verbose: bool) -> Result<Observation, Error> {
     let script = match machine.class {
         Class::Nixos => format!("{SCRIPT}{NIXOS}"),
@@ -167,17 +178,12 @@ pub fn observe(name: &str, machine: &Machine, verbose: bool) -> Result<Observati
     };
     let mut words = vec!["sh", "-s"];
     if let Some(host) = &machine.target_host {
-        let ssh = [
-            "ssh",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=10",
-            "--",
-        ];
-        words.splice(0..0, ssh.into_iter().chain([host.as_str()]));
+        let ssh = std::iter::once("ssh")
+            .chain(SSH_OPTIONS)
+            .chain(["--", host]);
+        words.splice(0..0, ssh);
     }
-    let output = run(&words, script.as_bytes(), verbose)?;
+    let output = run(&words, None, script.as_bytes(), verbose)?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     match (output.status.code(), &machine.target_host) {
         (Some(0), _) => parse(machine.class, &String::from_utf8_lossy(&output.stdout))
@@ -197,6 +203,18 @@ pub fn observe(name: &str, machine: &Machine, verbose: bool) -> Result<Observati
     }
 }
 
+pub fn store_url(host: &str) -> Result<String, Error> {
+    let plain = host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "@.-_:[]".contains(c));
+    match plain && !host.is_empty() && !host.starts_with('-') {
+        true => Ok(format!("ssh-ng://{host}")),
+        false => Err(Error::usage(format!(
+            "targetHost '{host}' is not a plain [user@]host, so flops cannot name it in an ssh-ng:// store URL"
+        ))),
+    }
+}
+
 pub fn fetch(machine: &Machine, path: &str, verbose: bool) -> Result<(), Error> {
     let Some(host) = &machine.target_host else {
         return Ok(());
@@ -204,7 +222,7 @@ pub fn fetch(machine: &Machine, path: &str, verbose: bool) -> Result<(), Error> 
     if std::path::Path::new(path).exists() {
         return Ok(());
     }
-    let store = format!("ssh-ng://{host}");
+    let store = store_url(host)?;
     let words = [
         "nix",
         "--extra-experimental-features",
@@ -212,9 +230,11 @@ pub fn fetch(machine: &Machine, path: &str, verbose: bool) -> Result<(), Error> 
         "copy",
         "--from",
         &store,
+        "--",
         path,
     ];
-    let output = run(&words, &[], verbose)?;
+    let options = SSH_OPTIONS.join(" ");
+    let output = run(&words, Some(("NIX_SSHOPTS", &options)), &[], verbose)?;
     match output.status.success() {
         true => Ok(()),
         false => Err(Error::flops(
@@ -227,13 +247,20 @@ pub fn fetch(machine: &Machine, path: &str, verbose: bool) -> Result<(), Error> 
     }
 }
 
-fn run(words: &[&str], stdin: &[u8], verbose: bool) -> Result<Output, Error> {
+fn run(
+    words: &[&str],
+    env: Option<(&str, &str)>,
+    stdin: &[u8],
+    verbose: bool,
+) -> Result<Output, Error> {
     if verbose {
-        eprintln!("+ {}", words.join(" "));
+        let env = env.map(|(k, v)| format!("{k}='{v}' ")).unwrap_or_default();
+        eprintln!("+ {env}{}", words.join(" "));
     }
     let failed = |e: std::io::Error| Error::flops("tool-failed", format!("{}: {e}", words[0]));
     let mut child = Command::new(words[0])
         .args(&words[1..])
+        .envs(env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -259,6 +286,24 @@ mod tests {
         Link {
             out: out.into(),
             source: source.map(String::from),
+        }
+    }
+
+    #[test]
+    fn a_target_host_cannot_change_the_store_url() {
+        assert_eq!(
+            store_url("root@web1.example").unwrap(),
+            "ssh-ng://root@web1.example"
+        );
+        for host in [
+            "root@web1/x",
+            "web1?remote-store=x",
+            "web1#x",
+            "-oProxyCommand=x",
+            "a b",
+            "",
+        ] {
+            assert_eq!(store_url(host).unwrap_err().code, "usage", "{host}");
         }
     }
 
