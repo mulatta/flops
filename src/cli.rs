@@ -160,13 +160,24 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
             [host] => Command::Show { host: host.clone() },
             _ => return Err(Error::usage("show takes one HOST")),
         },
-        Some("impact") => Command::Impact {
-            selectors: selectors()?,
-            from: from
+        Some("impact") => {
+            let from = from
                 .clone()
-                .ok_or_else(|| Error::usage("--from is required"))?,
-            to: required()?,
-        },
+                .ok_or_else(|| Error::usage("--from is required"))?;
+            let to = required()?;
+            for reference in [&from, &to] {
+                if !matches!(reference, Ref::Rev(_) | Ref::WorkTree) {
+                    return Err(Error::usage(format!(
+                        "impact compares git revisions and wt, and '{reference}' is neither"
+                    )));
+                }
+            }
+            Command::Impact {
+                selectors: selectors()?,
+                from,
+                to,
+            }
+        }
         Some(name) if PLANNED.contains(&name) => {
             return Err(Error::usage(format!("flops {name} is not implemented yet")));
         }
@@ -249,6 +260,8 @@ mod tests {
             "plan web1",
             "show",
             "show a b",
+            "impact --from /nix/store/00000000000000000000000000000000-a --to main",
+            "impact --from main --to current",
             "status @",
             "--bogus",
         ] {
