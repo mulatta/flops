@@ -142,6 +142,11 @@ in
     source = source "rel";
     expected = ../fixtures/rel-inputs.json;
   };
+
+  plan = import ./plan.nix {
+    inherit pkgs lib;
+    flops = flops.packages.${system}.default;
+  };
 }
 // lib.optionalAttrs (system == "aarch64-darwin") {
   build-darwin = import ./build.nix {
