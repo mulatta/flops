@@ -54,8 +54,8 @@ done
 
 const NIXOS: &str = r#"s booted; readlink /run/booted-system
 s booted-source; readlink /run/booted-system/flake
-s failed; systemctl --failed --no-legend --plain
-s listeners; ss -tlnH
+s failed; systemctl --failed --no-legend --plain || exit 1
+s listeners; ss -tlnH || exit 1
 "#;
 
 pub fn readlink(text: &str) -> Option<String> {

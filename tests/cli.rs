@@ -460,3 +460,29 @@ fn a_source_that_evaluates_to_another_path_is_unresolved() {
         );
     }
 }
+
+#[test]
+fn a_failing_systemctl_is_an_error_not_an_empty_list() {
+    let repo = Repo::new("systemctl");
+    repo.commit(&[(
+        "flake.nix",
+        &flake(&[r#"
+        machines.here = { class = "nixos"; targetHost = null; attrPath = [ "nixosConfigurations" "here" ]; };"#
+            .to_string()]),
+    )]);
+    let bin = repo.root.join("bin");
+    for (name, body) in [
+        ("readlink", format!("#!/bin/sh\necho {A}\n")),
+        ("systemctl", "#!/bin/sh\nexit 1\n".to_string()),
+        ("ss", "#!/bin/sh\n".to_string()),
+    ] {
+        std::fs::write(bin.join(name), body).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(bin.join(name), mode).unwrap();
+    }
+    let (code, value) = repo.json(&["status"]);
+    assert_eq!(code, 2, "{value}");
+    let machine = &value["result"]["machines"][0];
+    assert_eq!(machine["error"]["code"], json!("tool-failed"));
+    assert_eq!(machine["failedUnits"]["value"], json!(null));
+}
