@@ -64,7 +64,8 @@ pub fn verdict(diff: &DrvDiff) -> Verdict {
     let link = |source: Option<&&str>| source.map(|s| format!("ln -s {s} $out/flake"));
 
     let mut failed = Vec::new();
-    if !diff.input_drvs.is_empty() {
+    let input_drv = |c: &Change| c.what == "input drv";
+    if !diff.input_drvs.is_empty() || diff.changes.iter().any(input_drv) {
         failed.push(Condition::InputDerivations);
     }
     if !matches!((&old[..], &new[..]), ([a], [b]) if a.ends_with("-source") && b.ends_with("-source"))
@@ -74,7 +75,7 @@ pub fn verdict(diff: &DrvDiff) -> Verdict {
     if !diff
         .changes
         .iter()
-        .all(|c| c.what == "input source" || text(&c.what))
+        .all(|c| c.what == "input source" || input_drv(c) || text(&c.what))
     {
         failed.push(Condition::OtherParts);
     }
@@ -219,7 +220,7 @@ pub fn units(from: &Model, to: &Model) -> UnitChanges {
 }
 
 pub fn model(from: &Model, to: &Model) -> ModelDiff {
-    let (opened, closed) = (open_ports(&from.firewall), open_ports(&to.firewall));
+    let (open_before, open_after) = (open_ports(&from.firewall), open_ports(&to.firewall));
     let unmodeled: BTreeSet<&String> = (from.firewall.unmodeled.iter())
         .chain(&to.firewall.unmodeled)
         .collect();
@@ -230,8 +231,8 @@ pub fn model(from: &Model, to: &Model) -> ModelDiff {
                 from: from.firewall.enable,
                 to: to.firewall.enable,
             },
-            opens: closed.difference(&opened).cloned().collect(),
-            closes: opened.difference(&closed).cloned().collect(),
+            opens: open_after.difference(&open_before).cloned().collect(),
+            closes: open_before.difference(&open_after).cloned().collect(),
             unmodeled: unmodeled.into_iter().cloned().collect(),
         },
         vhosts: changes(&from.vhosts, &to.vhosts),
@@ -360,6 +361,22 @@ mod tests {
         assert_eq!(
             verdict(&diff("input-drv")),
             Verdict::Different(vec![Condition::InputDerivations])
+        );
+    }
+
+    #[test]
+    fn an_added_input_derivation_is_a_differing_input_derivation() {
+        assert_eq!(
+            verdict(&diff("input-drv-added")),
+            Verdict::Different(vec![Condition::InputDerivations])
+        );
+    }
+
+    #[test]
+    fn a_swapped_input_that_is_not_a_flake_source_is_a_real_change() {
+        assert_eq!(
+            verdict(&diff("other-swap")),
+            Verdict::Different(vec![Condition::SourceSwap])
         );
     }
 
