@@ -6,6 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 cp -R "$root/dev/fixtures/a/." "$tmp"
+nix flake lock --override-input flops "path:$root" "path:$tmp"
 git -C "$tmp" init -q
 git -C "$tmp" add -A
 git -C "$tmp" -c user.name=flops -c user.email=flops@example.invalid commit -q -m fixture
@@ -14,8 +15,8 @@ git_ref="git+file://$tmp?rev=$(git -C "$tmp" rev-parse HEAD)"
 store=$(nix flake metadata --json "$git_ref" | jq -r .path)
 attr=nixosConfigurations.machine.config.system.build.toplevel.drvPath
 
-from_git=$(nix eval --raw --override-input flops "git+file://$root" "$git_ref#$attr")
-from_store=$(nix eval --raw --override-input flops "git+file://$root" "path:$store#$attr")
+from_git=$(nix eval --raw "$git_ref#$attr")
+from_store=$(nix eval --raw "path:$store#$attr")
 
 echo "$git_ref: $from_git"
 echo "path:$store: $from_store"
