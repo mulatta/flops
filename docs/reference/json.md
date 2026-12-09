@@ -19,7 +19,7 @@ stderr.
 | Field | Type | Meaning |
 |---|---|---|
 | `flops` | integer | The format version. A reader refuses a version newer than it knows. |
-| `command` | string | The command name |
+| `command` | string | The command name. After a bad command line, the first word that is not an option, or `""` when there is none. |
 | `result` | object or null | The command's result. `null` when `error` is set. |
 | `error` | object or null | See [Errors](#errors) |
 

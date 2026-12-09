@@ -58,7 +58,39 @@ const PLANNED: &[&str] = &[
     "status", "show", "plan", "apply", "rollback", "verify", "log",
 ];
 
-pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
+#[derive(Debug)]
+pub struct Rejected {
+    pub json: bool,
+    pub command: String,
+    pub error: Error,
+}
+
+pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, Rejected> {
+    let args: Vec<String> = args.into_iter().collect();
+    parse_args(args.clone()).map_err(|error| {
+        let mut words = args.iter().take_while(|a| *a != "--");
+        let (mut json, mut command) = (false, None);
+        while let Some(word) = words.next() {
+            match word.as_str() {
+                "--json" => json = true,
+                "--flake" | "--from" | "--to" => {
+                    words.next();
+                }
+                w if !w.starts_with('-') => {
+                    command.get_or_insert_with(|| w.to_string());
+                }
+                _ => {}
+            }
+        }
+        Rejected {
+            json,
+            command: command.unwrap_or_default(),
+            error,
+        }
+    })
+}
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
     let usage = |e: lexopt::Error| Error::usage(e.to_string());
     let mut parser = lexopt::Parser::from_iter(std::iter::once("flops".to_string()).chain(args));
     let mut flake = PathBuf::from(".");
@@ -132,7 +164,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
 mod tests {
     use super::*;
 
-    fn args(line: &str) -> Result<Args, Error> {
+    fn args(line: &str) -> Result<Args, Rejected> {
         parse(line.split_whitespace().map(String::from))
     }
 
@@ -179,12 +211,27 @@ mod tests {
             "status",
             "--bogus",
         ] {
-            let error = args(line).unwrap_err();
+            let error = args(line).unwrap_err().error;
             assert_eq!(
                 (error.code.as_str(), error.exit_code()),
                 ("usage", 2),
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn a_rejected_command_line_keeps_json_and_the_command() {
+        let rejected = args("--json diff web1").unwrap_err();
+        assert_eq!(
+            (
+                rejected.json,
+                rejected.command.as_str(),
+                rejected.error.code.as_str()
+            ),
+            (true, "diff", "usage")
+        );
+        let rejected = args("--flake diff --to main --bogus").unwrap_err();
+        assert_eq!((rejected.json, rejected.command.as_str()), (false, ""));
     }
 }

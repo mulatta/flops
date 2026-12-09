@@ -233,3 +233,13 @@ fn an_evaluation_error_keeps_the_code_of_iets() {
     assert_eq!(value["error"]["code"], json!("missing-attr"));
     assert_eq!(value["error"]["source"], json!("iets"));
 }
+
+#[test]
+fn a_bad_command_line_with_json_prints_the_error_envelope() {
+    let repo = Repo::new("usage");
+    let (code, value) = repo.json(&["diff", "web1"]);
+    assert_eq!(code, 2);
+    assert_eq!(value["command"], json!("diff"));
+    assert_eq!(value["error"]["code"], json!("usage"));
+    assert_eq!(value["result"], json!(null));
+}

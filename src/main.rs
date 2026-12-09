@@ -18,8 +18,14 @@ use reference::{Ref, Selector};
 fn main() -> ExitCode {
     let args = match cli::parse(std::env::args().skip(1)) {
         Ok(args) => args,
-        Err(error) => {
-            eprint!("flops: {error}\n\n{}", cli::USAGE);
+        Err(rejected) => {
+            let error = rejected.error;
+            if rejected.json {
+                let text = output::json(&rejected.command, Err(&error));
+                let _ = std::io::stdout().write_all(text.as_bytes());
+            } else {
+                eprint!("flops: {error}\n\n{}", cli::USAGE);
+            }
             return ExitCode::from(error.exit_code());
         }
     };
