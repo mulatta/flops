@@ -1,7 +1,7 @@
 # CLI
 
-Status: `diff` and `impact` between git revisions and `wt` are implemented.
-The other commands and the other reference forms are design.
+Status: `status`, `show`, `diff`, `impact`, and every reference form are
+implemented. `plan`, `apply`, `rollback`, `verify`, and `log` are design.
 
 ```
 flops [--flake PATH] [--json] [-v] COMMAND [ARGS]
@@ -16,7 +16,7 @@ machine's configuration at the machine's `attrPath`.
 |---|---|---|
 | `--flake PATH` | `.` | The local flake that declares the fleet. iets evaluates local flakes only. |
 | `--json` | off | Print JSON on stdout. The format is in [JSON output](json.md). |
-| `-v` | off | Print each `iets` and `ssh` command before it runs |
+| `-v` | off | Print each `iets`, `ssh`, and `nix` command before it runs |
 
 The CLI warns when `PATH` is not inside a git repository. A plain directory is
 copied whole, untracked files included, so its systems differ from the ones
@@ -38,6 +38,25 @@ that CI builds from git.
 
 `diff` without `--from` compares from `current`. No other option has an
 implicit system as its default.
+
+## Reading a machine
+
+flops reads a machine with one `ssh -o BatchMode=yes -o ConnectTimeout=10
+TARGETHOST sh -s` per machine and sends the commands on standard input. A
+machine whose `targetHost` is `null` runs `sh -s` locally. The commands are
+`readlink` of `/run/current-system`, `/run/booted-system`, the system profile,
+each profile generation, and the `flake` link inside each of those paths, then
+`systemctl --failed --no-legend --plain` and `ss -tlnH`. A darwin machine runs
+only the `readlink` commands. `status` reads the selected machines in parallel.
+
+flops runs `ssh` and `nix` from `PATH`, so your SSH configuration applies. When
+a source that a machine names is missing from the local store, flops copies it
+with `nix copy --from ssh-ng://TARGETHOST`.
+
+`status` exits with the largest code of its machines. A machine that `ssh`
+cannot reach gives 75. A machine whose comparison with `--to` has no answer,
+for example because its system is `unresolved`, gives 2. A machine that
+differs from `REF` gives 1. Failed units do not change the exit code.
 
 `plan` runs `switch-to-configuration dry-activate`, which needs root and runs
 the dry-activation scripts of the target system. The target path must be in

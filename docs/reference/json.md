@@ -1,6 +1,7 @@
 # JSON output
 
-Status: the output of `diff` and `impact` is implemented. The rest is design.
+Status: the output of `status`, `show`, `diff`, and `impact` is implemented.
+The rest is design.
 
 With `--json`, every command prints one JSON object on stdout. Logs go to
 stderr.
@@ -46,7 +47,7 @@ Every place that names a system uses this object:
 | `dirty` | boolean | Whether the evaluated tree had uncommitted changes |
 | `drv` | null or string | The toplevel derivation. `null` when an observed path could not be resolved. |
 | `out` | string | The toplevel output path |
-| `generation` | null or integer | The system profile generation, when read from the machine |
+| `generation` | null or integer | The system profile generation, when read from the machine. For `current` and `booted`, the newest generation with the same path. |
 | `evidence` | `"computed"`, `"observed"`, or `"proven"` | How `out` was obtained |
 
 ## Values with evidence
@@ -65,14 +66,73 @@ A value that flops could not obtain is `{ "value": null, "evidence": null,
 
 | Command | `result` fields |
 |---|---|
-| `status` | `machines`: one object per machine: `name`, `current`, `booted`, `profile`, `source`, `differs`, `failedUnits` |
-| `show` | `current`, `booted`, `profile`, `generations`, `failedUnits`, `listeners` |
+| `status` | `machines`: one object per machine. See [status](#status). |
+| `show` | `current`, `booted`, `source`, `profile`, `generations`, `failedUnits`, `listeners`. See [show](#show). |
 | `diff` | `from`, `to`, `sameModuloSource`, `units`, `firewall`, `vhosts`, `stateDirs`. See [diff](#diff). |
 | `impact` | `from`, `to`, `changed`, `added`, `removed`: lists of machine names, and `units` per changed machine. See [impact](#impact). |
 | `plan` | The plan object, see [Plan file](#plan-file) |
 | `apply` | `deploy`, `generation`, `result`, `rebootRequired` |
 | `verify` | `deploy`, `predicted`, `actual`, `result` |
 | `log` | `entries`: ledger lines, see [Files on the machine](files.md#ledgerjsonl) |
+
+### `status`
+
+```json
+{
+  "machines": [
+    {
+      "name": "web1",
+      "error": null,
+      "current": { "value": "/nix/store/…-nixos-system-web1-…", "evidence": "observed" },
+      "booted": { "value": "/nix/store/…-nixos-system-web1-…", "evidence": "observed" },
+      "profile": { "value": 41, "evidence": "observed" },
+      "source": { "value": "/nix/store/…-source", "evidence": "observed" },
+      "differs": { "value": false, "evidence": "computed" },
+      "failedUnits": { "value": ["backup.service"], "evidence": "observed" }
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | The machine name |
+| `error` | `null`, or an [error](#errors) when flops could not read the machine. The fields that report a value then have the error's code as their `reason`. |
+| `current`, `booted` | The targets of `/run/current-system` and `/run/booted-system` |
+| `profile` | The generation that the system profile points at, or `null` when the machine has no system profile |
+| `source` | The target of the `flake` link in `current`, or `null` when `current` has none |
+| `differs` | `null` without `--to`. With `--to`, `true` when `current` and `REF` are not equal modulo source. The reason is `unresolved` when `current` or `REF` could not be resolved through its source. |
+| `failedUnits` | The units that `systemctl --failed` lists |
+
+On a darwin machine, `booted` and `failedUnits` have the reason
+`unsupported-platform`.
+
+### `show`
+
+`current`, `booted`, `source`, `profile`, and `failedUnits` mean what they mean
+in [status](#status). `generations` lists every system profile generation, and
+`listeners` lists every listening TCP socket:
+
+```json
+{
+  "generations": {
+    "value": [
+      { "number": 40, "out": "/nix/store/…-nixos-system-web1-…", "source": null },
+      { "number": 41, "out": "/nix/store/…-nixos-system-web1-…", "source": "/nix/store/…-source" }
+    ],
+    "evidence": "observed"
+  },
+  "listeners": {
+    "value": [{ "address": "0.0.0.0", "port": 22 }, { "address": "[::]", "port": 22 }],
+    "evidence": "observed"
+  }
+}
+```
+
+A generation's `source` is the target of the `flake` link in its path. A
+listener's `address` is the local address that `ss` prints, with the brackets
+of an IPv6 address and the `%` suffix of an interface. On a darwin machine,
+`listeners` has the reason `unsupported-platform`.
 
 ### `diff`
 
@@ -212,6 +272,7 @@ differs from the plan.
 | `usage` | A bad command line, an unknown machine or tag, or a reference that names no commit |
 | `tool-failed` | `git` or `iets` could not run, failed without an error record, or printed output that flops cannot read |
 | `unresolved` | An observed path has no source link, or its source evaluates to another path |
+| `unreachable` | `ssh` could not connect to the machine. Its `source` is `"ssh"`, and the exit code is 75. |
 | `unsupported-platform` | The command does not support the machine's class |
 | `binding-changed` | `apply` found a binding that differs from the plan |
 | `locked` | Another deploy holds the machine |
