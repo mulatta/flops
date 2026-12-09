@@ -52,7 +52,8 @@ fn main() -> ExitCode {
             Flake::open(&args.flake).and_then(|flake| status(&flake, &iets, selectors, to.as_ref()))
         }
         Command::Show { host } => Flake::open(&args.flake).and_then(|flake| {
-            let (_, observation) = read(&flake, &iets, host)?;
+            let machine = declared(&iets, &flake.resolve(&Ref::WorkTree)?, host)?;
+            let observation = machine::observe(host, &machine, iets.verbose)?;
             Ok(Report::Show(ShowResult::new(&observation)))
         }),
         Command::Diff { host, from, to } => {
@@ -118,10 +119,21 @@ fn declared(iets: &Iets, source: &Source, host: &str) -> Result<Machine, Error> 
     })
 }
 
-fn read(flake: &Flake, iets: &Iets, host: &str) -> Result<(Machine, Observation), Error> {
+struct Host {
+    machine: Machine,
+    observation: Option<Observation>,
+}
+
+fn read(flake: &Flake, iets: &Iets, host: &str, observe: bool) -> Result<Host, Error> {
     let machine = declared(iets, &flake.resolve(&Ref::WorkTree)?, host)?;
-    let observation = machine::observe(host, &machine, iets.verbose)?;
-    Ok((machine, observation))
+    let observation = match observe {
+        true => Some(machine::observe(host, &machine, iets.verbose)?),
+        false => None,
+    };
+    Ok(Host {
+        machine,
+        observation,
+    })
 }
 
 enum Side {
@@ -145,13 +157,8 @@ impl Side {
     }
 }
 
-fn system(
-    iets: &Iets,
-    host: &str,
-    side: &Side,
-    remote: Option<&(Machine, Observation)>,
-) -> Result<System, Error> {
-    let (reference, observed) = match (side, remote) {
+fn system(iets: &Iets, host: &str, side: &Side, local: Option<&Host>) -> Result<System, Error> {
+    let (reference, observed) = match (side, local) {
         (Side::Tree(source), _) => {
             let source = source.clone();
             let machine = declared(iets, &source, host)?;
@@ -168,7 +175,13 @@ fn system(
             });
         }
         (Side::Path(reference @ Ref::StorePath(path)), _) => (reference, resolve::in_store(path)?),
-        (Side::Path(reference), Some((machine, observation))) => {
+        (
+            Side::Path(reference),
+            Some(Host {
+                machine,
+                observation: Some(observation),
+            }),
+        ) => {
             let observed = resolve::on_machine(host, observation, reference)?;
             machine::fetch(
                 machine,
@@ -177,13 +190,17 @@ fn system(
             )?;
             (reference, observed)
         }
-        (Side::Path(_), None) => unreachable!("a machine reference is read before it is resolved"),
+        (Side::Path(_), _) => unreachable!("a machine reference is read before it is resolved"),
     };
     let source = Source::tree(
         reference.clone(),
         resolve::source(reference, &observed.link)?,
     );
-    let machine = declared(iets, &source, host)?;
+    let machine = match (declared(iets, &source, host), local) {
+        (Ok(machine), _) => machine,
+        (Err(_), Some(local)) => local.machine.clone(),
+        (Err(error), None) => return Err(error),
+    };
     let out: String = iets.eval(&source.installable(&path(
         &machine,
         &["config", "system", "build", "toplevel", "outPath"],
@@ -212,12 +229,17 @@ impl From<(&System, &str)> for SystemRef {
 
 fn diff(flake: &Flake, iets: &Iets, host: &str, from: &Ref, to: &Ref) -> Result<Report, Error> {
     let (from, to) = (Side::new(flake, from)?, Side::new(flake, to)?);
-    let remote = match from.on_machine() || to.on_machine() {
-        true => Some(read(flake, iets, host)?),
-        false => None,
+    let local = match (&from, &to) {
+        (Side::Tree(_), Side::Tree(_)) => None,
+        _ => Some(read(
+            flake,
+            iets,
+            host,
+            from.on_machine() || to.on_machine(),
+        )?),
     };
-    let from = system(iets, host, &from, remote.as_ref())?;
-    let to = system(iets, host, &to, remote.as_ref())?;
+    let from = system(iets, host, &from, local.as_ref())?;
+    let to = system(iets, host, &to, local.as_ref())?;
     let drv = iets.diff(
         &toplevel(&from.source, &from.machine),
         &toplevel(&to.source, &to.machine),
@@ -265,8 +287,11 @@ fn status(
         .map(|(name, observation)| {
             let differs = match (&side, &observation) {
                 (Some(side), Ok(observation)) => {
-                    let remote = (fleet.machines[name].clone(), observation.clone());
-                    Some(match differs(iets, name, side, &remote) {
+                    let local = Host {
+                        machine: fleet.machines[name].clone(),
+                        observation: Some(observation.clone()),
+                    };
+                    Some(match differs(iets, name, side, &local, observation) {
                         Ok(differs) => Obtained::Known(computed(differs)),
                         Err(error) => {
                             eprintln!("flops: {name}: {error}");
@@ -290,13 +315,14 @@ fn differs(
     iets: &Iets,
     host: &str,
     to: &Side,
-    remote: &(Machine, Observation),
+    local: &Host,
+    observation: &Observation,
 ) -> Result<bool, Error> {
-    let to = system(iets, host, to, Some(remote))?;
-    if remote.1.current.out == to.out {
+    let to = system(iets, host, to, Some(local))?;
+    if observation.current.out == to.out {
         return Ok(false);
     }
-    let current = system(iets, host, &Side::Path(Ref::Current), Some(remote))?;
+    let current = system(iets, host, &Side::Path(Ref::Current), Some(local))?;
     let drv = iets.diff(
         &toplevel(&current.source, &current.machine),
         &toplevel(&to.source, &to.machine),

@@ -617,3 +617,35 @@ fn a_store_path_resolves_through_its_flake_link_as_computed() {
         "{text}"
     );
 }
+
+#[test]
+fn a_source_without_a_fleet_resolves_at_the_attribute_path_of_the_working_tree() {
+    let repo = Repo::new("no-fleet");
+    let text = flake(&[machine("web1", "web1", &[])]);
+    let old = text.replace("flops.data =", "notFlops.data =");
+    let rev = repo.commit(&[("flake.nix", &old)]);
+    repo.commit(&[("flake.nix", &text)]);
+    let installable = format!(
+        "git+file://{}?rev={rev}#nixosConfigurations.web1.config.system.build.toplevel.outPath",
+        repo.dir.display()
+    );
+    let output = Command::new("iets")
+        .args(["eval", "--raw", &installable])
+        .env("NIX_STORE_DIR", &repo.store)
+        .env("XDG_CACHE_HOME", &repo.cache)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&output.stdout).to_string();
+    assert!(out.starts_with(repo.store.to_str().unwrap()), "{output:?}");
+    let source = repo.source('3', &old);
+    repo.reply("root@web1.test", &sections(&nixos(&out, &source, A, "")));
+
+    let (code, value) = repo.json(&["diff", "web1", "--to", "HEAD"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["result"]["from"]["out"], json!(out));
+
+    std::fs::create_dir_all(&out).unwrap();
+    std::os::unix::fs::symlink(&source, Path::new(&out).join("flake")).unwrap();
+    let (code, value) = repo.json(&["diff", "web1", "--from", &out, "--to", "HEAD"]);
+    assert_eq!(code, 0, "{value}");
+}
