@@ -79,6 +79,37 @@ let
 
   evaluates = value: (builtins.tryEval (builtins.deepSeq value true)).success;
 
+  evalError =
+    name: message: module: attribute:
+    pkgs.runCommand name { nativeBuildInputs = [ pkgs.nix ]; } ''
+      export HOME=$TMPDIR NIX_STATE_DIR=$TMPDIR/state NIX_LOG_DIR=$TMPDIR/log
+      if nix-instantiate --store dummy:// --eval --strict --expr ${lib.escapeShellArg ''
+        let
+          lib = import ${nixpkgs}/lib;
+          nixpkgs.lib.nixosSystem = args: import ${nixpkgs}/nixos/lib/eval-config.nix ({ system = null; } // args);
+          fleet = import ${flops}/nix/fleet { inherit lib; } {
+            inputs = {
+              inherit nixpkgs;
+              self = {
+                outPath = ${source};
+                sourceInfo = { };
+              };
+            };
+            modules = [
+              ${../fixtures/fleet}/flops.nix
+              ${module}
+            ];
+          };
+        in
+        fleet.${attribute}
+      ''} 2> error; then
+        echo "evaluation succeeded" >&2
+        exit 1
+      fi
+      grep -F ${lib.escapeShellArg message} error
+      touch $out
+    '';
+
   drv = configuration: configuration.config.system.build.toplevel.drvPath;
 
   pass =
@@ -163,6 +194,12 @@ let
             system = "aarch64-linux";
             external = true;
           };
+          machines.borrower = linux // {
+            external = true;
+          };
+          machines.lender = linux // {
+            external = true;
+          };
         }
       ]
       (
@@ -173,6 +210,10 @@ let
               self.flops.externalModules.platform
               { nixpkgs.hostPlatform = "x86_64-linux"; }
             ];
+            borrower = nixos [
+              self.flops.externalModules.lender
+              { nixpkgs.hostPlatform = "x86_64-linux"; }
+            ];
           };
           darwinConfigurations.wrongclass = nixos [ { nixpkgs.hostPlatform = "x86_64-linux"; } ];
         }
@@ -180,16 +221,18 @@ let
 
   failure = name: pkgs.testers.testBuildFailure broken.flops.checks.${system}."flops-${name}";
 
-  parts =
-    modules: declaration:
+  partsOn =
+    systems: modules: declaration:
     flake (
       inputs:
       flake-parts.lib.mkFlake { inherit inputs; } {
-        systems = [ system ];
+        inherit systems;
         imports = [ flops.flakeModules.default ] ++ modules;
         flops = declaration;
       }
     );
+
+  parts = partsOn [ system ];
 
   partsWith = modules: parts modules { imports = [ ../fixtures/fleet/flops.nix ]; };
 in
@@ -235,7 +278,24 @@ in
       !evaluates (drv (withFixture { machines.web1.tags = [ "missing" ]; }).nixosConfigurations.web1);
     assert !evaluates (withFixture { machines.web1.tags = [ "nixos" ]; }).flops.data;
     assert !evaluates (withFixture { tags.nixos = "Declared."; }).flops.data;
-    pass "fleet-tags" [ ];
+    pass "fleet-tags" [
+      (evalError "undeclared-tag" "flops: machine web1 lists undeclared tag missing"
+        ''{ machines.web1.tags = [ "missing" ]; }''
+        "flops.data"
+      )
+      (evalError "undeclared-tag-configuration" "flops: machine web1 lists undeclared tag missing"
+        ''{ machines.web1.tags = [ "missing" ]; }''
+        "nixosConfigurations.web1.config.system.build.toplevel.drvPath"
+      )
+      (evalError "builtin-tag" "flops: machine web1 lists built-in tag nixos"
+        ''{ machines.web1.tags = [ "nixos" ]; }''
+        "flops.data"
+      )
+      (evalError "declared-builtin-tag" "flops: built-in tags cannot be declared: nixos"
+        ''{ tags.nixos = "Declared."; }''
+        "flops.data"
+      )
+    ];
 
   fleet-external =
     assert lib.attrNames fixture.flops.externalModules == [ "ext" ];
@@ -252,7 +312,17 @@ in
       ])
     );
     assert !evaluates (drv lazy.nixosConfigurations.B);
-    pass "fleet-lazy" [ ];
+    pass "fleet-lazy" [
+      (evalError "lazy-guard" "B forced" ''
+        {
+          machines.B = {
+            class = "nixos";
+            system = "x86_64-linux";
+            modules = [ (throw "B forced") ];
+          };
+        }
+      '' "nixosConfigurations.B.config.system.build.toplevel.drvPath")
+    ];
 
   fleet-recursion =
     assert evaluates (drv recursive.nixosConfigurations.C);
@@ -264,6 +334,7 @@ in
     grep -F 'noimport does not import flops.externalModules.noimport' ${failure "noimport"}/testBuildFailure.log
     grep -F 'wrongclass has class nixos, but the fleet declares darwin' ${failure "wrongclass"}/testBuildFailure.log
     grep -F 'platform has hostPlatform x86_64-linux, but the fleet declares aarch64-linux' ${failure "platform"}/testBuildFailure.log
+    grep -F 'borrower imports flops.externalModules.lender, not flops.externalModules.borrower' ${failure "borrower"}/testBuildFailure.log
     touch $out
   '';
 
@@ -283,5 +354,6 @@ in
         ]).darwinConfigurations.laptop
     );
     assert neither.checks.${system} ? flops-web1;
+    assert evaluates (lib.attrNames (partsOn [ "x86_64-netbsd" ] [ ] { }).checks.x86_64-netbsd);
     pass "fleet-flake-parts" [ ];
 }

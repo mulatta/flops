@@ -22,9 +22,21 @@ let
   }) fleet.tags;
 
   clashes = lib.attrNames (lib.intersectAttrs builtin declared);
+
+  errors = lib.concatLists (
+    lib.mapAttrsToList (
+      name: machine:
+      map (
+        tag:
+        "flops: machine ${name} lists ${if builtin ? ${tag} then "built-in" else "undeclared"} tag ${tag}"
+      ) (lib.filter (tag: !(declared ? ${tag})) machine.tags)
+    ) fleet.machines
+  );
 in
 if clashes != [ ] then
   throw "flops: built-in tags cannot be declared: ${lib.concatStringsSep ", " clashes}"
+else if errors != [ ] then
+  throw (lib.concatStringsSep "\n" errors)
 else
   lib.mapAttrs (_: tag: {
     inherit (tag) description;

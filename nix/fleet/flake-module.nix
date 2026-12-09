@@ -28,7 +28,7 @@ in
     perSystem =
       { system, ... }:
       {
-        checks = fleet.flops.checks.${system};
+        checks = fleet.flops.checks.${system} or { };
       };
   };
 }

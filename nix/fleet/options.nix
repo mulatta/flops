@@ -44,7 +44,7 @@ in
                 description = "`user@host` for SSH. `null` means the machine that runs the CLI.";
               };
               tags = mkOption {
-                type = types.listOf (types.enum (lib.attrNames fleet.tags));
+                type = types.listOf types.str;
                 default = [ ];
                 description = "Declared tags of this machine.";
               };

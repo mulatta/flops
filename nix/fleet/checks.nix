@@ -9,13 +9,15 @@ let
     let
       configuration = lib.attrByPath machine.attrPath null self;
       platform = configuration.config.nixpkgs.hostPlatform.system;
+      found = configuration.config.flops.machine or null;
     in
     if configuration == null then
       [ "${name} has no configuration at ${lib.showAttrPath machine.attrPath}" ]
     else
-      lib.optional (
-        configuration.config.flops.flake or null == null
-      ) "${name} does not import flops.externalModules.${name}"
+      lib.optional (found == null) "${name} does not import flops.externalModules.${name}"
+      ++ lib.optional (
+        found != null && found != name
+      ) "${name} imports flops.externalModules.${found}, not flops.externalModules.${name}"
       ++ lib.optional (
         configuration.class != machine.class
       ) "${name} has class ${configuration.class}, but the fleet declares ${machine.class}"

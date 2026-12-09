@@ -41,7 +41,7 @@ let
     (lib.mapAttrs (_: machine: machine.tags) fleet.machines)
   ] { };
 
-  machineModule = machine: {
+  machineModule = name: machine: {
     _class = machine.class;
     imports = [
       checkedDeclaration
@@ -51,7 +51,15 @@ let
       }
       .${machine.class}
     ];
-    flops.flake = self;
+    options.flops.machine = lib.mkOption {
+      type = lib.types.str;
+      internal = true;
+      description = "The fleet machine whose module this configuration imports.";
+    };
+    config.flops = {
+      flake = self;
+      machine = name;
+    };
   };
 
   systemFunctions = {
@@ -66,11 +74,11 @@ let
   configurations =
     class:
     lib.mapAttrs (
-      _: machine:
+      name: machine:
       systemFunctions.${class} {
         inherit specialArgs;
         modules = machine.modules ++ [
-          (machineModule machine)
+          (machineModule name machine)
           { nixpkgs.hostPlatform = lib.mkDefault machine.system; }
         ];
       }
@@ -99,7 +107,7 @@ in
           }) fleet.machines;
           inherit tags;
         };
-    externalModules = lib.mapAttrs (_: machineModule) (
+    externalModules = lib.mapAttrs machineModule (
       lib.filterAttrs (_: machine: machine.external) fleet.machines
     );
     checks = import ./checks.nix {
