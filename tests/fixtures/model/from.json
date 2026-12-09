@@ -1,0 +1,50 @@
+{
+  "units": {
+    "nginx.service": {
+      "textHash": "aa"
+    },
+    "telegraf.service": {
+      "textHash": "bb"
+    },
+    "old.service": {
+      "textHash": "cc"
+    }
+  },
+  "firewall": {
+    "enable": true,
+    "tcp": [
+      22,
+      80
+    ],
+    "udp": [],
+    "tcpRanges": [],
+    "udpRanges": [
+      {
+        "from": 60000,
+        "to": 61000
+      }
+    ],
+    "interfaces": {
+      "wg0": {
+        "tcp": [
+          9100
+        ],
+        "udp": [],
+        "tcpRanges": [],
+        "udpRanges": []
+      }
+    },
+    "unmodeled": [],
+    "trustedInterfaces": [
+      "lo",
+      "wg0"
+    ]
+  },
+  "vhosts": [
+    "a.example",
+    "b.example"
+  ],
+  "stateDirs": [
+    "/var/lib/nginx"
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "equal": false,
+  "changes": [
+    {
+      "what": "env",
+      "a": "ln -s /nix/store/11111111111111111111111111111111-source $out/flake",
+      "b": "ln -s /nix/store/22222222222222222222222222222222-source $out/flake"
+    },
+    {
+      "what": "input source",
+      "a": "/nix/store/11111111111111111111111111111111-source",
+      "b": null
+    },
+    {
+      "what": "input source",
+      "a": null,
+      "b": "/nix/store/22222222222222222222222222222222-source"
+    },
+    {
+      "what": "args",
+      "a": "x",
+      "b": "y"
+    }
+  ]
+}

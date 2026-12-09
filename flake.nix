@@ -28,6 +28,12 @@
 
       pkgsFor = eachSystem (system: import nixpkgs { inherit system; });
 
+      packages = eachSystem (system: {
+        default = pkgsFor.${system}.callPackage ./nix/package.nix {
+          iets = self.inputs.iets.packages.${system}.default;
+        };
+      });
+
       formatter = eachSystem (system: pkgsFor.${system}.treefmt.withConfig ./nix/treefmt.nix);
 
       devShells = eachSystem (system: {
@@ -41,7 +47,7 @@
       dev = import ./dev/lock.nix { inherit lib nixpkgs; };
     in
     {
-      inherit devShells formatter;
+      inherit packages devShells formatter;
 
       lib.fleet = import ./nix/fleet { inherit lib; };
       flakeModules.default = ./nix/fleet/flake-module.nix;
@@ -51,6 +57,7 @@
       checks = eachSystem (
         system:
         {
+          package = packages.${system}.default;
           devshell-default = devShells.${system}.default;
           formatting = formatter.${system}.check self;
         }
