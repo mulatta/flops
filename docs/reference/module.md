@@ -58,7 +58,8 @@ source has no `.git` directory.
 The module reads `flake.lock` from the source of `flops.flake` with
 `lib.importJSON`. It lists each input of the root node, follows `follows`
 references, and copies `type`, `rev`, `narHash`, and `lastModified` from the
-`locked` attributes, and `path` for a relative path input. It does not read
+`locked` attributes, and `path` for a relative path input. It leaves out an
+input that follows nothing. It does not read
 `flops.flake.inputs`, because Nix gives a relative path input the metadata of
 the root flake. The format is in
 [Files on the machine](files.md#inputsjson).

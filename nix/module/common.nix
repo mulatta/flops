@@ -2,7 +2,11 @@
 let
   cfg = config.flops;
 
-  lock = lib.importJSON "${cfg.flake}/flake.lock";
+  lock =
+    if builtins.pathExists "${cfg.flake}/flake.lock" then
+      lib.importJSON "${cfg.flake}/flake.lock"
+    else
+      throw "flops.inputs.enable: ${cfg.flake} has no flake.lock. Commit flake.lock or set flops.inputs.enable = false.";
 
   resolve =
     ref:
@@ -21,7 +25,11 @@ let
     }
     // lib.optionalAttrs (node ? parent) { inherit (node.locked) path; };
 
-  inputs = lib.mapAttrs (_: ref: locked lock.nodes.${resolve ref}) lock.nodes.${lock.root}.inputs;
+  inputs = lib.mapAttrs (_: node: locked lock.nodes.${node}) (
+    lib.filterAttrs (_: node: node != lock.root) (
+      lib.mapAttrs (_: resolve) lock.nodes.${lock.root}.inputs
+    )
+  );
 in
 {
   options.flops = {
@@ -46,7 +54,7 @@ in
     system.systemBuilderCommands = lib.mkMerge [
       (lib.mkIf cfg.source.enable "ln -s ${cfg.flake} $out/flake")
       (lib.mkIf cfg.inputs.enable ''
-        mkdir $out/flops
+        mkdir -p $out/flops
         printf '%s\n' ${
           lib.escapeShellArg (
             builtins.toJSON {

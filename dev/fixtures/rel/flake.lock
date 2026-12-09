@@ -13,7 +13,8 @@
     },
     "root": {
       "inputs": {
-        "local": "local"
+        "local": "local",
+        "empty": []
       }
     }
   },

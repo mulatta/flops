@@ -57,7 +57,7 @@ The locked inputs of the flake that built the system, read from its
 
 | Field | Type | Meaning |
 |---|---|---|
-| `inputs.<name>` | object | One entry per input of the root node, after `follows` |
+| `inputs.<name>` | object | One entry per input of the root node, after `follows`. An input that follows nothing (`follows = ""`) has no entry. |
 | `type` | string | The locked input type |
 | `path` | string | For a relative path input only: the path relative to the flake |
 | `rev` | null or string | The locked revision |

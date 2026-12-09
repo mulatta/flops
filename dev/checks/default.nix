@@ -62,17 +62,17 @@ in
       nixos = {
         a = nixos "a";
         b = nixos "b";
-        equal = true;
+        fails = [ ];
       };
       darwin = {
         a = darwinWith "a";
         b = darwinWith "b";
-        equal = true;
+        fails = [ ];
       };
       banner = {
         a = banner (nixos "a");
         b = banner (nixos "b");
-        equal = false;
+        fails = [ "text" ];
       };
     };
   };
@@ -93,6 +93,17 @@ in
     machine = nixos "a";
     source = source "a";
     expected = ../fixtures/a-inputs.json;
+  };
+
+  disabled = import ./disabled.nix {
+    inherit pkgs lib;
+    machine = nixos "a";
+    source = source "a";
+    sourceWithoutLock = builtins.path {
+      path = ../fixtures/a;
+      name = "source";
+      filter = path: _: baseNameOf path != "flake.lock";
+    };
   };
 
   inputs = import ./inputs.nix {

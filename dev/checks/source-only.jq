@@ -21,13 +21,16 @@ def changed_lines:
 | [$sources[] | .a // empty] as $old
 | [$sources[] | .b // empty] as $new
 | [$changes[] | select(.what == "env" or .what == "structured attrs") | differing_values | changed_lines] as $lines
-| [
-    (.inputDrvs | length) == 0,
-    ($changes | all(.what == "input source" or .what == "env" or .what == "structured attrs")),
-    ($old | length) == 1,
-    ($new | length) == 1,
-    ($old[0] // "" | endswith("-source")),
-    ($new[0] // "" | endswith("-source")),
-    $lines == [[link($old[0]), link($new[0])]]
-  ]
-| (all == $equal) or error("equal modulo source is \(all), expected \($equal): \($changes)")
+| {
+    inputDrvs: ((.inputDrvs | length) == 0),
+    kinds: ($changes | all(.what == "input source" or .what == "env" or .what == "structured attrs")),
+    sources: (
+      ($old | length) == 1
+      and ($new | length) == 1
+      and ($old[0] // "" | endswith("-source"))
+      and ($new[0] // "" | endswith("-source"))
+    ),
+    text: ($lines == [[link($old[0]), link($new[0])]])
+  }
+| [to_entries[] | select(.value | not) | .key] as $failed
+| ($failed == $fails) or error("failed conditions \($failed), expected \($fails): \($changes)")
