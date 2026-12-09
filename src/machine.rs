@@ -1,0 +1,385 @@
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
+
+use serde::Serialize;
+
+use crate::fleet::{Class, Machine};
+use crate::output::Error;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Link {
+    pub out: String,
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Generation {
+    pub number: u32,
+    #[serde(flatten)]
+    pub link: Link,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Listener {
+    pub address: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Nixos {
+    pub booted: Link,
+    pub failed_units: Vec<String>,
+    pub listeners: Vec<Listener>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Observation {
+    pub current: Link,
+    pub profile: Option<u32>,
+    pub generations: Vec<Generation>,
+    pub nixos: Option<Nixos>,
+}
+
+const SCRIPT: &str = r#"s() { printf '@flops %s\n' "$1"; }
+s current; readlink /run/current-system
+s current-source; readlink /run/current-system/flake
+s profile; readlink /nix/var/nix/profiles/system
+s generations
+for l in /nix/var/nix/profiles/system-*-link; do
+  [ -L "$l" ] || continue
+  n=${l#/nix/var/nix/profiles/system-}
+  printf '%s %s %s\n' "${n%-link}" "$(readlink "$l")" "$(readlink "$l/flake")"
+done
+"#;
+
+const NIXOS: &str = r#"s booted; readlink /run/booted-system
+s booted-source; readlink /run/booted-system/flake
+s failed; systemctl --failed --no-legend --plain
+s listeners; ss -tlnH
+"#;
+
+pub fn readlink(text: &str) -> Option<String> {
+    let target = text.trim();
+    (!target.is_empty()).then(|| target.to_string())
+}
+
+pub fn failed_units(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .map(String::from)
+        .collect()
+}
+
+pub fn listeners(text: &str) -> Result<Vec<Listener>, String> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let local = line.split_whitespace().nth(3);
+            let parsed = local
+                .and_then(|local| local.rsplit_once(':'))
+                .and_then(|(address, port)| Some((address, port.parse().ok()?)));
+            match parsed {
+                Some((address, port)) => Ok(Listener {
+                    address: address.to_string(),
+                    port,
+                }),
+                None => Err(format!("unexpected ss line '{line}'")),
+            }
+        })
+        .collect()
+}
+
+pub fn profile(text: &str) -> Option<u32> {
+    text.trim()
+        .strip_prefix("system-")?
+        .strip_suffix("-link")?
+        .parse()
+        .ok()
+}
+
+pub fn generations(text: &str) -> Result<Vec<Generation>, String> {
+    let mut generations = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let mut words = line.split_whitespace();
+            let number = words.next().and_then(|n| n.parse().ok());
+            match (number, words.next()) {
+                (Some(number), Some(out)) => Ok(Generation {
+                    number,
+                    link: Link {
+                        out: out.to_string(),
+                        source: words.next().map(String::from),
+                    },
+                }),
+                _ => Err(format!("unexpected generation line '{line}'")),
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    generations.sort_by_key(|g| g.number);
+    Ok(generations)
+}
+
+pub fn parse(class: Class, text: &str) -> Result<Observation, String> {
+    let mut sections = std::collections::BTreeMap::new();
+    let mut name = None;
+    for line in text.lines() {
+        if let Some(next) = line.strip_prefix("@flops ") {
+            name = Some(next);
+            sections.insert(next, String::new());
+        } else if let Some(body) = name.and_then(|n| sections.get_mut(n)) {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    let section = |name: &str| {
+        sections
+            .get(name)
+            .map(String::as_str)
+            .ok_or_else(|| format!("the reply has no {name} section"))
+    };
+    let link = |name: &str| -> Result<Link, String> {
+        Ok(Link {
+            out: readlink(section(name)?).ok_or_else(|| format!("{name} has no target"))?,
+            source: readlink(section(&format!("{name}-source"))?),
+        })
+    };
+    let nixos = match class {
+        Class::Darwin => None,
+        Class::Nixos => Some(Nixos {
+            booted: link("booted")?,
+            failed_units: failed_units(section("failed")?),
+            listeners: listeners(section("listeners")?)?,
+        }),
+    };
+    Ok(Observation {
+        current: link("current")?,
+        profile: profile(section("profile")?),
+        generations: generations(section("generations")?)?,
+        nixos,
+    })
+}
+
+pub fn observe(name: &str, machine: &Machine, verbose: bool) -> Result<Observation, Error> {
+    let script = match machine.class {
+        Class::Nixos => format!("{SCRIPT}{NIXOS}"),
+        Class::Darwin => SCRIPT.to_string(),
+    };
+    let mut words = vec!["sh", "-s"];
+    if let Some(host) = &machine.target_host {
+        let ssh = [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            "--",
+        ];
+        words.splice(0..0, ssh.into_iter().chain([host.as_str()]));
+    }
+    let output = run(&words, script.as_bytes(), verbose)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    match (output.status.code(), &machine.target_host) {
+        (Some(0), _) => parse(machine.class, &String::from_utf8_lossy(&output.stdout))
+            .map_err(|e| Error::flops("tool-failed", format!("{name}: {e}"))),
+        (Some(255), Some(host)) => {
+            Err(Error::unreachable(format!("{host}: {}", stderr.trim_end())))
+        }
+        _ => Err(Error::flops(
+            "tool-failed",
+            format!(
+                "{name}: {} exited with {}: {}",
+                words.join(" "),
+                output.status,
+                stderr.trim_end()
+            ),
+        )),
+    }
+}
+
+pub fn fetch(machine: &Machine, path: &str, verbose: bool) -> Result<(), Error> {
+    let Some(host) = &machine.target_host else {
+        return Ok(());
+    };
+    if std::path::Path::new(path).exists() {
+        return Ok(());
+    }
+    let store = format!("ssh-ng://{host}");
+    let words = [
+        "nix",
+        "--extra-experimental-features",
+        "nix-command",
+        "copy",
+        "--from",
+        &store,
+        path,
+    ];
+    let output = run(&words, &[], verbose)?;
+    match output.status.success() {
+        true => Ok(()),
+        false => Err(Error::flops(
+            "tool-failed",
+            format!(
+                "cannot copy {path} from {host}: {}",
+                String::from_utf8_lossy(&output.stderr).trim_end()
+            ),
+        )),
+    }
+}
+
+fn run(words: &[&str], stdin: &[u8], verbose: bool) -> Result<Output, Error> {
+    if verbose {
+        eprintln!("+ {}", words.join(" "));
+    }
+    let failed = |e: std::io::Error| Error::flops("tool-failed", format!("{}: {e}", words[0]));
+    let mut child = Command::new(words[0])
+        .args(&words[1..])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    let mut input = child.stdin.take().expect("stdin is piped");
+    match input.write_all(stdin) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => return Err(failed(e)),
+        _ => drop(input),
+    }
+    child.wait_with_output().map_err(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: &str = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-web1-26.11";
+    const B: &str = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-web1-27.05";
+    const S: &str = "/nix/store/ssssssssssssssssssssssssssssssss-source";
+
+    fn link(out: &str, source: Option<&str>) -> Link {
+        Link {
+            out: out.into(),
+            source: source.map(String::from),
+        }
+    }
+
+    #[test]
+    fn readlink_gives_the_target_or_nothing() {
+        assert_eq!(readlink(&format!("{A}\n")), Some(A.to_string()));
+        assert_eq!(readlink(""), None);
+        assert_eq!(readlink("\n"), None);
+    }
+
+    #[test]
+    fn failed_units_are_the_first_column() {
+        let plain = "\
+nginx.service      loaded failed failed nginx
+backup.timer       loaded failed failed Daily backup
+";
+        assert_eq!(failed_units(plain), ["nginx.service", "backup.timer"]);
+        assert!(failed_units("").is_empty());
+    }
+
+    #[test]
+    fn listeners_split_the_local_address_at_its_last_colon() {
+        let text = "\
+LISTEN 0 128 0.0.0.0:22 0.0.0.0:*
+LISTEN 0 64 10.0.0.1%wg0:8125 0.0.0.0:*
+LISTEN 0 128 [::]:22 [::]:*
+LISTEN 0 32 [::ffff:10.0.0.2]:6000 *:*
+LISTEN 0 16 *:8443 *:*
+";
+        let parsed = listeners(text).unwrap();
+        let found: Vec<(&str, u16)> = parsed
+            .iter()
+            .map(|l| (l.address.as_str(), l.port))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("0.0.0.0", 22),
+                ("10.0.0.1%wg0", 8125),
+                ("[::]", 22),
+                ("[::ffff:10.0.0.2]", 6000),
+                ("*", 8443),
+            ]
+        );
+        assert!(listeners("LISTEN 0 128 0.0.0.0:http 0.0.0.0:*\n").is_err());
+    }
+
+    #[test]
+    fn the_profile_names_its_generation() {
+        assert_eq!(profile("system-41-link\n"), Some(41));
+        assert_eq!(profile(""), None);
+        assert_eq!(profile("/nix/store/x\n"), None);
+    }
+
+    #[test]
+    fn generations_are_sorted_by_number_with_their_source() {
+        let text = format!("10 {B} {S}\n9 {A} \n");
+        assert_eq!(
+            generations(&text).unwrap(),
+            [
+                Generation {
+                    number: 9,
+                    link: link(A, None)
+                },
+                Generation {
+                    number: 10,
+                    link: link(B, Some(S))
+                },
+            ]
+        );
+        assert!(generations(&format!("x {A} \n")).is_err());
+    }
+
+    fn reply(sections: &[(&str, &str)]) -> String {
+        sections
+            .iter()
+            .map(|(name, body)| format!("@flops {name}\n{body}"))
+            .collect()
+    }
+
+    #[test]
+    fn a_nixos_reply_has_every_field() {
+        let text = reply(&[
+            ("current", &format!("{B}\n")),
+            ("current-source", &format!("{S}\n")),
+            ("booted", &format!("{A}\n")),
+            ("booted-source", ""),
+            ("profile", "system-10-link\n"),
+            ("generations", &format!("9 {A} \n10 {B} {S}\n")),
+            ("failed", "nginx.service loaded failed failed nginx\n"),
+            ("listeners", "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n"),
+        ]);
+        let observation = parse(Class::Nixos, &text).unwrap();
+        assert_eq!(observation.current, link(B, Some(S)));
+        assert_eq!(observation.profile, Some(10));
+        assert_eq!(observation.generations.len(), 2);
+        let nixos = observation.nixos.unwrap();
+        assert_eq!(nixos.booted, link(A, None));
+        assert_eq!(nixos.failed_units, ["nginx.service"]);
+        assert_eq!(nixos.listeners[0].port, 22);
+    }
+
+    #[test]
+    fn a_darwin_reply_has_the_subset() {
+        let text = reply(&[
+            ("current", &format!("{B}\n")),
+            ("current-source", ""),
+            ("profile", "system-3-link\n"),
+            ("generations", &format!("3 {B} \n")),
+        ]);
+        let observation = parse(Class::Darwin, &text).unwrap();
+        assert_eq!(observation.current, link(B, None));
+        assert_eq!(observation.profile, Some(3));
+        assert_eq!(observation.nixos, None);
+    }
+
+    #[test]
+    fn a_reply_without_a_current_system_is_an_error() {
+        let text = reply(&[("current", ""), ("profile", ""), ("generations", "")]);
+        assert!(parse(Class::Darwin, &text).is_err());
+        let text = reply(&[("current", &format!("{B}\n"))]);
+        assert!(parse(Class::Nixos, &text).is_err());
+    }
+}

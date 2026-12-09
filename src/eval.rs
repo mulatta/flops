@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -23,6 +25,15 @@ pub struct Source {
 }
 
 impl Source {
+    pub fn tree(reference: Ref, dir: &str) -> Source {
+        Source {
+            reference,
+            rev: None,
+            dirty: false,
+            url: format!("path:{}", percent_encode(dir)),
+        }
+    }
+
     pub fn installable(&self, attr_path: &[String]) -> String {
         let path: Vec<String> = attr_path.iter().map(|a| quote(a)).collect();
         format!("{}#.{}", self.url, path.join("."))
@@ -171,7 +182,7 @@ impl Flake {
                 dirty: false,
             }),
             other => Err(Error::usage(format!(
-                "'{other}' names a system on a machine or in the store, and this version of flops compares git revisions and the working tree only"
+                "'{other}' names a system path, not a tree"
             ))),
         }
     }
@@ -179,6 +190,7 @@ impl Flake {
 
 pub struct Iets {
     pub verbose: bool,
+    pub evaluated: RefCell<HashMap<String, Vec<u8>>>,
 }
 
 #[derive(Deserialize)]
@@ -233,17 +245,28 @@ impl Iets {
     }
 
     pub fn eval<T: DeserializeOwned>(&self, installable: &str) -> Result<T, Error> {
-        let output = self.run(&[
-            "eval",
-            "--json",
-            "--log-format",
-            "internal-json",
-            installable,
-        ])?;
-        if !output.status.success() {
-            return Err(Self::error(&output));
-        }
-        serde_json::from_slice(&output.stdout).map_err(|e| {
+        let cached = self.evaluated.borrow().get(installable).cloned();
+        let stdout = match cached {
+            Some(stdout) => stdout,
+            None => {
+                let output = self.run(&[
+                    "eval",
+                    "--json",
+                    "--log-format",
+                    "internal-json",
+                    installable,
+                ])?;
+                if !output.status.success() {
+                    return Err(Self::error(&output));
+                }
+                let stdout = output.stdout;
+                self.evaluated
+                    .borrow_mut()
+                    .insert(installable.to_string(), stdout.clone());
+                stdout
+            }
+        };
+        serde_json::from_slice(&stdout).map_err(|e| {
             Error::flops(
                 "tool-failed",
                 format!("{installable} is not what flops expects: {e}"),

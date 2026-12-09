@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::compare::{Changes, Condition, FirewallChanges, ModelDiff, UnitChanges, Verdict};
 use crate::eval::Source as System;
+use crate::machine::{Generation, Listener, Observation};
 
 pub const LEGEND: &str = "= computed  ~ observed  ! proven";
 
@@ -13,6 +14,7 @@ pub const LEGEND: &str = "= computed  ~ observed  ! proven";
 pub enum Source {
     Flops,
     Iets,
+    Ssh,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -35,8 +37,19 @@ impl Error {
         }
     }
 
+    pub fn unreachable(message: impl Into<String>) -> Self {
+        Self {
+            code: "unreachable".into(),
+            source: Source::Ssh,
+            message: message.into(),
+        }
+    }
+
     pub fn exit_code(&self) -> u8 {
-        2
+        match self.code.as_str() {
+            "unreachable" => 75,
+            _ => 2,
+        }
     }
 }
 
@@ -46,10 +59,11 @@ impl fmt::Display for Error {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Evidence {
     Computed,
+    Observed,
 }
 
 #[derive(Debug, Serialize)]
@@ -62,6 +76,51 @@ pub fn computed<T>(value: T) -> Evidenced<T> {
     Evidenced {
         value,
         evidence: Evidence::Computed,
+    }
+}
+
+pub fn observed<T>(value: T) -> Evidenced<T> {
+    Evidenced {
+        value,
+        evidence: Evidence::Observed,
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum Obtained<T> {
+    Known(Evidenced<T>),
+    Unknown {
+        value: (),
+        evidence: (),
+        reason: String,
+    },
+}
+
+impl<T> Obtained<T> {
+    pub fn unknown(reason: &str) -> Self {
+        Obtained::Unknown {
+            value: (),
+            evidence: (),
+            reason: reason.to_string(),
+        }
+    }
+
+    fn known(&self) -> Option<&T> {
+        match self {
+            Obtained::Known(evidenced) => Some(&evidenced.value),
+            Obtained::Unknown { .. } => None,
+        }
+    }
+}
+
+fn nixos<T>(
+    observation: &Observation,
+    value: impl FnOnce(&crate::machine::Nixos) -> T,
+) -> Obtained<T> {
+    match &observation.nixos {
+        Some(nixos) => Obtained::Known(observed(value(nixos))),
+        None => Obtained::unknown("unsupported-platform"),
     }
 }
 
@@ -89,7 +148,7 @@ pub struct SystemRef {
     pub revision: Revision,
     pub drv: Option<String>,
     pub out: String,
-    pub generation: Option<u64>,
+    pub generation: Option<u32>,
     pub evidence: Evidence,
 }
 
@@ -140,22 +199,117 @@ impl ImpactResult {
     }
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineStatus {
+    pub name: String,
+    pub error: Option<Error>,
+    pub current: Obtained<String>,
+    pub booted: Obtained<String>,
+    pub profile: Obtained<Option<u32>>,
+    pub source: Obtained<Option<String>>,
+    pub differs: Option<Obtained<bool>>,
+    pub failed_units: Obtained<Vec<String>>,
+}
+
+impl MachineStatus {
+    pub fn new(
+        name: &str,
+        observation: Result<&Observation, &Error>,
+        differs: Option<Obtained<bool>>,
+    ) -> Self {
+        match observation {
+            Ok(observation) => MachineStatus {
+                name: name.to_string(),
+                error: None,
+                current: Obtained::Known(observed(observation.current.out.clone())),
+                booted: nixos(observation, |n| n.booted.out.clone()),
+                profile: Obtained::Known(observed(observation.profile)),
+                source: Obtained::Known(observed(observation.current.source.clone())),
+                differs,
+                failed_units: nixos(observation, |n| n.failed_units.clone()),
+            },
+            Err(error) => MachineStatus {
+                name: name.to_string(),
+                error: Some(error.clone()),
+                current: Obtained::unknown(&error.code),
+                booted: Obtained::unknown(&error.code),
+                profile: Obtained::unknown(&error.code),
+                source: Obtained::unknown(&error.code),
+                differs,
+                failed_units: Obtained::unknown(&error.code),
+            },
+        }
+    }
+
+    fn exit_code(&self) -> u8 {
+        match (&self.error, &self.differs) {
+            (Some(error), _) => error.exit_code(),
+            (None, Some(Obtained::Unknown { .. })) => 2,
+            (None, Some(Obtained::Known(differs))) => u8::from(differs.value),
+            (None, None) => 0,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct StatusResult {
+    pub machines: Vec<MachineStatus>,
+    #[serde(skip)]
+    pub to: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShowResult {
+    pub current: Evidenced<String>,
+    pub booted: Obtained<String>,
+    pub source: Evidenced<Option<String>>,
+    pub profile: Evidenced<Option<u32>>,
+    pub generations: Evidenced<Vec<Generation>>,
+    pub failed_units: Obtained<Vec<String>>,
+    pub listeners: Obtained<Vec<Listener>>,
+}
+
+impl ShowResult {
+    pub fn new(observation: &Observation) -> Self {
+        ShowResult {
+            current: observed(observation.current.out.clone()),
+            booted: nixos(observation, |n| n.booted.out.clone()),
+            source: observed(observation.current.source.clone()),
+            profile: observed(observation.profile),
+            generations: observed(observation.generations.clone()),
+            failed_units: nixos(observation, |n| n.failed_units.clone()),
+            listeners: nixos(observation, |n| n.listeners.clone()),
+        }
+    }
+}
+
 pub enum Report {
+    Status(StatusResult),
+    Show(ShowResult),
     Diff(Box<DiffResult>),
     Impact(ImpactResult),
 }
 
 impl Report {
     pub fn exit_code(&self) -> u8 {
-        u8::from(match self {
-            Report::Diff(diff) => !diff.same_modulo_source.value,
-            Report::Impact(impact) => impact.differs(),
-        })
+        match self {
+            Report::Status(status) => {
+                let codes = status.machines.iter().map(MachineStatus::exit_code);
+                codes.max().unwrap_or(0)
+            }
+            Report::Show(_) => 0,
+            Report::Diff(diff) => u8::from(!diff.same_modulo_source.value),
+            Report::Impact(impact) => u8::from(impact.differs()),
+        }
     }
 
     pub fn text(&self) -> String {
         let mut out = vec![LEGEND.to_string()];
         match self {
+            Report::Status(status) => status_text(status, &mut out),
+            Report::Show(show) => show_text(show, &mut out),
             Report::Diff(diff) => diff_text(diff, &mut out),
             Report::Impact(impact) => impact_text(impact, &mut out),
         }
@@ -182,11 +336,101 @@ pub fn json(command: &str, report: Result<&Report, &Error>) -> String {
         serde_json::to_string(&envelope).expect("the result serializes")
     }
     let text = match report {
+        Ok(Report::Status(status)) => envelope(command, Some(status), None),
+        Ok(Report::Show(show)) => envelope(command, Some(show), None),
         Ok(Report::Diff(diff)) => envelope(command, Some(diff), None),
         Ok(Report::Impact(impact)) => envelope(command, Some(impact), None),
         Err(error) => envelope::<()>(command, None, Some(error)),
     };
     text + "\n"
+}
+
+fn status_text(status: &StatusResult, out: &mut Vec<String>) {
+    for machine in &status.machines {
+        let (Some(current), None) = (machine.current.known(), &machine.error) else {
+            let error = machine
+                .error
+                .as_ref()
+                .expect("an unknown current has an error");
+            out.push(format!(
+                "  {} {}: {}",
+                machine.name, error.code, error.message
+            ));
+            continue;
+        };
+        let mut parts = vec![match machine.profile.known() {
+            Some(Some(n)) => format!("~ {} {current} profile {n}", machine.name),
+            _ => format!("~ {} {current} no profile", machine.name),
+        }];
+        if let Some(booted) = machine.booted.known() {
+            parts.push(match booted == current {
+                true => "booted the same".to_string(),
+                false => format!("booted {booted}"),
+            });
+        }
+        parts.push(match machine.source.known() {
+            Some(Some(source)) => format!("source {source}"),
+            _ => "no source link".to_string(),
+        });
+        match machine.failed_units.known() {
+            Some(units) if units.is_empty() => parts.push("no failed units".to_string()),
+            Some(units) => parts.push(format!("failed units {}", units.join(" "))),
+            None => {}
+        }
+        let to = status.to.as_deref().unwrap_or_default();
+        match &machine.differs {
+            Some(Obtained::Known(differs)) => parts.push(format!(
+                "= {} {to}",
+                match differs.value {
+                    true => "differs from",
+                    false => "same modulo source as",
+                }
+            )),
+            Some(Obtained::Unknown { reason, .. }) => {
+                parts.push(format!("unknown whether it differs from {to}: {reason}"))
+            }
+            None => {}
+        }
+        out.push(parts.join(", "));
+    }
+}
+
+fn show_text(show: &ShowResult, out: &mut Vec<String>) {
+    out.push(format!("~ current {}", show.current.value));
+    if let Some(booted) = show.booted.known() {
+        out.push(format!("~ booted {booted}"));
+    }
+    out.push(match &show.source.value {
+        Some(source) => format!("~ source {source}"),
+        None => "~ no source link".to_string(),
+    });
+    out.push(match show.profile.value {
+        Some(n) => format!("~ profile generation {n}"),
+        None => "~ no system profile".to_string(),
+    });
+    for generation in &show.generations.value {
+        let link = &generation.link;
+        out.push(match &link.source {
+            Some(source) => format!(
+                "~ generation {} {} source {source}",
+                generation.number, link.out
+            ),
+            None => format!("~ generation {} {}", generation.number, link.out),
+        });
+    }
+    if let Some(units) = show.failed_units.known() {
+        out.push(match units.is_empty() {
+            true => "~ no failed units".to_string(),
+            false => format!("~ failed units {}", units.join(" ")),
+        });
+    }
+    if let Some(listeners) = show.listeners.known() {
+        let listeners: Vec<String> = listeners
+            .iter()
+            .map(|l| format!("{}:{}", l.address, l.port))
+            .collect();
+        out.push(format!("~ listening {}", listeners.join(" ")));
+    }
 }
 
 fn revision(revision: &Revision) -> String {
@@ -222,8 +466,13 @@ fn reason(condition: &Condition) -> &'static str {
 
 fn diff_text(diff: &DiffResult, out: &mut Vec<String>) {
     for (side, system) in [("from", &diff.from), ("to", &diff.to)] {
+        let (mark, generation) = match (&system.evidence, system.generation) {
+            (Evidence::Computed, _) => ("=", String::new()),
+            (Evidence::Observed, Some(n)) => ("~", format!(" generation {n}")),
+            (Evidence::Observed, None) => ("~", String::new()),
+        };
         out.push(format!(
-            "= {side} {} {}",
+            "{mark} {side} {}{generation} {}",
             revision(&system.revision),
             system.out
         ));

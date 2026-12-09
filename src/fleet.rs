@@ -15,6 +15,15 @@ pub struct Fleet {
 #[serde(rename_all = "camelCase")]
 pub struct Machine {
     pub attr_path: Vec<String>,
+    pub class: Class,
+    pub target_host: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Class {
+    Nixos,
+    Darwin,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -67,8 +76,8 @@ mod tests {
         fleet(
             r#"{
               "machines": {
-                "web1": { "attrPath": ["nixosConfigurations", "web1"] },
-                "laptop": { "attrPath": ["darwinConfigurations", "laptop"] }
+                "web1": { "attrPath": ["nixosConfigurations", "web1"], "class": "nixos" },
+                "laptop": { "attrPath": ["darwinConfigurations", "laptop"], "class": "darwin" }
               },
               "tags": {
                 "all": { "machines": ["laptop", "web1"] },
@@ -82,7 +91,7 @@ mod tests {
         fleet(
             r#"{
               "machines": {
-                "web2": { "attrPath": ["nixosConfigurations", "web2"] }
+                "web2": { "attrPath": ["nixosConfigurations", "web2"], "class": "nixos" }
               },
               "tags": {
                 "all": { "machines": ["web2"] },

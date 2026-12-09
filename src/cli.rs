@@ -9,6 +9,8 @@ pub const USAGE: &str = "\
 usage: flops [--flake PATH] [--json] [-v] COMMAND [ARGS]
 
 commands:
+  status [SELECTOR...] [--to REF]       one line per machine, read over SSH
+  show HOST                             the full state of one machine
   diff HOST [--from REF] --to REF       the model difference between two systems
   impact [SELECTOR...] --from REF --to REF
                                         the machines whose system changes
@@ -16,7 +18,7 @@ commands:
 options:
   --flake PATH  the flake that declares the fleet (default: .)
   --json        print JSON on stdout
-  -v            print each iets command before it runs
+  -v            print each iets, ssh, and nix command before it runs
 ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -31,6 +33,13 @@ pub struct Args {
 pub enum Command {
     Help,
     Version,
+    Status {
+        selectors: Vec<Selector>,
+        to: Option<Ref>,
+    },
+    Show {
+        host: String,
+    },
     Diff {
         host: String,
         from: Ref,
@@ -48,15 +57,15 @@ impl Command {
         match self {
             Command::Help => "help",
             Command::Version => "version",
+            Command::Status { .. } => "status",
+            Command::Show { .. } => "show",
             Command::Diff { .. } => "diff",
             Command::Impact { .. } => "impact",
         }
     }
 }
 
-const PLANNED: &[&str] = &[
-    "status", "show", "plan", "apply", "rollback", "verify", "log",
-];
+const PLANNED: &[&str] = &["plan", "apply", "rollback", "verify", "log"];
 
 #[derive(Debug)]
 pub struct Rejected {
@@ -122,7 +131,16 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
             other => return Err(usage(other.unexpected())),
         }
     }
-    let to = || to.clone().ok_or_else(|| Error::usage("--to is required"));
+    let required = || to.clone().ok_or_else(|| Error::usage("--to is required"));
+    let selectors = || -> Result<Vec<Selector>, Error> {
+        positionals
+            .iter()
+            .map(|s| {
+                s.parse()
+                    .map_err(|e: crate::reference::ParseError| Error::usage(e.0))
+            })
+            .collect()
+    };
     let command = match command.as_deref() {
         None | Some("help") => Command::Help,
         Some("version") => Command::Version,
@@ -130,22 +148,24 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
             [host] => Command::Diff {
                 host: host.clone(),
                 from: from.clone().unwrap_or(Ref::Current),
-                to: to()?,
+                to: required()?,
             },
             _ => return Err(Error::usage("diff takes one HOST")),
         },
+        Some("status") => Command::Status {
+            selectors: selectors()?,
+            to: to.clone(),
+        },
+        Some("show") => match &positionals[..] {
+            [host] => Command::Show { host: host.clone() },
+            _ => return Err(Error::usage("show takes one HOST")),
+        },
         Some("impact") => Command::Impact {
-            selectors: positionals
-                .iter()
-                .map(|s| {
-                    s.parse()
-                        .map_err(|e: crate::reference::ParseError| Error::usage(e.0))
-                })
-                .collect::<Result<_, _>>()?,
+            selectors: selectors()?,
             from: from
                 .clone()
                 .ok_or_else(|| Error::usage("--from is required"))?,
-            to: to()?,
+            to: required()?,
         },
         Some(name) if PLANNED.contains(&name) => {
             return Err(Error::usage(format!("flops {name} is not implemented yet")));
@@ -186,6 +206,24 @@ mod tests {
     }
 
     #[test]
+    fn status_takes_selectors_and_an_optional_reference() {
+        assert_eq!(
+            args("status").unwrap().command,
+            Command::Status {
+                selectors: vec![],
+                to: None
+            }
+        );
+        assert_eq!(
+            args("status @server --to main").unwrap().command,
+            Command::Status {
+                selectors: vec![Selector::Tag("server".into())],
+                to: Some(Ref::Rev("main".into())),
+            }
+        );
+    }
+
+    #[test]
     fn diff_compares_from_current_without_from() {
         let parsed = args("diff web1 --to HEAD").unwrap();
         assert_eq!(
@@ -208,7 +246,10 @@ mod tests {
             "diff web1 --to gen:x",
             "impact @ --from a --to b",
             "frobnicate",
-            "status",
+            "plan web1",
+            "show",
+            "show a b",
+            "status @",
             "--bogus",
         ] {
             let error = args(line).unwrap_err().error;

@@ -4,9 +4,18 @@ use std::process::{Command, Output};
 use serde_json::{Value, json};
 
 struct Repo {
+    root: PathBuf,
     dir: PathBuf,
     cache: PathBuf,
 }
+
+const SSH: &str = r#"#!/bin/sh
+while [ "$1" != "--" ]; do shift; done
+cat >/dev/null
+reply="$(dirname "$0")/../replies/$2"
+[ -f "$reply" ] || { echo "ssh: Could not resolve hostname $2" >&2; exit 255; }
+cat "$reply"
+"#;
 
 impl Repo {
     fn new(name: &str) -> Repo {
@@ -14,9 +23,17 @@ impl Repo {
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.join("repo");
         std::fs::create_dir_all(&dir).unwrap();
+        for dir in ["bin", "replies"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let ssh = root.join("bin/ssh");
+        std::fs::write(&ssh, SSH).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&ssh, mode).unwrap();
         let repo = Repo {
             dir,
             cache: root.join("cache"),
+            root,
         };
         repo.git(&["init", "--quiet"]);
         repo
@@ -58,9 +75,26 @@ impl Repo {
             .arg(&self.dir)
             .args(args)
             .env("XDG_CACHE_HOME", &self.cache)
+            .env("PATH", self.path())
             .current_dir(Path::new("/"))
             .output()
             .unwrap()
+    }
+
+    fn path(&self) -> std::ffi::OsString {
+        let mut dirs = vec![self.root.join("bin")];
+        dirs.extend(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ));
+        std::env::join_paths(dirs).unwrap()
+    }
+
+    fn reply(&self, host: &str, sections: &[(&str, &str)]) {
+        let text: String = sections
+            .iter()
+            .map(|(name, body)| format!("@flops {name}\n{body}"))
+            .collect();
+        std::fs::write(self.root.join("replies").join(host), text).unwrap();
     }
 
     fn json(&self, args: &[&str]) -> (i32, Value) {
@@ -83,7 +117,7 @@ fn machine(name: &str, attr: &str, units: &[(&str, &str)]) -> String {
         .collect();
     format!(
         r#"
-        machines.{name}.attrPath = [ "nixosConfigurations" "{attr}" ];
+        machines.{name} = {{ class = "nixos"; targetHost = "root@{name}.test"; attrPath = [ "nixosConfigurations" "{attr}" ]; }};
         configurations.{attr} = system "{name}" "{}" {{ {} }};"#,
         script.join("; "),
         model.concat()
@@ -242,4 +276,187 @@ fn a_bad_command_line_with_json_prints_the_error_envelope() {
     assert_eq!(value["command"], json!("diff"));
     assert_eq!(value["error"]["code"], json!("usage"));
     assert_eq!(value["result"], json!(null));
+}
+
+fn host(name: &str, class: &str) -> String {
+    format!(
+        r#"
+        machines.{name} = {{ class = "{class}"; targetHost = "root@{name}.test"; attrPath = [ "{class}Configurations" "{name}" ]; }};"#
+    )
+}
+
+const A: &str = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-web1";
+const B: &str = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-web1";
+const S: &str = "/nix/store/ssssssssssssssssssssssssssssssss-source";
+
+fn nixos(current: &str, source: &str, booted: &str, failed: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("current", format!("{current}\n")),
+        ("current-source", format!("{source}\n")),
+        ("profile", "system-2-link\n".into()),
+        (
+            "generations",
+            format!("1 {booted} \n2 {current} {source}\n"),
+        ),
+        ("booted", format!("{booted}\n")),
+        ("booted-source", String::new()),
+        ("failed", failed.into()),
+        ("listeners", "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n".into()),
+    ]
+}
+
+fn sections<'a>(list: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+    list.iter()
+        .map(|(name, body)| (*name, body.as_str()))
+        .collect()
+}
+
+#[test]
+fn status_prints_what_each_machine_reports() {
+    let repo = Repo::new("status");
+    repo.commit(&[(
+        "flake.nix",
+        &flake(&[host("web1", "nixos"), host("laptop", "darwin")]),
+    )]);
+    let web1 = nixos(B, S, A, "nginx.service loaded failed failed nginx\n");
+    repo.reply("root@web1.test", &sections(&web1));
+    repo.reply(
+        "root@laptop.test",
+        &[
+            ("current", &format!("{A}\n")),
+            ("current-source", ""),
+            ("profile", "system-7-link\n"),
+            ("generations", &format!("7 {A} \n")),
+        ],
+    );
+
+    let (code, value) = repo.json(&["status"]);
+    assert_eq!(code, 0, "{value}");
+    let machines = &value["result"]["machines"];
+    assert_eq!(machines[0]["name"], json!("laptop"));
+    assert_eq!(
+        machines[0]["current"],
+        json!({ "value": A, "evidence": "observed" })
+    );
+    assert_eq!(machines[0]["profile"]["value"], json!(7));
+    assert_eq!(machines[0]["source"]["value"], json!(null));
+    assert_eq!(
+        machines[0]["booted"]["reason"],
+        json!("unsupported-platform")
+    );
+    assert_eq!(machines[0]["failedUnits"]["value"], json!(null));
+    assert_eq!(machines[1]["name"], json!("web1"));
+    assert_eq!(machines[1]["booted"]["value"], json!(A));
+    assert_eq!(machines[1]["source"]["value"], json!(S));
+    assert_eq!(
+        machines[1]["failedUnits"],
+        json!({ "value": ["nginx.service"], "evidence": "observed" })
+    );
+    assert_eq!(machines[1]["differs"], json!(null));
+
+    let output = repo.flops(&["status", "web1"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(lines[1].starts_with(&format!("~ web1 {B}")), "{text}");
+    assert!(lines[1].contains("nginx.service"), "{text}");
+}
+
+#[test]
+fn show_lists_generations_and_listeners() {
+    let repo = Repo::new("show");
+    repo.commit(&[("flake.nix", &flake(&[host("web1", "nixos")]))]);
+    repo.reply("root@web1.test", &sections(&nixos(B, S, A, "")));
+    let (code, value) = repo.json(&["show", "web1"]);
+    assert_eq!(code, 0, "{value}");
+    let result = &value["result"];
+    assert_eq!(result["current"]["value"], json!(B));
+    assert_eq!(
+        result["generations"]["value"],
+        json!([
+            { "number": 1, "out": A, "source": null },
+            { "number": 2, "out": B, "source": S }
+        ])
+    );
+    assert_eq!(
+        result["listeners"]["value"],
+        json!([{ "address": "0.0.0.0", "port": 22 }])
+    );
+}
+
+#[test]
+fn an_unreachable_machine_exits_75() {
+    let repo = Repo::new("unreachable");
+    repo.commit(&[(
+        "flake.nix",
+        &flake(&[host("web1", "nixos"), host("gone", "nixos")]),
+    )]);
+    repo.reply("root@web1.test", &sections(&nixos(B, S, A, "")));
+
+    let (code, value) = repo.json(&["show", "gone"]);
+    assert_eq!(code, 75, "{value}");
+    assert_eq!(value["error"]["code"], json!("unreachable"));
+    assert_eq!(value["error"]["source"], json!("ssh"));
+
+    let (code, value) = repo.json(&["status"]);
+    assert_eq!(code, 75, "{value}");
+    let machines = &value["result"]["machines"];
+    assert_eq!(machines[0]["error"]["code"], json!("unreachable"));
+    assert_eq!(machines[0]["current"]["reason"], json!("unreachable"));
+    assert_eq!(machines[1]["current"]["value"], json!(B));
+}
+
+#[test]
+fn diff_from_a_machine_resolves_its_source() {
+    let repo = Repo::new("resolve");
+    let text = flake(&[machine("web1", "web1", &[("a.service", "1")])]);
+    let rev = repo.commit(&[("flake.nix", &text)]);
+    let (_, value) = repo.json(&["diff", "web1", "--from", &rev, "--to", &rev]);
+    let out = value["result"]["to"]["out"].as_str().unwrap().to_string();
+    let source = repo.root.join("source");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("flake.nix"), &text).unwrap();
+    let source = source.to_str().unwrap();
+    repo.reply("root@web1.test", &sections(&nixos(&out, source, A, "")));
+
+    let (code, value) = repo.json(&["diff", "web1", "--to", &rev]);
+    assert_eq!(code, 0, "{value}");
+    let from = &value["result"]["from"];
+    assert_eq!(from["ref"], json!("current"));
+    assert_eq!(from["out"], json!(out));
+    assert_eq!(from["generation"], json!(2));
+    assert_eq!(from["evidence"], json!("observed"));
+    assert!(from["drv"].as_str().unwrap().ends_with(".drv"), "{value}");
+    assert_eq!(value["result"]["sameModuloSource"]["value"], json!(true));
+
+    let (code, value) = repo.json(&["status", "--to", &rev]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(
+        value["result"]["machines"][0]["differs"],
+        json!({ "value": false, "evidence": "computed" })
+    );
+}
+
+#[test]
+fn a_source_that_evaluates_to_another_path_is_unresolved() {
+    let repo = Repo::new("unresolved");
+    let text = flake(&[machine("web1", "web1", &[])]);
+    let rev = repo.commit(&[("flake.nix", &text)]);
+    let source = repo.root.join("source");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("flake.nix"), &text).unwrap();
+
+    for link in [source.to_str().unwrap(), ""] {
+        repo.reply("root@web1.test", &sections(&nixos(B, link, A, "")));
+        let (code, value) = repo.json(&["diff", "web1", "--to", &rev]);
+        assert_eq!(code, 2, "{value}");
+        assert_eq!(value["error"]["code"], json!("unresolved"));
+
+        let (code, value) = repo.json(&["status", "--to", &rev]);
+        assert_eq!(code, 2, "{value}");
+        assert_eq!(
+            value["result"]["machines"][0]["differs"],
+            json!({ "value": null, "evidence": null, "reason": "unresolved" })
+        );
+    }
 }

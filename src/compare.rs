@@ -445,7 +445,10 @@ mod tests {
             .iter()
             .map(|(name, attr)| {
                 let path = serde_json::json!(["nixosConfigurations", attr]);
-                (name.to_string(), serde_json::json!({ "attrPath": path }))
+                (
+                    name.to_string(),
+                    serde_json::json!({ "attrPath": path, "class": "nixos" }),
+                )
             })
             .collect::<serde_json::Map<_, _>>();
         serde_json::from_value(serde_json::json!({ "machines": machines, "tags": {} })).unwrap()
