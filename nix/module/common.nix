@@ -30,6 +30,42 @@ let
       lib.mapAttrs (_: resolve) lock.nodes.${lock.root}.inputs
     )
   );
+
+  range = lib.types.submodule {
+    options = {
+      from = lib.mkOption {
+        type = lib.types.port;
+        description = "The first port.";
+      };
+      to = lib.mkOption {
+        type = lib.types.port;
+        description = "The last port.";
+      };
+    };
+  };
+
+  ports = {
+    tcp = lib.mkOption {
+      type = lib.types.listOf lib.types.port;
+      default = [ ];
+      description = "`allowedTCPPorts`.";
+    };
+    udp = lib.mkOption {
+      type = lib.types.listOf lib.types.port;
+      default = [ ];
+      description = "`allowedUDPPorts`.";
+    };
+    tcpRanges = lib.mkOption {
+      type = lib.types.listOf range;
+      default = [ ];
+      description = "`allowedTCPPortRanges`.";
+    };
+    udpRanges = lib.mkOption {
+      type = lib.types.listOf range;
+      default = [ ];
+      description = "`allowedUDPPortRanges`.";
+    };
+  };
 in
 {
   options.flops = {
@@ -47,6 +83,85 @@ in
       type = lib.types.bool;
       default = true;
       description = "Write `$out/flops/inputs.json` from the `flake.lock` of `flops.flake`.";
+    };
+    model = lib.mkOption {
+      readOnly = true;
+      description = "The model of this system that the CLI compares. Every string in it is free of store path context.";
+      type = lib.types.submodule {
+        options = {
+          class = lib.mkOption {
+            type = lib.types.enum [
+              "nixos"
+              "darwin"
+            ];
+            description = "The platform.";
+          };
+          units = lib.mkOption {
+            type = lib.types.attrsOf (
+              lib.types.submodule {
+                options =
+                  lib.genAttrs [ "restartIfChanged" "reloadIfChanged" "stopIfChanged" ] (
+                    name:
+                    lib.mkOption {
+                      type = lib.types.nullOr lib.types.bool;
+                      description = "`systemd.services.<name>.${name}`, or `null` for a unit that `systemd.services` does not declare.";
+                    }
+                  )
+                  // {
+                    textHash = lib.mkOption {
+                      type = lib.types.str;
+                      description = "The SHA-256 of the unit's text.";
+                    };
+                    wantedBy = lib.mkOption {
+                      type = lib.types.listOf lib.types.str;
+                      description = "The units that want this unit.";
+                    };
+                  };
+              }
+            );
+            default = { };
+            description = "The enabled units of `systemd.units`.";
+          };
+          firewall = lib.mkOption {
+            type = lib.types.submodule {
+              options = ports // {
+                enable = lib.mkOption {
+                  type = lib.types.bool;
+                  default = false;
+                  description = "`networking.firewall.enable`.";
+                };
+                interfaces = lib.mkOption {
+                  type = lib.types.attrsOf (lib.types.submodule { options = ports; });
+                  default = { };
+                  description = "The ports of `networking.firewall.interfaces`.";
+                };
+                trustedInterfaces = lib.mkOption {
+                  type = lib.types.listOf lib.types.str;
+                  default = [ ];
+                  description = "`networking.firewall.trustedInterfaces`. Every port is open on these interfaces.";
+                };
+                unmodeled = lib.mkOption {
+                  type = lib.types.listOf lib.types.str;
+                  default = [ ];
+                  description = "The raw rule options that are not empty. A port they open is not in the lists.";
+                };
+              };
+            };
+            default = { };
+            description = "The ports that `networking.firewall` opens.";
+          };
+          vhosts = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            default = [ ];
+            description = "The nginx virtual host names and aliases.";
+          };
+          stateDirs = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            default = [ ];
+            description = "The state directories under `/var/lib`.";
+          };
+        };
+      };
     };
   };
 
