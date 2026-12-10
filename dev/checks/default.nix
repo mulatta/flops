@@ -108,6 +108,15 @@ in
     ;
   inherit (dev) nix-darwin flake-parts clan-core;
 }
+// import ./services.nix {
+  inherit
+    pkgs
+    lib
+    flops
+    nixpkgs
+    ;
+  inherit (dev) nix-darwin;
+}
 // lib.optionalAttrs (system == "x86_64-linux") {
   build-nixos = import ./build.nix {
     inherit pkgs;

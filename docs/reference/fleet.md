@@ -1,6 +1,6 @@
 # Fleet
 
-Status: implemented except `services`, which is design only.
+Status: implemented.
 
 The fleet module declares your machines, their tags, and the services that
 span machines. flops evaluates it once and produces the machine
@@ -135,8 +135,7 @@ Evaluation fails when:
 
 - A fleet module declares a built-in tag.
 - A machine lists a built-in tag or an undeclared tag.
-- A role names a tag that is neither declared nor built in. Planned with
-  services.
+- A role names a tag that is neither declared nor built in.
 
 A declared tag that no machine has is a warning.
 
@@ -154,8 +153,17 @@ module to the machines that its roles select.
 | `roles.<role>.settings` | lazy attribute set of anything | `{ }` | Settings for every machine in the role |
 
 A machine is in a role when `machines` names it or `tags` matches it, and
-`exclude` does not name it. Evaluation fails when `machines` or `exclude`
-names a machine that the fleet does not declare.
+`exclude` does not name it. A machine that `machines` names and `exclude` also
+names is not in the role.
+
+Evaluation of `flops.data` and of every machine configuration fails when:
+
+- `machines` or `exclude` names a machine that the fleet does not declare.
+- `tags` names a tag that is neither declared nor built in.
+- The instance names a role that the service module does not declare.
+- The service module violates a constraint of its manifest. See
+  [Manifest](service.md#manifest).
+- The service module has no `_class = "flops.service"`.
 
 flops merges the settings of a machine in a role from three layers:
 
@@ -181,8 +189,10 @@ role's whole value for that option, including an `attrsOf` or a list:
 | `flops.data` | Plain data for the CLI: `machines` and `tags`, as [`flops.data`](#flopsdata) describes. It contains no configuration and no module. |
 | `flops.checks.<system>` | For each system in `lib.systems.flakeExposed`, a derivation `flops-<machine>` per machine that fails when a check in [Checks](#checks) fails for that machine |
 
-Each output is computed per machine on demand. Evaluating one machine does not
-evaluate the service modules of other machines.
+Each output is computed per machine on demand. Evaluating one machine calls
+`perInstance` only for that machine. It still evaluates the manifest and the
+roles of every service module, because the errors in
+[Service instances](#service-instances) apply to every machine.
 
 `flops.data` and `flops.externalModules` read only the fleet declaration. They
 never read a machine configuration. Machine configurations depend on the

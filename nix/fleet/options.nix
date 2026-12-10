@@ -83,6 +83,64 @@ in
       );
     };
 
+    services = mkOption {
+      default = { };
+      description = "Service instances, keyed by instance name.";
+      type = types.attrsOf (
+        types.submodule {
+          options = {
+            module = mkOption {
+              type = types.raw;
+              example = lib.literalExpression "./services/monitoring";
+              description = "The service module, a path or a module of class `flops.service`.";
+            };
+            roles = mkOption {
+              default = { };
+              description = "The machines of each role.";
+              type = types.attrsOf (
+                types.submodule {
+                  options = {
+                    machines = mkOption {
+                      default = { };
+                      description = "Machines in the role, with settings for each.";
+                      type = types.attrsOf (
+                        types.submodule {
+                          options.settings = mkOption {
+                            type = types.lazyAttrsOf types.anything;
+                            default = { };
+                            example.retention = "90d";
+                            description = "Settings for this machine.";
+                          };
+                        }
+                      );
+                    };
+                    tags = mkOption {
+                      type = types.listOf types.str;
+                      default = [ ];
+                      example = [ "nixos" ];
+                      description = "Puts every machine with one of these tags in the role.";
+                    };
+                    exclude = mkOption {
+                      type = types.listOf types.str;
+                      default = [ ];
+                      example = [ "web2" ];
+                      description = "Removes these machines from the role.";
+                    };
+                    settings = mkOption {
+                      type = types.lazyAttrsOf types.anything;
+                      default = { };
+                      example.retention = "30d";
+                      description = "Settings for every machine in the role.";
+                    };
+                  };
+                }
+              );
+            };
+          };
+        }
+      );
+    };
+
     nixpkgs = mkOption {
       type = types.raw;
       default = inputs.nixpkgs;

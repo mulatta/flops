@@ -1,7 +1,7 @@
 # flops design
 
 Status: design. The machine module's source link and `inputs.json`, and the
-fleet without services, are implemented.
+fleet with its services, are implemented.
 
 This document explains why flops works the way it does. The exact options,
 commands, and formats are in the [reference](reference/).
@@ -119,6 +119,7 @@ evaluation of `flops.data` and of the machine configurations:
 - A tag that is neither declared nor built in.
 - A machine name in a role's `machines` or `exclude` that the fleet does not
   declare.
+- A role in an instance that the service module does not declare.
 - A violated `manifest.constraints` of a service.
 
 Computing role membership reads only the fleet declaration. It needs no
