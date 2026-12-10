@@ -31,6 +31,17 @@ let
     )
   );
 
+  flake = lib.mkOptionType {
+    name = "flake";
+    description = "flake";
+    merge =
+      loc: defs:
+      if lib.length defs == 1 then
+        (lib.head defs).value
+      else
+        throw "${lib.showOption loc} is defined more than once, in ${lib.showFiles (lib.getFiles defs)}. Define it once.";
+  };
+
   range = lib.types.submodule {
     options = {
       from = lib.mkOption {
@@ -70,7 +81,7 @@ in
 {
   options.flops = {
     flake = lib.mkOption {
-      type = lib.types.nullOr lib.types.raw;
+      type = lib.types.nullOr flake;
       default = null;
       description = "The flake that builds this system. While it is `null`, the module changes nothing.";
     };
