@@ -18,9 +18,9 @@ in
 assert !evaluates withoutLock;
 assert evaluates (withoutLock // { inputs.enable = false; });
 pkgs.runCommand "disabled" { } ''
-  test ! -e ${toplevel { flake = null; }}/flake
+  test ! -L ${toplevel { flake = null; }}/flake
   test ! -e ${toplevel { flake = null; }}/flops
-  test ! -e ${toplevel { source.enable = false; }}/flake
+  test ! -L ${toplevel { source.enable = false; }}/flake
   test -f ${toplevel { source.enable = false; }}/flops/inputs.json
   test "$(readlink ${toplevel { inputs.enable = false; }}/flake)" = ${source}
   test ! -e ${toplevel { inputs.enable = false; }}/flops

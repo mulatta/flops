@@ -78,6 +78,16 @@ in
     };
   };
 
+  flake-twice = import ./flake-twice.nix {
+    inherit
+      pkgs
+      lib
+      flops
+      nixpkgs
+      ;
+    source = source "a";
+  };
+
   class = import ./class.nix {
     inherit pkgs flops;
     nixos =

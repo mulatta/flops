@@ -21,13 +21,15 @@ You do not import the machine module yourself when you use the
 
 | Option | Type | Default | Effect |
 |---|---|---|---|
-| `flops.flake` | null or `types.raw` | `null` | The flake that builds this system. While it is `null`, the module changes nothing. |
+| `flops.flake` | null or flake | `null` | The flake that builds this system. While it is `null`, the module changes nothing. |
 | `flops.source.enable` | boolean | `true` | Link the source of `flops.flake` at `$out/flake` in the system. |
 | `flops.inputs.enable` | boolean | `true` | Write `$out/flops/inputs.json` from the `flake.lock` of `flops.flake`. |
 | `flops.model` | read-only submodule | computed | The model of this system that the CLI compares. See [Model](#model). |
 
-`types.raw` keeps the flake as one definition that the module system neither
-merges nor evaluates. Define `flops.flake` in one module only.
+The flake type keeps the flake as one definition that the module system
+neither merges nor evaluates. Define `flops.flake` in one module only. A second
+definition fails evaluation with an error that names both files and prints
+neither value, because printing a flake evaluates its outputs.
 
 ## What each option produces
 
