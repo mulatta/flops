@@ -7,7 +7,7 @@ use crate::plan::Mode;
 use crate::reference::{Ref, Selector};
 
 pub const USAGE: &str = "\
-usage: flops [--flake PATH] [--impure] [--json] [-v] COMMAND [ARGS]
+usage: flops [--flake PATH] [--impure] [--json] [--color WHEN] [-v] COMMAND [ARGS]
 
 commands:
   status [SELECTOR...] [--to REF]       one line per machine, read over SSH
@@ -22,11 +22,20 @@ options:
   --flake PATH  the flake that declares the fleet (default: .)
   --impure      evaluate without pure mode, for inputs outside the flake
   --json        print JSON on stdout
+  --color WHEN  color the table: auto (a terminal without NO_COLOR), always, or never
   -v            print each iets, ssh, and nix command before it runs
 ";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Color {
+    Auto,
+    Always,
+    Never,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Args {
+    pub color: Color,
     pub flake: PathBuf,
     pub impure: bool,
     pub json: bool,
@@ -94,7 +103,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, Rejected> {
         while let Some(word) = words.next() {
             match word.as_str() {
                 "--json" => json = true,
-                "--flake" | "--from" | "--to" | "-o" => {
+                "--flake" | "--from" | "--to" | "-o" | "--color" => {
                     words.next();
                 }
                 w if !w.starts_with('-') => {
@@ -115,6 +124,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
     let usage = |e: lexopt::Error| Error::usage(e.to_string());
     let mut parser = lexopt::Parser::from_iter(std::iter::once("flops".to_string()).chain(args));
     let mut flake = PathBuf::from(".");
+    let mut color = Color::Auto;
     let (mut impure, mut json, mut verbose) = (false, false, false);
     let mut command: Option<String> = None;
     let mut positionals: Vec<String> = Vec::new();
@@ -130,6 +140,24 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
         match arg {
             Long("flake") => flake = parser.value().map_err(usage)?.into(),
             Long("json") => json = true,
+            Long("color") => {
+                color = match parser
+                    .value()
+                    .map_err(usage)?
+                    .string()
+                    .map_err(usage)?
+                    .as_str()
+                {
+                    "auto" => Color::Auto,
+                    "always" => Color::Always,
+                    "never" => Color::Never,
+                    other => {
+                        return Err(Error::usage(format!(
+                            "--color takes auto, always, or never, not '{other}'"
+                        )));
+                    }
+                }
+            }
             Long("impure") => impure = true,
             Short('v') => verbose = true,
             Short('h') | Long("help") => command = Some("help".into()),
@@ -212,6 +240,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
         Some(name) => return Err(Error::usage(format!("unknown command '{name}'"))),
     };
     Ok(Args {
+        color,
         flake,
         impure,
         json,
@@ -242,6 +271,17 @@ mod tests {
                 from: Ref::Rev("main".into()),
                 to: Ref::WorkTree,
             }
+        );
+    }
+
+    #[test]
+    fn color_defaults_to_auto_and_takes_a_choice() {
+        assert_eq!(args("status").unwrap().color, Color::Auto);
+        assert_eq!(args("--color always status").unwrap().color, Color::Always);
+        assert_eq!(args("--color never status").unwrap().color, Color::Never);
+        assert_eq!(
+            args("--color sometimes status").unwrap_err().error.code,
+            "usage"
         );
     }
 

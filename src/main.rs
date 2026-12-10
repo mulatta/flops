@@ -2,9 +2,104 @@ mod cli;
 mod compare;
 mod eval;
 mod fleet;
+
+fn fleet(iets: &Iets, source: &Source) -> Result<Fleet, Error> {
+    iets.eval(&source.installable(&["flops".into(), "data".into()]))
+}
 mod machine;
 mod output;
 mod plan;
+
+fn plan(
+    flake: &Flake,
+    iets: &Iets,
+    host: &str,
+    to: &Ref,
+    mode: Mode,
+    file: Option<&std::path::Path>,
+) -> Result<Report, Error> {
+    let machine = declared(iets, &flake.resolve(&Ref::WorkTree)?, host)?;
+    if machine.class == Class::Darwin {
+        return Err(Error::flops(
+            "unsupported-platform",
+            format!("{host} is a darwin machine, and flops plans NixOS machines only"),
+        ));
+    }
+    let observation = machine::observe(host, &machine, iets.verbose)?;
+    let local = Host {
+        machine: machine.clone(),
+        observation: Some(observation.clone()),
+    };
+    let target = system(iets, host, &Side::new(flake, to)?, Some(&local))?;
+    let drv: String = iets.eval(&target.source.installable(&path(
+        &target.machine,
+        &["config", "system", "build", "toplevel", "drvPath"],
+    )))?;
+    let (same_modulo_source, model) =
+        match system(iets, host, &Side::Path(Ref::Current), Some(&local)) {
+            Ok(current) => {
+                let diff = iets.diff(
+                    &toplevel(&current.source, &current.machine),
+                    &toplevel(&target.source, &target.machine),
+                )?;
+                let model = compare::model(
+                    &model(iets, &current.source, &current.machine)?,
+                    &model(iets, &target.source, &target.machine)?,
+                );
+                (
+                    Obtained::Known(computed(compare::verdict(&diff).same_modulo_source())),
+                    Obtained::Known(computed(model)),
+                )
+            }
+            Err(error) if error.code == "unresolved" => {
+                eprintln!("flops: {host}: {error}");
+                (
+                    Obtained::unknown(&error.code),
+                    Obtained::unknown(&error.code),
+                )
+            }
+            Err(error) => return Err(error),
+        };
+    let generation = resolve::on_machine(host, &observation, &Ref::Current)?.generation;
+    machine::send(&machine, &target.out, iets.verbose)?;
+    let reading = plan::read(
+        host,
+        &machine,
+        &target.out,
+        &observation.current.out,
+        iets.verbose,
+    )?;
+    let result = PlanResult {
+        flops: 1,
+        host: host.to_string(),
+        mode,
+        from: Current {
+            reference: "current",
+            out: observation.current.out,
+            generation,
+            evidence: Evidence::Observed,
+        },
+        to: SystemRef::from((&target, drv.as_str())),
+        bound: reading.bindings,
+        same_modulo_source,
+        predict: observed(reading.predict),
+        model,
+    };
+    if let Some(file) = file {
+        let text = serde_json::to_string_pretty(&result).expect("a plan serializes") + "\n";
+        let mut partial = file.as_os_str().to_owned();
+        partial.push(".partial");
+        std::fs::write(&partial, text)
+            .and_then(|()| std::fs::rename(&partial, file))
+            .map_err(|e| {
+                Error::flops(
+                    "tool-failed",
+                    format!("cannot write {}: {e}", file.display()),
+                )
+            })?;
+    }
+    Ok(Report::Plan(Box::new(result)))
+}
 mod position;
 mod reference;
 mod resolve;
@@ -81,7 +176,7 @@ fn main() -> ExitCode {
             output::json(args.command.name(), Ok(report)),
             report.exit_code(),
         ),
-        (Ok(report), false) => (report.text(), report.exit_code()),
+        (Ok(report), false) => (report.text(&style(args.color)), report.exit_code()),
         (Err(error), true) => (
             output::json(args.command.name(), Err(error)),
             error.exit_code(),
@@ -95,6 +190,22 @@ fn main() -> ExitCode {
     ExitCode::from(code)
 }
 
+fn style(color: cli::Color) -> output::Style {
+    use std::io::IsTerminal;
+    let color = match color {
+        cli::Color::Always => true,
+        cli::Color::Never => false,
+        cli::Color::Auto => {
+            std::io::stdout().is_terminal()
+                && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        }
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    output::Style { color, now }
+}
+
 fn path(machine: &Machine, rest: &[&str]) -> Vec<String> {
     let rest = rest.iter().map(|s| s.to_string());
     machine.attr_path.iter().cloned().chain(rest).collect()
@@ -106,10 +217,6 @@ fn toplevel(source: &Source, machine: &Machine) -> String {
 
 fn model(iets: &Iets, source: &Source, machine: &Machine) -> Result<Model, Error> {
     iets.eval(&source.installable(&path(machine, &["config", "flops", "model"])))
-}
-
-fn fleet(iets: &Iets, source: &Source) -> Result<Fleet, Error> {
-    iets.eval(&source.installable(&["flops".into(), "data".into()]))
 }
 
 struct System {
@@ -377,95 +484,4 @@ fn impact(
         removed: computed(result.removed),
         units: computed(result.changed),
     }))
-}
-
-fn plan(
-    flake: &Flake,
-    iets: &Iets,
-    host: &str,
-    to: &Ref,
-    mode: Mode,
-    file: Option<&std::path::Path>,
-) -> Result<Report, Error> {
-    let machine = declared(iets, &flake.resolve(&Ref::WorkTree)?, host)?;
-    if machine.class == Class::Darwin {
-        return Err(Error::flops(
-            "unsupported-platform",
-            format!("{host} is a darwin machine, and flops plans NixOS machines only"),
-        ));
-    }
-    let observation = machine::observe(host, &machine, iets.verbose)?;
-    let local = Host {
-        machine: machine.clone(),
-        observation: Some(observation.clone()),
-    };
-    let target = system(iets, host, &Side::new(flake, to)?, Some(&local))?;
-    let drv: String = iets.eval(&target.source.installable(&path(
-        &target.machine,
-        &["config", "system", "build", "toplevel", "drvPath"],
-    )))?;
-    let (same_modulo_source, model) =
-        match system(iets, host, &Side::Path(Ref::Current), Some(&local)) {
-            Ok(current) => {
-                let diff = iets.diff(
-                    &toplevel(&current.source, &current.machine),
-                    &toplevel(&target.source, &target.machine),
-                )?;
-                let model = compare::model(
-                    &model(iets, &current.source, &current.machine)?,
-                    &model(iets, &target.source, &target.machine)?,
-                );
-                (
-                    Obtained::Known(computed(compare::verdict(&diff).same_modulo_source())),
-                    Obtained::Known(computed(model)),
-                )
-            }
-            Err(error) if error.code == "unresolved" => {
-                eprintln!("flops: {host}: {error}");
-                (
-                    Obtained::unknown(&error.code),
-                    Obtained::unknown(&error.code),
-                )
-            }
-            Err(error) => return Err(error),
-        };
-    let generation = resolve::on_machine(host, &observation, &Ref::Current)?.generation;
-    machine::send(&machine, &target.out, iets.verbose)?;
-    let reading = plan::read(
-        host,
-        &machine,
-        &target.out,
-        &observation.current.out,
-        iets.verbose,
-    )?;
-    let result = PlanResult {
-        flops: 1,
-        host: host.to_string(),
-        mode,
-        from: Current {
-            reference: "current",
-            out: observation.current.out,
-            generation,
-            evidence: Evidence::Observed,
-        },
-        to: SystemRef::from((&target, drv.as_str())),
-        bound: reading.bindings,
-        same_modulo_source,
-        predict: observed(reading.predict),
-        model,
-    };
-    if let Some(file) = file {
-        let text = serde_json::to_string_pretty(&result).expect("a plan serializes") + "\n";
-        let mut partial = file.as_os_str().to_owned();
-        partial.push(".partial");
-        std::fs::write(&partial, text)
-            .and_then(|()| std::fs::rename(&partial, file))
-            .map_err(|e| {
-                Error::flops(
-                    "tool-failed",
-                    format!("cannot write {}: {e}", file.display()),
-                )
-            })?;
-    }
-    Ok(Report::Plan(Box::new(result)))
 }

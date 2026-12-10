@@ -348,7 +348,7 @@ fn host(name: &str, class: &str) -> String {
 }
 
 const A: &str = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-web1";
-const B: &str = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-web1";
+const B: &str = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-web1-27.05.1234";
 const S: &str = "/nix/store/ssssssssssssssssssssssssssssssss-source";
 
 fn nixos(current: &str, source: &str, booted: &str, failed: &str) -> Vec<(&'static str, String)> {
@@ -382,13 +382,14 @@ fn status_prints_what_each_machine_reports() {
     )]);
     let web1 = nixos(B, S, A, "nginx.service loaded failed failed nginx\n");
     repo.reply("root@web1.test", &sections(&web1));
+    let d = "/nix/store/dddddddddddddddddddddddddddddddd-darwin-system-26.11.abc";
     repo.reply(
         "root@laptop.test",
         &[
-            ("current", &format!("{A}\n")),
+            ("current", &format!("{d}\n")),
             ("current-source", ""),
             ("profile", "system-7-link\n"),
-            ("generations", &format!("7 {A} \n")),
+            ("generations", &format!("7 {d} \n")),
         ],
     );
 
@@ -398,7 +399,7 @@ fn status_prints_what_each_machine_reports() {
     assert_eq!(machines[0]["name"], json!("laptop"));
     assert_eq!(
         machines[0]["current"],
-        json!({ "value": A, "evidence": "observed" })
+        json!({ "value": d, "evidence": "observed" })
     );
     assert_eq!(machines[0]["profile"]["value"], json!(7));
     assert_eq!(machines[0]["source"]["value"], json!(null));
@@ -416,12 +417,19 @@ fn status_prints_what_each_machine_reports() {
     );
     assert_eq!(machines[1]["differs"], json!(null));
 
-    let output = repo.flops(&["status", "web1"]);
+    let output = repo.flops(&["status"]);
     let text = String::from_utf8(output.stdout).unwrap();
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 2, "{text}");
-    assert!(lines[1].starts_with(&format!("~ web1 {B}")), "{text}");
-    assert!(lines[1].contains("nginx.service"), "{text}");
+    assert_eq!(
+        text,
+        "\
+╭───┬─────────┬────────────────────────────┬──────────┬───────────────╮
+│   │ machine │ source                     │ boot     │ failed        │
+├───┼─────────┼────────────────────────────┼──────────┼───────────────┤
+│ ? │ laptop  │ unknown · darwin 26.11.abc │          │               │
+│ ✗ │ web1    │ unknown · nixos 27.05.1234 │ required │ nginx.service │
+╰───┴─────────┴────────────────────────────┴──────────┴───────────────╯
+"
+    );
 }
 
 #[test]
@@ -458,6 +466,32 @@ fn status_places_each_machine_against_main() {
         machines[1]["position"]["value"]["reason"],
         json!("no-revision")
     );
+}
+
+#[test]
+fn status_text_names_an_unreachable_machine_and_the_comparison() {
+    let repo = Repo::new("status-text");
+    let rev = repo.commit(&[(
+        "flake.nix",
+        &flake(&[host("web1", "nixos"), host("gone", "nixos")]),
+    )]);
+    repo.reply("root@web1.test", &sections(&nixos(A, S, A, "")));
+
+    let output = repo.flops(&["status", "--to", &rev]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 6, "{text}");
+    assert!(
+        lines[1].contains(&format!("\u{2502} to {} ", &rev[..12])),
+        "{text}"
+    );
+    assert!(
+        lines[3].starts_with("\u{2502} \u{2717} \u{2502} gone    \u{2502} unreachable: "),
+        "{text}"
+    );
+    assert!(lines[4].contains(" web1 "), "{text}");
+    assert!(lines[4].contains(" ok "), "{text}");
+    assert!(lines[4].trim_end().ends_with("\u{2502}"), "{text}");
 }
 
 #[test]

@@ -5,7 +5,7 @@ Status: `status`, `show`, `diff`, `impact`, and `plan` are implemented.
 and `wt`. `apply`, `rollback`, `verify`, and `log` are design.
 
 ```
-flops [--flake PATH] [--impure] [--json] [-v] COMMAND [ARGS]
+flops [--flake PATH] [--impure] [--json] [--color WHEN] [-v] COMMAND [ARGS]
 ```
 
 The CLI reads the fleet from `flops.data` in the flake. It evaluates a
@@ -18,6 +18,7 @@ machine's configuration at the machine's `attrPath`.
 | `--flake PATH` | `.` | The local flake that declares the fleet. iets evaluates local flakes only. |
 | `--impure` | off | Pass `--impure` to every `iets eval` and `iets diff`. Pure mode refuses a `path:` or `git+file:` input outside the flake, such as a local checkout of flops. An impure evaluation can read the environment, so its result holds for this workstation only. |
 | `--json` | off | Print JSON on stdout. The format is in [JSON output](json.md). |
+| `--color WHEN` | `auto` | Color the `status` table. `auto` colors when standard output is a terminal and `NO_COLOR` is unset or empty. `always` and `never` override that. |
 | `-v` | off | Print each `iets`, `ssh`, and `nix` command before it runs |
 
 The CLI warns when `PATH` is not inside a git repository. A plain directory is
@@ -28,7 +29,7 @@ that CI builds from git.
 
 | Command | Effect | Machine access |
 |---|---|---|
-| `status [SELECTOR…] [--to REF]` | One line per machine: running path, profile generation, whether booted differs from current, source, and failed units. With `--to`, also whether the machine differs from `REF`. | Read |
+| `status [SELECTOR…] [--to REF]` | A boxed table with one row per machine: a state mark, the machine, its source, whether a reboot is required, and its failed units. With `--to`, a last column says whether the machine is `same` as `REF`, `differs`, or is `unknown`. See [Status table](#status-table). | Read |
 | `show HOST` | The full state of one machine | Read |
 | `diff HOST [--from REF] --to REF` | The model difference between two systems: units, firewall, virtual hosts, state directories, and whether the systems are equal modulo source | Read, when either side is a machine value |
 | `impact [SELECTOR…] --from REF --to REF` | The machines whose system changes, other than by source, and the machines that one side adds or removes | None. Both sides must be git revisions or `wt`. |
@@ -90,9 +91,11 @@ ssh -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliv
 
 A machine whose `targetHost` is `null` runs `sh -s` locally. The commands are
 `readlink` of `/run/current-system`, `/run/booted-system`, the system profile,
-each profile generation, and the `flake` link inside each of those paths, then
+each profile generation, and the `flake` link inside each of those paths,
+`cat` of `flops/revision` in the same paths, a comparison of the `kernel`,
+`initrd`, and `kernel-modules` links of the booted and current systems, then
 `systemctl --failed --no-legend --plain` and `ss -tlnH`. A darwin machine runs
-only the `readlink` commands. `status` reads the selected machines in parallel.
+only the commands for the current system, the profile, and the generations. `status` reads the selected machines in parallel.
 A machine whose `systemctl` or `ss` fails reports the error `tool-failed`.
 
 flops runs `ssh` and `nix` from `PATH`, so your SSH configuration applies.
@@ -167,10 +170,54 @@ the machine at the `attrPath` that the source's fleet records. When the source
 has no `flops.data` or does not declare the machine, flops uses the `attrPath`
 of the working tree's fleet.
 
+## Status table
+
+```
+╭───┬─────────┬──────────────────────────────────┬──────────┬──────────────────╮
+│   │ machine │ source                           │ boot     │ failed           │
+├───┼─────────┼──────────────────────────────────┼──────────┼──────────────────┤
+│ ● │ web1    │ main                             │ ok       │                  │
+│ ● │ web2    │ main~3 3f9a1c2 2d                │ required │                  │
+│ ✗ │ web3    │ not on main c41d9e0 2d           │ ok       │ nginx.service +2 │
+│ ? │ web4    │ unknown · nixos 26.11.20261127   │ ok       │                  │
+│ ✗ │ gone    │ unreachable: Operation timed out │          │                  │
+╰───┴─────────┴──────────────────────────────────┴──────────┴──────────────────╯
+```
+
+The source column places the commit in the machine's
+[`flops/revision`](files.md#revision) against the reference branch of the
+`--flake` checkout: `origin/HEAD`, or `main` when the checkout has no
+`origin/HEAD`. Its forms are:
+
+| Source | Meaning |
+|---|---|
+| `main` | The commit is the tip of the reference branch |
+| `main~3 3f9a1c2 2d` | The commit is on the branch, 3 commits behind its tip. `2d` is the age of the commit, from its commit time in the checkout. |
+| `not on main c41d9e0 2d` | The commit is not on the branch |
+| `not in checkout c41d9e0` | This checkout lacks the commit. Fetch, then run `status` again. |
+| `+dirty` after the place | The system was built from a tree with uncommitted changes on that commit |
+| `unknown · nixos 26.11…` | The system has no `flops/revision`. The version comes from the system's name. |
+| `unreachable: …` | `ssh` failed. The end of its message follows. |
+
+The boot column is `required` when the booted system's `kernel`, `initrd`, or
+`kernel-modules` differs from the current system's, `ok` otherwise, and empty
+on nix-darwin. The failed column names the first failed unit and the count of
+the others.
+
+| Mark | Color | State |
+|---|---|---|
+| `●` | green | Nothing to do |
+| `●` | yellow | Behind the branch, a reboot required, or different from `--to` |
+| `✗` | red | Failed units, not on the branch, built from a dirty tree, or unreachable |
+| `?` | grey | The place of the commit is unknown |
+
+The table has no legend and no summary. `--json` carries every value with its
+evidence.
+
 ## Evidence in text output
 
-Text output marks each value with its evidence. The first line of the output
-repeats this legend.
+Text output other than `status` marks each value with its evidence. The first
+line of the output repeats this legend.
 
 | Mark | Evidence |
 |---|---|
