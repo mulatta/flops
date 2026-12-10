@@ -3,8 +3,10 @@
   self,
   formatter,
 }:
-pkgs.mkShellNoCC {
+pkgs.mkShell {
   packages = [
+    pkgs.cargo
+    pkgs.rustc
     self.inputs.iets.packages.${pkgs.stdenv.hostPlatform.system}.default
     formatter
   ];

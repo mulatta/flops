@@ -31,6 +31,14 @@
         );
         includes = [ "*.nix" ];
       };
+      rustfmt = {
+        command = lib.getExe pkgs.rustfmt;
+        options = [
+          "--edition"
+          "2024"
+        ];
+        includes = [ "*.rs" ];
+      };
       shellcheck = {
         command = lib.getExe pkgs.shellcheck;
         includes = [
