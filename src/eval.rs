@@ -189,6 +189,7 @@ impl Flake {
 }
 
 pub struct Iets {
+    pub impure: bool,
     pub verbose: bool,
     pub evaluated: RefCell<HashMap<String, Vec<u8>>>,
 }
@@ -203,6 +204,11 @@ struct Record {
 
 impl Iets {
     fn run(&self, args: &[&str]) -> Result<Output, Error> {
+        let mut args = args.to_vec();
+        if self.impure {
+            args.insert(1, "--impure");
+        }
+        let args = args.as_slice();
         if self.verbose {
             let words: Vec<String> = args.iter().map(|a| shell_word(a)).collect();
             eprintln!("+ iets {}", words.join(" "));

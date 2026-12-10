@@ -5,7 +5,7 @@ Status: `status`, `show`, `diff`, `impact`, and `plan` are implemented.
 and `wt`. `apply`, `rollback`, `verify`, and `log` are design.
 
 ```
-flops [--flake PATH] [--json] [-v] COMMAND [ARGS]
+flops [--flake PATH] [--impure] [--json] [-v] COMMAND [ARGS]
 ```
 
 The CLI reads the fleet from `flops.data` in the flake. It evaluates a
@@ -16,6 +16,7 @@ machine's configuration at the machine's `attrPath`.
 | Option | Default | Effect |
 |---|---|---|
 | `--flake PATH` | `.` | The local flake that declares the fleet. iets evaluates local flakes only. |
+| `--impure` | off | Pass `--impure` to every `iets eval` and `iets diff`. Pure mode refuses a `path:` or `git+file:` input outside the flake, such as a local checkout of flops. An impure evaluation can read the environment, so its result holds for this workstation only. |
 | `--json` | off | Print JSON on stdout. The format is in [JSON output](json.md). |
 | `-v` | off | Print each `iets`, `ssh`, and `nix` command before it runs |
 

@@ -236,6 +236,34 @@ fn impact_compares_each_machine_of_two_revisions() {
 }
 
 #[test]
+fn impure_lets_the_fleet_read_a_path_outside_the_flake() {
+    let repo = Repo::new("impure");
+    let outside = repo.root.join("outside");
+    std::fs::write(&outside, "x").unwrap();
+    let text = flake(&[machine("web1", "web1", &[])]).replace(
+        "flops.data = {",
+        &format!(
+            "flops.data = builtins.seq (builtins.readFile {}) {{",
+            outside.display()
+        ),
+    );
+    let rev = repo.commit(&[("flake.nix", &text)]);
+
+    let (code, value) = repo.json(&["impact", "--from", &rev, "--to", &rev]);
+    assert_eq!(code, 2, "{value}");
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("pure evaluation mode"),
+        "{value}"
+    );
+
+    let (code, value) = repo.json(&["--impure", "impact", "--from", &rev, "--to", &rev]);
+    assert_eq!(code, 0, "{value}");
+}
+
+#[test]
 fn impact_text_marks_each_line_as_computed() {
     let repo = Repo::new("text");
     let first = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);

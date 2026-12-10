@@ -7,7 +7,7 @@ use crate::plan::Mode;
 use crate::reference::{Ref, Selector};
 
 pub const USAGE: &str = "\
-usage: flops [--flake PATH] [--json] [-v] COMMAND [ARGS]
+usage: flops [--flake PATH] [--impure] [--json] [-v] COMMAND [ARGS]
 
 commands:
   status [SELECTOR...] [--to REF]       one line per machine, read over SSH
@@ -20,6 +20,7 @@ commands:
 
 options:
   --flake PATH  the flake that declares the fleet (default: .)
+  --impure      evaluate without pure mode, for inputs outside the flake
   --json        print JSON on stdout
   -v            print each iets, ssh, and nix command before it runs
 ";
@@ -27,6 +28,7 @@ options:
 #[derive(Debug, PartialEq, Eq)]
 pub struct Args {
     pub flake: PathBuf,
+    pub impure: bool,
     pub json: bool,
     pub verbose: bool,
     pub command: Command,
@@ -113,7 +115,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
     let usage = |e: lexopt::Error| Error::usage(e.to_string());
     let mut parser = lexopt::Parser::from_iter(std::iter::once("flops".to_string()).chain(args));
     let mut flake = PathBuf::from(".");
-    let (mut json, mut verbose) = (false, false);
+    let (mut impure, mut json, mut verbose) = (false, false, false);
     let mut command: Option<String> = None;
     let mut positionals: Vec<String> = Vec::new();
     let (mut from, mut to): (Option<Ref>, Option<Ref>) = (None, None);
@@ -128,6 +130,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
         match arg {
             Long("flake") => flake = parser.value().map_err(usage)?.into(),
             Long("json") => json = true,
+            Long("impure") => impure = true,
             Short('v') => verbose = true,
             Short('h') | Long("help") => command = Some("help".into()),
             Long("version") => command = Some("version".into()),
@@ -210,6 +213,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
     };
     Ok(Args {
         flake,
+        impure,
         json,
         verbose,
         command,

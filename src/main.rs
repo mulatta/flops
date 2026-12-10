@@ -38,6 +38,7 @@ fn main() -> ExitCode {
         }
     };
     let iets = Iets {
+        impure: args.impure,
         verbose: args.verbose,
         evaluated: Default::default(),
     };
