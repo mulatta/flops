@@ -158,12 +158,18 @@ fn main() -> ExitCode {
         Command::Status { target, to } => {
             Flake::open(&args.flake).and_then(|flake| status(&flake, &iets, target, to.as_ref()))
         }
-        Command::Show { target } => Flake::open(&args.flake).and_then(|flake| {
-            let fleet = fleet(&iets, &flake.resolve(&Ref::WorkTree)?)?;
-            let host = target.one(&fleet)?;
-            let observation = machine::observe(&host, &fleet.machines[&host], iets.verbose)?;
-            Ok(Report::Show(ShowResult::new(&observation)))
-        }),
+        Command::Show { target } | Command::Generations { target } => Flake::open(&args.flake)
+            .and_then(|flake| {
+                let fleet = fleet(&iets, &flake.resolve(&Ref::WorkTree)?)?;
+                let host = target.one(&fleet)?;
+                let observation = machine::observe(&host, &fleet.machines[&host], iets.verbose)?;
+                Ok(match args.command {
+                    Command::Generations { .. } => {
+                        Report::Generations(output::Generations::new(observation))
+                    }
+                    _ => Report::Show(ShowResult::new(&observation)),
+                })
+            }),
         Command::Diff { target, from, to } => Flake::open(&args.flake).and_then(|flake| {
             let fleet = fleet(&iets, &flake.resolve(&Ref::WorkTree)?)?;
             let from = Side::new(&flake, from)?;

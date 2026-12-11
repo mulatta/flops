@@ -1,6 +1,6 @@
 # CLI
 
-Status: `machines`, `status`, `show`, `diff`, `impact`, and `plan` are implemented.
+Status: `machines`, `status`, `show`, `generations`, `diff`, `impact`, and `plan` are implemented.
 `diff` and `plan` take every reference form, and `impact` takes git revisions
 and `wt`. `apply`, `rollback`, `verify`, and `log` are design.
 
@@ -39,7 +39,8 @@ that CI builds from git.
 | `version` | The version of flops. With `--json`, `{"version": "…"}`. | None |
 | `machines` | List each machine’s name, class, system, tags, and targetHost. | None |
 | `status [HOST…] [--all] [--to REF]` | A boxed table with one row per machine: a state mark, the machine, its source, whether a reboot is required, and its failed units. With `--to`, a last column says whether the machine is `same` as `REF`, `differs`, or is `unknown`. See [Status table](#status-table). | Read |
-| `show [HOST]` | The full state of one machine | Read |
+| `show [HOST]` | The current and booted systems, source, and profile, followed by one row per failed unit and listening socket. Only the first row of each list carries its field name. | Read |
+| `generations [HOST]` | One row per generation. The newest generation with the current or booted path carries the corresponding mark. | Read |
 | `diff [HOST] [--all] [--from REF] --to REF` | The model difference between two systems: units, firewall, virtual hosts, state directories, and whether the systems are equal modulo source | Read, when either side is a machine value |
 | `impact [SELECTOR…] --from REF --to REF` | The machines whose system changes, other than by source, and the machines that one side adds or removes | None. Both sides must be git revisions or `wt`. |
 | `plan [HOST] [--all] --to REF [--boot \| --test] [-o FILE]` | Predict restarts with a dry activation and write a plan bound to the machine's state | Runs the target's dry activation as root, and adds store paths |
@@ -134,7 +135,7 @@ reports that the machine does not differ without resolving its source, and
 
 | Command | NixOS | nix-darwin |
 |---|---|---|
-| `status`, `show` | Complete | Current path, profile generations, and source only |
+| `status`, `show`, `generations` | Complete | Current path, profile generations, and source only |
 | `diff`, `impact` | Complete | Complete, with an empty model except `class` |
 | `log` | Complete | Complete |
 | `plan`, `apply`, `rollback`, `verify` | Complete | Refused with exit code 2 |
@@ -151,7 +152,7 @@ tag with a leading `@`.
 | `@all` | Every machine |
 
 A tag that the fleet does not declare and that is not built in is a usage
-error. With no HOST, `status`, `show`, `diff`, and `plan` select the machine whose name matches the local hostname. An unknown hostname is a usage error. Use `--all` with `status`, `diff`, or `plan` for the fleet. HOST and `--all` together are a usage error. `impact` defaults to all machines. `apply` and
+error. With no HOST, `status`, `show`, `generations`, `diff`, and `plan` select the machine whose name matches the local hostname. An unknown hostname is a usage error. Use `--all` with `status`, `diff`, or `plan` for the fleet. HOST and `--all` together are a usage error. `impact` defaults to all machines. `apply` and
 `rollback` act on one machine, which the plan or the argument names.
 
 `impact` reads the fleet of each revision separately. A machine that only one
@@ -189,15 +190,15 @@ of the working tree's fleet.
 ## Status table
 
 ```
-╭───┬─────────┬──────────────────────────────────┬──────────┬──────────────────╮
-│   │ machine │ = source                         │ ~ boot   │ ~ failed         │
-├───┼─────────┼──────────────────────────────────┼──────────┼──────────────────┤
-│ ● │ web1    │ main                             │ ok       │                  │
-│ ● │ web2    │ main~3 3f9a1c2 2d                │ required │                  │
-│ ✗ │ web3    │ not on main c41d9e0 2d           │ ok       │ nginx.service +2 │
-│ ? │ web4    │ unknown · nixos 26.11.20261127   │ ok       │                  │
-│ ✗ │ gone    │ unreachable: Operation timed out │          │                  │
-╰───┴─────────┴──────────────────────────────────┴──────────┴──────────────────╯
+╭───┬─────────┬────────────────────────────────────────┬──────────┬──────────────────╮
+│   │ machine │ = source                               │ ~ boot   │ ~ failed         │
+├───┼─────────┼────────────────────────────────────────┼──────────┼──────────────────┤
+│ ● │ web1    │ main                                   │ ok       │                  │
+│ ● │ web2    │ main~3 3f9a1c2 2d                      │ required │                  │
+│ ✗ │ web3    │ not on main c41d9e0 2d                 │ ok       │ nginx.service +2 │
+│ ? │ web4    │ unknown · nixos 26.11.20261127 bbbbbbb │ ok       │                  │
+│ ✗ │ gone    │ unreachable: Operation timed out       │          │                  │
+╰───┴─────────┴────────────────────────────────────────┴──────────┴──────────────────╯
 ```
 
 The source column places the commit in the machine's
@@ -232,7 +233,7 @@ evidence.
 
 ## Evidence in text output
 
-Tables mark column headers when they contain both computed and observed values. In `status`, the source position is computed and the boot state and failed units are observed. Commands that print a legend mark individual values.
+Tables mark column headers when they contain both computed and observed values. In `status`, the source position is computed and the boot state and failed units are observed. Store paths use the system label or store name and the first seven hash characters. JSON retains the full paths.
 
 | Mark | Evidence |
 |---|---|

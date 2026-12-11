@@ -35,6 +35,9 @@ pub enum Command {
     Show {
         target: Target,
     },
+    Generations {
+        target: Target,
+    },
     Diff {
         target: Target,
         from: Ref,
@@ -157,6 +160,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
             target: target()?,
             to: to.clone(),
         },
+        Some("generations") if positionals.len() <= 1 => Command::Generations { target: target()? },
+        Some("generations") => return Err(Error::usage("generations takes one HOST")),
         Some("show") => match &positionals[..] {
             [] | [_] => Command::Show { target: target()? },
             _ => return Err(Error::usage("show takes one HOST")),
@@ -220,6 +225,7 @@ mod tests {
             "machines",
             "status",
             "show web1",
+            "generations web1",
             "diff web1 --to main",
             "impact --from main --to wt",
             "plan web1 --to main",

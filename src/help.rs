@@ -76,6 +76,12 @@ pub const COMMANDS: &[Entry] = &[
         effects: &[EvaluateFlake, ObserveTarget],
     },
     Entry {
+        name: "generations",
+        usage: "generations [HOST]",
+        summary: "list system profile generations and mark the current and booted systems",
+        effects: &[EvaluateFlake, ObserveTarget],
+    },
+    Entry {
         name: "diff",
         usage: "diff [HOST] [--all] [--from REF] --to REF",
         summary: "the model difference between two systems",

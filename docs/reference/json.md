@@ -1,6 +1,6 @@
 # JSON output
 
-Status: the output of `help`, `version`, `machines`, `status`, `show`, `diff`, `impact`,
+Status: the output of `help`, `version`, `machines`, `status`, `show`, `generations`, `diff`, `impact`,
 and `plan`, and the plan file, are implemented. The rest is design.
 
 With `--json`, every command prints one JSON object on stdout. Logs go to
@@ -59,7 +59,8 @@ A value that flops could not obtain is `{ "value": null, "evidence": null,
 | `version` | `version`: the version of flops |
 | `machines` | `machines`: one object per declared machine with `name`, `class`, `system`, `tags`, and `targetHost`. |
 | `status` | `machines`: one object per machine. See [status](#status). |
-| `show` | `current`, `booted`, `source`, `profile`, `generations`, `failedUnits`, `listeners`. See [show](#show). |
+| `show` | `current`, `booted`, `source`, `profile`, `failedUnits`, `listeners`. See [show](#show). |
+| `generations` | `generations`: the observed system profile generations. See [generations](#generations). |
 | `diff` | `from`, `to`, `sameModuloSource`, `units`, `firewall`, `vhosts`, `stateDirs`. See [diff](#diff). |
 | `impact` | `from`, `to`, `changed`, `added`, `removed`: lists of machine names, and `units` per changed machine. See [impact](#impact). |
 | `plan` | The plan object, see [Plan file](#plan-file) |
@@ -136,29 +137,16 @@ have the reason `unsupported-platform`.
 
 `profile` and `failedUnits` mean what they mean in [status](#status).
 `current` and `booted` are paths here, and `source` is the target of the
-`flake` link in `current`. `generations` lists every system profile generation, and
-`listeners` lists every listening TCP socket:
+`flake` link in `current`. The observed `listeners` list holds the local address
+and port of each listening TCP socket. On Darwin, `booted`, `failedUnits`,
+and `listeners` have the reason `unsupported-platform`.
 
-```json
-{
-  "generations": {
-    "value": [
-      { "number": 40, "out": "/nix/store/…-nixos-system-web1-…", "source": null },
-      { "number": 41, "out": "/nix/store/…-nixos-system-web1-…", "source": "/nix/store/…-source" }
-    ],
-    "evidence": "observed"
-  },
-  "listeners": {
-    "value": [{ "address": "0.0.0.0", "port": 22 }, { "address": "[::]", "port": 22 }],
-    "evidence": "observed"
-  }
-}
-```
+### `generations`
 
-A generation's `source` is the target of the `flake` link in its path. A
-listener's `address` is the local address that `ss` prints, with the brackets
-of an IPv6 address and the `%` suffix of an interface. On a darwin machine,
-`listeners` has the reason `unsupported-platform`.
+`generations` is an observed list ordered by generation number. Each entry
+has `number`, `out`, `source`, `revision`, `current`, and `booted`.
+Only the newest generation matching each system path has its mark set to
+`true`. On Darwin, `booted` is `null`.
 
 ### `diff`
 
@@ -255,9 +243,9 @@ table, so the two always list the same commands.
 
 | Effect | Meaning | Commands |
 |---|---|---|
-| `evaluate-flake` | Evaluates the checkout's flake with `iets` on this workstation. Import-from-derivation may build, and the `iets` cache under `XDG_CACHE_HOME` gets the flake inputs and the results. | `machines`, `status`, `show`, `diff`, `impact`, `plan` |
+| `evaluate-flake` | Evaluates the checkout's flake with `iets` on this workstation. Import-from-derivation may build, and the `iets` cache under `XDG_CACHE_HOME` gets the flake inputs and the results. | `machines`, `status`, `show`, `generations`, `diff`, `impact`, `plan` |
 | `write-local-store` | Adds paths to this workstation's Nix store: the `.drv` files of a batch evaluation (`--eval-batch`) with their inputs, and a target's flake source that `nix copy --from` copies from it | `status`, `diff`, `impact`, `plan` |
-| `observe-target` | Logs in to the target as its `targetHost` says, which may be as root, and reads its state. With a `null` `targetHost` it runs on this workstation as the current user. See [Reading a machine](cli.md#reading-a-machine). | `status`, `show`, `diff`, `plan` |
+| `observe-target` | Logs in to the target as its `targetHost` says, which may be as root, and reads its state. With a `null` `targetHost` it runs on this workstation as the current user. See [Reading a machine](cli.md#reading-a-machine). | `status`, `show`, `generations`, `diff`, `plan` |
 | `run-target-code-as-root` | Puts the target system into the target's store and runs that system's code, `switch-to-configuration dry-activate`, as root. flops does not bound what that code writes. It requests no switch, no profile change, and no GC root. | `plan` |
 
 A new kind of effect gets a new tag. A program that meets a tag it does not

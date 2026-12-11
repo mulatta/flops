@@ -113,6 +113,13 @@ impl<T> Obtained<T> {
         }
     }
 
+    fn display(&self, format: impl FnOnce(&T) -> String) -> String {
+        match self {
+            Self::Known(value) => format(&value.value),
+            Self::Unknown { reason, .. } => reason.clone(),
+        }
+    }
+
     fn known(&self) -> Option<&T> {
         match self {
             Obtained::Known(evidenced) => Some(&evidenced.value),
@@ -339,7 +346,6 @@ pub struct ShowResult {
     pub booted: Obtained<String>,
     pub source: Evidenced<Option<String>>,
     pub profile: Evidenced<Option<u32>>,
-    pub generations: Evidenced<Vec<Generation>>,
     pub failed_units: Obtained<Vec<String>>,
     pub listeners: Obtained<Vec<Listener>>,
 }
@@ -351,10 +357,60 @@ impl ShowResult {
             booted: nixos(observation, |n| n.booted.out.clone()),
             source: observed(observation.current.source.clone()),
             profile: observed(observation.profile),
-            generations: observed(observation.generations.clone()),
             failed_units: nixos(observation, |n| n.failed_units.clone()),
             listeners: nixos(observation, |n| n.listeners.clone()),
         }
+    }
+}
+
+#[derive(Serialize)]
+pub struct MarkedGeneration {
+    #[serde(flatten)]
+    generation: Generation,
+    current: bool,
+    booted: Option<bool>,
+}
+
+#[derive(Serialize)]
+pub struct Generations {
+    generations: Evidenced<Vec<MarkedGeneration>>,
+}
+
+impl Generations {
+    pub fn new(observation: Observation) -> Self {
+        let current = observation.generation(&observation.current.out);
+        let booted = observation
+            .nixos
+            .as_ref()
+            .map(|n| observation.generation(&n.booted.out));
+        let rows = observation
+            .generations
+            .into_iter()
+            .map(|generation| MarkedGeneration {
+                current: Some(generation.number) == current,
+                booted: booted.map(|n| Some(generation.number) == n),
+                generation,
+            })
+            .collect();
+        Self {
+            generations: observed(rows),
+        }
+    }
+
+    fn table(&self) -> Table {
+        let mut table = Table::new(
+            &["generation", "system", "current", "booted"].map(|name| (name, Some(Observed))),
+        );
+        for entry in &self.generations.value {
+            let mark = |active| if active { "yes" } else { "" }.into();
+            table.row([
+                entry.generation.number.to_string(),
+                store_label(&entry.generation.link.out),
+                mark(entry.current),
+                entry.booted.map(mark).unwrap_or_default(),
+            ]);
+        }
+        table
     }
 }
 
@@ -453,6 +509,7 @@ pub enum Report {
     Version,
     Status(StatusResult),
     Show(ShowResult),
+    Generations(Generations),
     Diff(Box<DiffResult>),
     Impact(ImpactResult),
     Plan(Box<PlanResult>),
@@ -466,7 +523,7 @@ impl Report {
                 let codes = status.machines.iter().map(MachineStatus::exit_code);
                 codes.max().unwrap_or(0)
             }
-            Report::Show(_) => 0,
+            Report::Show(_) | Report::Generations(_) => 0,
             Report::Diff(diff) => u8::from(!diff.same_modulo_source.value),
             Report::Impact(impact) => u8::from(impact.differs()),
             Report::FleetDiff(diff) => u8::from(
@@ -505,7 +562,7 @@ impl Report {
                 return table.render(style);
             }
             Report::Status(status) => return status_text(status, style).render(style),
-            Report::Show(show) => show_text(show, &mut out),
+            Report::Show(show) => return show_text(show).render(style),
             Report::FleetDiff(diff) => {
                 let observed = diff.machines.iter().any(|m| {
                     m.result.from.evidence == Observed || m.result.to.evidence == Observed
@@ -547,6 +604,7 @@ impl Report {
                 }
                 return table.render(style);
             }
+            Report::Generations(history) => return history.table().render(style),
             Report::Diff(diff) => diff_text(diff, &mut out),
             Report::Impact(impact) => impact_text(impact, &mut out),
             Report::Plan(plan) => plan_text(plan, &mut out),
@@ -569,6 +627,7 @@ pub fn json(report: Result<&Report, &Error>) -> String {
         Ok(Report::Version) => text(serde_json::json!({ "version": env!("CARGO_PKG_VERSION") })),
         Ok(Report::Machines(machines)) => text(machines),
         Ok(Report::Status(status)) => text(status),
+        Ok(Report::Generations(history)) => text(history),
         Ok(Report::Show(show)) => text(show),
         Ok(Report::Diff(diff)) => text(diff),
         Ok(Report::Impact(impact)) => text(impact),
@@ -690,7 +749,7 @@ fn source_cell(style: &Style, machine: &MachineStatus) -> (String, Tone) {
         ),
         Place::Unknown { .. } => match machine.current.known() {
             Some(current) => (
-                format!("unknown \u{b7} {}", label(&current.out)),
+                format!("unknown \u{b7} {}", store_label(&current.out)),
                 Tone::Grey,
             ),
             None => ("unknown".into(), Tone::Grey),
@@ -819,42 +878,62 @@ fn table(style: &Style, rows: &[Vec<(String, Tone)>], out: &mut Vec<String>) {
     out.push(rule("\u{2570}", "\u{2534}", "\u{256f}"));
 }
 
-fn show_text(show: &ShowResult, out: &mut Vec<String>) {
-    out.push(format!("~ current {}", show.current.value));
-    if let Some(booted) = show.booted.known() {
-        out.push(format!("~ booted {booted}"));
+fn store_label(path: &str) -> String {
+    let base = path.rsplit('/').next().unwrap_or(path);
+    let Some((hash, name)) = base.split_once('-') else {
+        return base.into();
+    };
+    let label = if name.starts_with("nixos-system-") || name.starts_with("darwin-system") {
+        label(path)
+    } else {
+        name.to_owned()
+    };
+    format!("{label} {}", short(hash))
+}
+
+fn show_list<T>(
+    table: &mut Table,
+    field: &str,
+    values: &Obtained<Vec<T>>,
+    display: impl Fn(&T) -> String,
+) {
+    match values {
+        Obtained::Known(entries) => {
+            let mut entries = entries.value.iter().map(display);
+            table.row([field.into(), entries.next().unwrap_or_default()]);
+            for entry in entries {
+                table.row([String::new(), entry]);
+            }
+        }
+        Obtained::Unknown { reason, .. } => table.row([field.into(), reason.clone()]),
     }
-    out.push(match &show.source.value {
-        Some(source) => format!("~ source {source}"),
-        None => "~ no source link".to_string(),
+}
+
+fn show_text(show: &ShowResult) -> Table {
+    let mut table = Table::new(&[("field", None), ("value", Some(Observed))]);
+    let mut row = |field: &str, value: String| table.row([field.into(), value]);
+    row("current", store_label(&show.current.value));
+    row("booted", show.booted.display(|s| store_label(s)));
+    row(
+        "source",
+        show.source
+            .value
+            .as_deref()
+            .map(store_label)
+            .unwrap_or_else(|| "none".into()),
+    );
+    row(
+        "profile",
+        show.profile
+            .value
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "none".into()),
+    );
+    show_list(&mut table, "failed", &show.failed_units, String::clone);
+    show_list(&mut table, "listen", &show.listeners, |listener| {
+        format!("{}:{}", listener.address, listener.port)
     });
-    out.push(match show.profile.value {
-        Some(n) => format!("~ profile generation {n}"),
-        None => "~ no system profile".to_string(),
-    });
-    for generation in &show.generations.value {
-        let link = &generation.link;
-        out.push(match &link.source {
-            Some(source) => format!(
-                "~ generation {} {} source {source}",
-                generation.number, link.out
-            ),
-            None => format!("~ generation {} {}", generation.number, link.out),
-        });
-    }
-    if let Some(units) = show.failed_units.known() {
-        out.push(match units.is_empty() {
-            true => "~ no failed units".to_string(),
-            false => format!("~ failed units {}", units.join(" ")),
-        });
-    }
-    if let Some(listeners) = show.listeners.known() {
-        let listeners: Vec<String> = listeners
-            .iter()
-            .map(|l| format!("{}:{}", l.address, l.port))
-            .collect();
-        out.push(format!("~ listening {}", listeners.join(" ")));
-    }
+    table
 }
 
 fn revision(revision: &Revision) -> String {
@@ -1199,16 +1278,16 @@ mod tests {
         assert_eq!(
             text,
             "\
-╭───┬─────────┬──────────────────────────────────┬──────────┬──────────────────╮
-│   │ machine │ = source                         │ ~ boot   │ ~ failed         │
-├───┼─────────┼──────────────────────────────────┼──────────┼──────────────────┤
-│ ● │ web1    │ main                             │ ok       │                  │
-│ ● │ web2    │ main~3 3f9a1c2 2d                │ required │                  │
-│ ✗ │ web3    │ not on main c41d9e0 2d           │ ok       │ nginx.service +2 │
-│ ? │ web4    │ unknown · nixos 26.11.20261127   │ ok       │                  │
-│ ● │ laptop  │ main                             │          │                  │
-│ ✗ │ gone    │ unreachable: Operation timed out │          │                  │
-╰───┴─────────┴──────────────────────────────────┴──────────┴──────────────────╯
+╭───┬─────────┬────────────────────────────────────────┬──────────┬──────────────────╮
+│   │ machine │ = source                               │ ~ boot   │ ~ failed         │
+├───┼─────────┼────────────────────────────────────────┼──────────┼──────────────────┤
+│ ● │ web1    │ main                                   │ ok       │                  │
+│ ● │ web2    │ main~3 3f9a1c2 2d                      │ required │                  │
+│ ✗ │ web3    │ not on main c41d9e0 2d                 │ ok       │ nginx.service +2 │
+│ ? │ web4    │ unknown · nixos 26.11.20261127 bbbbbbb │ ok       │                  │
+│ ● │ laptop  │ main                                   │          │                  │
+│ ✗ │ gone    │ unreachable: Operation timed out       │          │                  │
+╰───┴─────────┴────────────────────────────────────────┴──────────┴──────────────────╯
 "
         );
     }

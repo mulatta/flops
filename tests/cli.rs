@@ -543,6 +543,7 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
                 vec!["evaluate-flake", "write-local-store", "observe-target"]
             ),
             ("show", vec!["evaluate-flake", "observe-target"]),
+            ("generations", vec!["evaluate-flake", "observe-target"]),
             (
                 "diff",
                 vec!["evaluate-flake", "write-local-store", "observe-target"]
@@ -717,12 +718,12 @@ fn status_prints_what_each_machine_reports() {
     assert_eq!(
         text,
         "\
-╭───┬─────────┬────────────────────────────┬──────────┬───────────────╮
-│   │ machine │ = source                   │ ~ boot   │ ~ failed      │
-├───┼─────────┼────────────────────────────┼──────────┼───────────────┤
-│ ? │ laptop  │ unknown · darwin 26.11.abc │          │               │
-│ ✗ │ web1    │ unknown · nixos 27.05.1234 │ required │ nginx.service │
-╰───┴─────────┴────────────────────────────┴──────────┴───────────────╯
+╭───┬─────────┬────────────────────────────────────┬──────────┬───────────────╮
+│   │ machine │ = source                           │ ~ boot   │ ~ failed      │
+├───┼─────────┼────────────────────────────────────┼──────────┼───────────────┤
+│ ? │ laptop  │ unknown · darwin 26.11.abc ddddddd │          │               │
+│ ✗ │ web1    │ unknown · nixos 27.05.1234 bbbbbbb │ required │ nginx.service │
+╰───┴─────────┴────────────────────────────────────┴──────────┴───────────────╯
 "
     );
 }
@@ -851,7 +852,36 @@ fn status_text_names_an_unreachable_machine_and_the_comparison() {
 }
 
 #[test]
-fn show_lists_generations_and_listeners() {
+fn show_lists_one_failed_unit_or_listener_per_row() {
+    let repo = Repo::new("show-lists");
+    repo.commit(&[("flake.nix", &flake(&[host("web1", "nixos")]))]);
+    let mut reply = nixos(B, S, A, "alpha.service\nbeta.service\n");
+    let listeners = &mut reply
+        .iter_mut()
+        .find(|(key, _)| *key == "listeners")
+        .unwrap()
+        .1;
+    listeners.push_str("LISTEN 0 128 [::1]:443 [::]:*\n");
+    repo.reply("root@web1.test", &sections(&reply));
+    let text = String::from_utf8(repo.flops(&["show", "web1"]).stdout).unwrap();
+    let rows: Vec<_> = text
+        .lines()
+        .filter(|line| line.starts_with('│'))
+        .map(cells)
+        .collect();
+    assert_eq!(
+        &rows[5..],
+        [
+            ["failed", "alpha.service"],
+            ["", "beta.service"],
+            ["listen", "0.0.0.0:22"],
+            ["", "[::1]:443"],
+        ]
+    );
+}
+
+#[test]
+fn show_and_generations_report_state_and_history_separately() {
     let repo = Repo::new("show");
     repo.commit(&[("flake.nix", &flake(&[host("web1", "nixos")]))]);
     repo.reply("root@web1.test", &sections(&nixos(B, S, A, "")));
@@ -859,13 +889,34 @@ fn show_lists_generations_and_listeners() {
     assert_eq!(code, 0, "{value}");
     let result = &value;
     assert_eq!(result["current"]["value"], json!(B));
+    assert!(result.get("generations").is_none());
+    repo.stub("uname", "#!/bin/sh\necho web1\n");
+    assert_eq!(repo.json(&["show"]).1, value);
+    let (code, history) = repo.json(&["generations"]);
+    assert_eq!(code, 0, "{history}");
     assert_eq!(
-        result["generations"]["value"],
+        history["generations"]["value"],
         json!([
-            { "number": 1, "out": A, "source": null, "revision": null },
-            { "number": 2, "out": B, "source": S, "revision": null }
+            { "number": 1, "out": A, "source": null, "revision": null, "current": false, "booted": true },
+            { "number": 2, "out": B, "source": S, "revision": null, "current": true, "booted": false }
         ])
     );
+    for (command, count) in [("show", 6), ("generations", 2)] {
+        let text = String::from_utf8(repo.flops(&[command]).stdout).unwrap();
+        assert!(
+            text.starts_with('╭') && text.trim_end().ends_with('╯'),
+            "{text}"
+        );
+        let headers = cells(text.lines().nth(1).unwrap());
+        if command == "show" {
+            assert_eq!(headers, ["field", "value"]);
+        } else {
+            assert_eq!(headers, ["generation", "system", "current", "booted"]);
+        }
+        assert_eq!(text.lines().count(), count + 4);
+        assert!(text.contains("nixos 27.05.1234 bbbbbbb"), "{text}");
+        assert!(!text.contains("/nix/store"));
+    }
     assert_eq!(
         result["listeners"]["value"],
         json!([{ "address": "0.0.0.0", "port": 22 }])
@@ -1020,7 +1071,10 @@ fn darwin_has_no_booted_system_failed_units_or_listeners() {
     let (code, value) = repo.json(&["show", "laptop"]);
     assert_eq!(code, 0, "{value}");
     let result = &value;
-    assert_eq!(result["generations"]["value"][0]["number"], json!(7));
+    assert_eq!(
+        repo.json(&["generations", "laptop"]).1["generations"]["value"][0]["booted"],
+        Value::Null
+    );
     for field in ["booted", "failedUnits", "listeners"] {
         assert_eq!(
             result[field]["reason"],
@@ -1032,9 +1086,8 @@ fn darwin_has_no_booted_system_failed_units_or_listeners() {
     let output = repo.flops(&["show", "laptop"]);
     let text = String::from_utf8(output.stdout).unwrap();
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], "= computed  ~ observed  ! proven");
-    assert!(lines.len() > 1, "{text}");
-    assert!(lines[1..].iter().all(|l| l.starts_with("~ ")), "{text}");
+    assert!(lines[0].starts_with('╭'));
+    assert!(text.contains("unsupported-platform"));
 }
 
 #[test]

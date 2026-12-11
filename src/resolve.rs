@@ -41,12 +41,7 @@ pub fn on_machine(
         }
         other => return Err(Error::usage(format!("'{other}' names no system on {host}"))),
     };
-    let generation = observation
-        .generations
-        .iter()
-        .rev()
-        .find(|g| g.link.out == link.out)
-        .map(|g| g.number);
+    let generation = observation.generation(&link.out);
     Ok(Observed {
         link,
         generation,
