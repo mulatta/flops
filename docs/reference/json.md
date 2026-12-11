@@ -162,6 +162,8 @@ of an IPv6 address and the `%` suffix of an interface. On a darwin machine,
 
 ### `diff`
 
+With `--all`, `machines` lists one comparison per machine. Each entry adds its `name` to the fields below.
+
 `from` and `to` are [system references](#system-references). Every other field
 is a value with evidence:
 
@@ -267,6 +269,11 @@ know asks before it runs the command.
 `"unknown"` when the ledger lacks the records of the deploy.
 
 ## Plan file
+
+With `--all`, the result and plan file contain `flops`, `mode`, `to` with
+`ref` and `rev`, and a `machines` object keyed by name. Each machine has
+`bound` with its target output path in `target` and the bindings below,
+and `predict` with its observed unit actions.
 
 `flops plan -o FILE` writes this object, and `flops apply FILE` reads it.
 

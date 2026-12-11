@@ -40,9 +40,9 @@ that CI builds from git.
 | `machines` | List each machine’s name, class, system, tags, and targetHost. | None |
 | `status [HOST…] [--all] [--to REF]` | A boxed table with one row per machine: a state mark, the machine, its source, whether a reboot is required, and its failed units. With `--to`, a last column says whether the machine is `same` as `REF`, `differs`, or is `unknown`. See [Status table](#status-table). | Read |
 | `show [HOST]` | The full state of one machine | Read |
-| `diff [HOST] [--from REF] --to REF` | The model difference between two systems: units, firewall, virtual hosts, state directories, and whether the systems are equal modulo source | Read, when either side is a machine value |
+| `diff [HOST] [--all] [--from REF] --to REF` | The model difference between two systems: units, firewall, virtual hosts, state directories, and whether the systems are equal modulo source | Read, when either side is a machine value |
 | `impact [SELECTOR…] --from REF --to REF` | The machines whose system changes, other than by source, and the machines that one side adds or removes | None. Both sides must be git revisions or `wt`. |
-| `plan [HOST] --to REF [--boot \| --test] [-o FILE]` | Predict restarts with a dry activation and write a plan bound to the machine's state | Runs the target's dry activation as root, and adds store paths |
+| `plan [HOST] [--all] --to REF [--boot \| --test] [-o FILE]` | Predict restarts with a dry activation and write a plan bound to the machine's state | Runs the target's dry activation as root, and adds store paths |
 | `apply PLAN` | Run the plan | Root |
 | `rollback HOST [--to gen:N] [--yes]` | Make a plan to the previous generation, or to generation N, and apply it after you confirm | Root |
 | `verify HOST [--deploy ID]` | Compare a deploy's prediction with what happened, and append the result to the ledger. Without `--deploy`, the last deploy. | Read, and write the ledger |
@@ -151,7 +151,7 @@ tag with a leading `@`.
 | `@all` | Every machine |
 
 A tag that the fleet does not declare and that is not built in is a usage
-error. With no HOST, `status`, `show`, `diff`, and `plan` select the machine whose name matches the local hostname. An unknown hostname is a usage error. Use `status --all` for the fleet. HOST and `--all` together are a usage error. `impact` defaults to all machines. `apply` and
+error. With no HOST, `status`, `show`, `diff`, and `plan` select the machine whose name matches the local hostname. An unknown hostname is a usage error. Use `--all` with `status`, `diff`, or `plan` for the fleet. HOST and `--all` together are a usage error. `impact` defaults to all machines. `apply` and
 `rollback` act on one machine, which the plan or the argument names.
 
 `impact` reads the fleet of each revision separately. A machine that only one

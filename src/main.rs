@@ -15,10 +15,9 @@ fn plan(
     flake: &Flake,
     iets: &Iets,
     host: &str,
-    to: &Ref,
+    to: &Side,
     mode: Mode,
-    file: Option<&std::path::Path>,
-) -> Result<Report, Error> {
+) -> Result<PlanResult, Error> {
     let machine = declared(iets, &flake.resolve(&Ref::WorkTree)?, host)?;
     if machine.class == Class::Darwin {
         return Err(Error::flops(
@@ -31,7 +30,7 @@ fn plan(
         machine: machine.clone(),
         observation: Some(observation.clone()),
     };
-    let target = system(flake, iets, host, &Side::new(flake, to)?, Some(&local))?;
+    let target = system(flake, iets, host, to, Some(&local))?;
     let drv: String = iets.eval(&target.source.installable(&path(
         &target.machine,
         &["config", "system", "build", "toplevel", "drvPath"],
@@ -86,8 +85,12 @@ fn plan(
         predict: observed(reading.predict),
         model,
     };
+    Ok(result)
+}
+
+fn save_plan(file: Option<&std::path::Path>, result: &impl serde::Serialize) -> Result<(), Error> {
     if let Some(file) = file {
-        let text = serde_json::to_string_pretty(&result).expect("a plan serializes") + "\n";
+        let text = serde_json::to_string_pretty(result).expect("a plan serializes") + "\n";
         let mut partial = file.as_os_str().to_owned();
         partial.push(".partial");
         std::fs::write(&partial, text)
@@ -99,7 +102,7 @@ fn plan(
                 )
             })?;
     }
-    Ok(Report::Plan(Box::new(result)))
+    Ok(())
 }
 mod position;
 mod reference;
@@ -163,7 +166,24 @@ fn main() -> ExitCode {
         }),
         Command::Diff { target, from, to } => Flake::open(&args.flake).and_then(|flake| {
             let fleet = fleet(&iets, &flake.resolve(&Ref::WorkTree)?)?;
-            diff(&flake, &iets, &target.one(&fleet)?, from, to)
+            let from = Side::new(&flake, from)?;
+            let to = Side::new(&flake, to)?;
+            if matches!(target, Target::All) {
+                let mut machines = Vec::new();
+                for name in target.resolve(&[&fleet])? {
+                    let result = diff(&flake, &iets, &name, &from, &to)?;
+                    machines.push(output::NamedDiff { name, result });
+                }
+                Ok(Report::FleetDiff(output::FleetDiff { machines }))
+            } else {
+                Ok(Report::Diff(Box::new(diff(
+                    &flake,
+                    &iets,
+                    &target.one(&fleet)?,
+                    &from,
+                    &to,
+                )?)))
+            }
         }),
         Command::Impact {
             selectors,
@@ -177,14 +197,32 @@ fn main() -> ExitCode {
             output,
         } => Flake::open(&args.flake).and_then(|flake| {
             let fleet = fleet(&iets, &flake.resolve(&Ref::WorkTree)?)?;
-            plan(
-                &flake,
-                &iets,
-                &target.one(&fleet)?,
-                to,
-                *mode,
-                output.as_deref(),
-            )
+            let side = Side::new(&flake, to)?;
+            if matches!(target, Target::All) {
+                let mut machines = std::collections::BTreeMap::new();
+                for name in target.resolve(&[&fleet])? {
+                    let result = plan(&flake, &iets, &name, &side, *mode)?;
+                    machines.insert(name, output::MachinePlan::from(result));
+                }
+                let result = output::FleetPlan {
+                    flops: 1,
+                    mode: *mode,
+                    to: output::PlanTarget {
+                        reference: to.to_string(),
+                        rev: match side {
+                            Side::Tree(source) => source.rev,
+                            Side::Path(_) => None,
+                        },
+                    },
+                    machines,
+                };
+                save_plan(output.as_deref(), &result)?;
+                Ok(Report::FleetPlan(result))
+            } else {
+                let result = plan(&flake, &iets, &target.one(&fleet)?, &side, *mode)?;
+                save_plan(output.as_deref(), &result)?;
+                Ok(Report::Plan(Box::new(result)))
+            }
         }),
     };
     let (text, code) = match (&result, args.json) {
@@ -378,9 +416,14 @@ impl From<(&System, &str)> for SystemRef {
     }
 }
 
-fn diff(flake: &Flake, iets: &Iets, host: &str, from: &Ref, to: &Ref) -> Result<Report, Error> {
-    let (from, to) = (Side::new(flake, from)?, Side::new(flake, to)?);
-    let local = match (&from, &to) {
+fn diff(
+    flake: &Flake,
+    iets: &Iets,
+    host: &str,
+    from: &Side,
+    to: &Side,
+) -> Result<DiffResult, Error> {
+    let local = match (from, to) {
         (Side::Tree(_), Side::Tree(_)) => None,
         _ => Some(read(
             flake,
@@ -389,8 +432,8 @@ fn diff(flake: &Flake, iets: &Iets, host: &str, from: &Ref, to: &Ref) -> Result<
             from.on_machine() || to.on_machine(),
         )?),
     };
-    let from = system(flake, iets, host, &from, local.as_ref())?;
-    let to = system(flake, iets, host, &to, local.as_ref())?;
+    let from = system(flake, iets, host, from, local.as_ref())?;
+    let to = system(flake, iets, host, to, local.as_ref())?;
     let drv = iets.diff(
         &toplevel(&from.source, &from.machine),
         &toplevel(&to.source, &to.machine),
@@ -404,7 +447,7 @@ fn diff(flake: &Flake, iets: &Iets, host: &str, from: &Ref, to: &Ref) -> Result<
             &model(iets, &to.source, &to.machine)?,
         ),
     );
-    Ok(Report::Diff(Box::new(result)))
+    Ok(result)
 }
 
 fn status(flake: &Flake, iets: &Iets, target: &Target, to: Option<&Ref>) -> Result<Report, Error> {

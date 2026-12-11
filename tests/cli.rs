@@ -1390,6 +1390,61 @@ fn an_observed_system_without_a_usable_revision_or_link_is_unresolved() {
 }
 
 #[test]
+fn all_compares_every_machine() {
+    let repo = Repo::new("all-diff");
+    let rev = repo.commit(&[(
+        "flake.nix",
+        &flake(&[machine("one", "one", &[]), machine("two", "two", &[])]),
+    )]);
+    let (code, result) = repo.json(&["diff", "--all", "--from", &rev, "--to", &rev]);
+    assert_eq!(code, 0, "{result}");
+    let names: Vec<_> = result["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["one", "two"]);
+}
+
+#[test]
+fn all_writes_one_plan_for_every_machine() {
+    let repo = Repo::new("all-plan");
+    let rev = repo.commit(&[(
+        "flake.nix",
+        &flake(&[machine("one", "one", &[]), machine("two", "two", &[])]),
+    )]);
+    for (name, unit) in [("one", "a.service"), ("two", "b.service")] {
+        let host = format!("root@{name}.test");
+        repo.reply(&host, &sections(&nixos(A, "", A, "")));
+        repo.reply_plan(
+            &host,
+            &planned(
+                A,
+                "",
+                &format!("would restart the following units: {unit}\n"),
+            ),
+        );
+    }
+    let file = repo.root.join("all.plan");
+    let (code, plan) = repo.json(&["plan", "--all", "--to", &rev, "-o", file.to_str().unwrap()]);
+    assert_eq!(code, 0, "{plan}");
+    assert_eq!(keys(&plan["machines"]), ["one", "two"]);
+    assert_eq!(
+        plan["machines"]["one"]["predict"]["value"]["restart"],
+        json!(["a.service"])
+    );
+    assert_eq!(
+        plan["machines"]["two"]["predict"]["value"]["restart"],
+        json!(["b.service"])
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&std::fs::read(file).unwrap()).unwrap(),
+        plan
+    );
+}
+
+#[test]
 fn machines_lists_the_fleet_without_contacting_hosts() {
     let repo = Repo::new("machines");
     repo.commit(&[(

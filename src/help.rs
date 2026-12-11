@@ -77,7 +77,7 @@ pub const COMMANDS: &[Entry] = &[
     },
     Entry {
         name: "diff",
-        usage: "diff [HOST] [--from REF] --to REF",
+        usage: "diff [HOST] [--all] [--from REF] --to REF",
         summary: "the model difference between two systems",
         effects: &[EvaluateFlake, WriteLocalStore, ObserveTarget],
     },
@@ -89,7 +89,7 @@ pub const COMMANDS: &[Entry] = &[
     },
     Entry {
         name: "plan",
-        usage: "plan [HOST] --to REF [--boot | --test] [-o FILE]",
+        usage: "plan [HOST] [--all] --to REF [--boot | --test] [-o FILE]",
         summary: "predict restarts by running the target's dry activation as root on the machine; keeps no GC root",
         effects: &[
             EvaluateFlake,

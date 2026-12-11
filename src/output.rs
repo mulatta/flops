@@ -393,7 +393,61 @@ pub struct Machines {
     pub machines: Vec<NamedMachine>,
 }
 
+#[derive(Serialize)]
+pub struct NamedDiff {
+    pub name: String,
+    #[serde(flatten)]
+    pub result: DiffResult,
+}
+
+#[derive(Serialize)]
+pub struct FleetDiff {
+    pub machines: Vec<NamedDiff>,
+}
+
+#[derive(Serialize)]
+pub struct FleetPlan {
+    pub flops: u8,
+    pub mode: Mode,
+    pub to: PlanTarget,
+    pub machines: BTreeMap<String, MachinePlan>,
+}
+
+#[derive(Serialize)]
+pub struct PlanTarget {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub rev: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct MachinePlan {
+    bound: BoundTarget,
+    predict: Evidenced<Prediction>,
+}
+
+#[derive(Serialize)]
+struct BoundTarget {
+    target: String,
+    #[serde(flatten)]
+    machine: Bindings,
+}
+
+impl From<PlanResult> for MachinePlan {
+    fn from(plan: PlanResult) -> Self {
+        Self {
+            bound: BoundTarget {
+                target: plan.to.out,
+                machine: plan.bound,
+            },
+            predict: plan.predict,
+        }
+    }
+}
+
 pub enum Report {
+    FleetDiff(FleetDiff),
+    FleetPlan(FleetPlan),
     Machines(Machines),
     Help,
     Version,
@@ -415,7 +469,12 @@ impl Report {
             Report::Show(_) => 0,
             Report::Diff(diff) => u8::from(!diff.same_modulo_source.value),
             Report::Impact(impact) => u8::from(impact.differs()),
-            Report::Plan(_) => 0,
+            Report::FleetDiff(diff) => u8::from(
+                diff.machines
+                    .iter()
+                    .any(|m| !m.result.same_modulo_source.value),
+            ),
+            Report::Plan(_) | Report::FleetPlan(_) => 0,
         }
     }
 
@@ -447,6 +506,47 @@ impl Report {
             }
             Report::Status(status) => return status_text(status, style).render(style),
             Report::Show(show) => show_text(show, &mut out),
+            Report::FleetDiff(diff) => {
+                let observed = diff.machines.iter().any(|m| {
+                    m.result.from.evidence == Observed || m.result.to.evidence == Observed
+                });
+                let system = if observed { Observed } else { Computed };
+                let mut table =
+                    Table::new(&[("machine", Some(system)), ("comparison", Some(Computed))]);
+                for machine in &diff.machines {
+                    table.row([
+                        machine.name.clone(),
+                        if machine.result.same_modulo_source.value {
+                            "same"
+                        } else {
+                            "differs"
+                        }
+                        .into(),
+                    ]);
+                }
+                return table.render(style);
+            }
+            Report::FleetPlan(plan) => {
+                let mut table = Table::new(&[
+                    ("machine", None),
+                    ("would", Some(Observed)),
+                    ("unit", Some(Observed)),
+                ]);
+                for (name, machine) in &plan.machines {
+                    let predict = &machine.predict.value;
+                    for (action, units) in [
+                        ("stop", &predict.stop),
+                        ("restart", &predict.restart),
+                        ("reload", &predict.reload),
+                        ("start", &predict.start),
+                    ] {
+                        for unit in units {
+                            table.row([name.clone(), action.into(), unit.clone()]);
+                        }
+                    }
+                }
+                return table.render(style);
+            }
             Report::Diff(diff) => diff_text(diff, &mut out),
             Report::Impact(impact) => impact_text(impact, &mut out),
             Report::Plan(plan) => plan_text(plan, &mut out),
@@ -472,6 +572,8 @@ pub fn json(report: Result<&Report, &Error>) -> String {
         Ok(Report::Show(show)) => text(show),
         Ok(Report::Diff(diff)) => text(diff),
         Ok(Report::Impact(impact)) => text(impact),
+        Ok(Report::FleetDiff(diff)) => text(diff),
+        Ok(Report::FleetPlan(plan)) => text(plan),
         Ok(Report::Plan(plan)) => text(plan),
         Err(error) => text(Failure { error }),
     }
