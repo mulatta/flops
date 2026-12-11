@@ -11,6 +11,7 @@ use crate::output::Error;
 pub struct Link {
     pub out: String,
     pub source: Option<String>,
+    pub revision: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -29,6 +30,7 @@ pub struct Listener {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Nixos {
     pub booted: Link,
+    pub boot_parts: Option<Vec<String>>,
     pub failed_units: Vec<String>,
     pub listeners: Vec<Listener>,
 }
@@ -43,18 +45,25 @@ pub struct Observation {
 
 const SCRIPT: &str = r#"s() { printf '@flops %s\n' "$1"; }
 s current; readlink /run/current-system
-s current-source; readlink /run/current-system/flake
+s current-source; readlink /run/current-system/flops/source
+s current-revision; cat /run/current-system/flops/revision 2>/dev/null
 s profile; readlink /nix/var/nix/profiles/system
 s generations
 for l in /nix/var/nix/profiles/system-*-link; do
   [ -L "$l" ] || continue
   n=${l#/nix/var/nix/profiles/system-}
-  printf '%s %s %s\n' "${n%-link}" "$(readlink "$l")" "$(readlink "$l/flake")"
+  f=$(readlink "$l/flops/source"); r=$(cat "$l/flops/revision" 2>/dev/null)
+  printf '%s %s %s %s\n' "${n%-link}" "$(readlink "$l")" "${f:--}" "${r:--}"
 done
 "#;
 
 const NIXOS: &str = r#"s booted; readlink /run/booted-system
-s booted-source; readlink /run/booted-system/flake
+s booted-source; readlink /run/booted-system/flops/source
+s booted-revision; cat /run/booted-system/flops/revision 2>/dev/null
+s boot-parts
+for p in kernel initrd kernel-modules; do
+  [ "$(readlink /run/booted-system/$p)" = "$(readlink /run/current-system/$p)" ] || echo "$p"
+done
 s failed; systemctl --failed --no-legend --plain || exit 1
 s listeners; ss -tlnH || exit 1
 "#;
@@ -62,6 +71,16 @@ s listeners; ss -tlnH || exit 1
 pub fn readlink(text: &str) -> Option<String> {
     let target = text.trim();
     (!target.is_empty()).then(|| target.to_string())
+}
+
+pub fn revision(text: &str) -> Option<String> {
+    let line = text.lines().next()?.trim();
+    let commit = line.strip_suffix("-dirty").unwrap_or(line);
+    (!commit.is_empty() && commit.chars().all(|c| c.is_ascii_hexdigit())).then(|| line.to_string())
+}
+
+fn field(word: Option<&str>) -> Option<&str> {
+    word.filter(|w| *w != "-")
 }
 
 pub fn failed_units(text: &str) -> Vec<String> {
@@ -110,7 +129,8 @@ pub fn generations(text: &str) -> Result<Vec<Generation>, String> {
                     number,
                     link: Link {
                         out: out.to_string(),
-                        source: words.next().map(String::from),
+                        source: field(words.next()).map(String::from),
+                        revision: field(words.next()).and_then(revision),
                     },
                 }),
                 _ => Err(format!("unexpected generation line '{line}'")),
@@ -154,12 +174,20 @@ pub fn parse(class: Class, text: &str) -> Result<Observation, String> {
         Ok(Link {
             out: readlink(section(name)?).ok_or_else(|| format!("{name} has no target"))?,
             source: readlink(section(&format!("{name}-source"))?),
+            revision: sections
+                .get(&format!("{name}-revision"))
+                .ok()
+                .and_then(revision),
         })
     };
     let nixos = match class {
         Class::Darwin => None,
         Class::Nixos => Some(Nixos {
             booted: link("booted")?,
+            boot_parts: sections
+                .get("boot-parts")
+                .ok()
+                .map(|text| text.lines().map(String::from).collect()),
             failed_units: failed_units(section("failed")?),
             listeners: listeners(section("listeners")?)?,
         }),
@@ -176,7 +204,7 @@ const SSH_OPTIONS: [&str; 8] = [
     "-o",
     "BatchMode=yes",
     "-o",
-    "ConnectTimeout=10",
+    "ConnectTimeout=3",
     "-o",
     "ServerAliveInterval=10",
     "-o",
@@ -325,11 +353,77 @@ mod tests {
     const B: &str = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-web1-27.05";
     const S: &str = "/nix/store/ssssssssssssssssssssssssssssssss-source";
 
+    const R: &str = "1111111111111111111111111111111111111111";
+
     fn link(out: &str, source: Option<&str>) -> Link {
         Link {
             out: out.into(),
             source: source.map(String::from),
+            revision: None,
         }
+    }
+
+    #[test]
+    fn a_revision_is_a_commit_with_an_optional_dirty_suffix() {
+        assert_eq!(revision(&format!("{R}\n")).as_deref(), Some(R));
+        let dirty = format!("{R}-dirty");
+        assert_eq!(revision(&format!("{dirty}\n")), Some(dirty));
+        assert_eq!(revision(""), None);
+        assert_eq!(revision("not a commit\n"), None);
+        assert_eq!(revision("{\"rev\":1}"), None);
+    }
+
+    #[test]
+    fn a_generation_line_carries_its_revision_after_a_placeholder_source() {
+        let text = format!("4 {A} - {R}\n5 {B} {S} -\n");
+        let parsed = generations(&text).unwrap();
+        assert_eq!(parsed[0].link.source, None);
+        assert_eq!(parsed[0].link.revision.as_deref(), Some(R));
+        assert_eq!(parsed[1].link.source.as_deref(), Some(S));
+        assert_eq!(parsed[1].link.revision, None);
+    }
+
+    #[test]
+    fn the_current_and_booted_revisions_are_read_when_present() {
+        let text = reply(&[
+            ("current", &format!("{B}\n")),
+            ("current-source", &format!("{S}\n")),
+            ("current-revision", &format!("{R}\n")),
+            ("booted", &format!("{A}\n")),
+            ("booted-source", ""),
+            ("profile", "system-10-link\n"),
+            ("generations", ""),
+            ("failed", ""),
+            ("listeners", ""),
+        ]);
+        let observation = parse(Class::Nixos, &text).unwrap();
+        assert_eq!(observation.current.revision.as_deref(), Some(R));
+        assert_eq!(observation.nixos.unwrap().booted.revision, None);
+    }
+
+    #[test]
+    fn the_boot_parts_that_differ_from_the_booted_system_are_listed() {
+        let text = reply(&[
+            ("current", &format!("{B}\n")),
+            ("current-source", ""),
+            ("booted", &format!("{A}\n")),
+            ("booted-source", ""),
+            ("boot-parts", "kernel\ninitrd\n"),
+            ("profile", ""),
+            ("generations", ""),
+            ("failed", ""),
+            ("listeners", ""),
+        ]);
+        let nixos = parse(Class::Nixos, &text).unwrap().nixos.unwrap();
+        assert_eq!(
+            nixos.boot_parts,
+            Some(vec!["kernel".into(), "initrd".into()])
+        );
+    }
+
+    #[test]
+    fn the_connection_gives_up_after_three_seconds() {
+        assert!(SSH_OPTIONS.contains(&"ConnectTimeout=3"));
     }
 
     #[test]

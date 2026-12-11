@@ -54,22 +54,32 @@ pub fn verdict(diff: &DrvDiff) -> Verdict {
     let old: Vec<&str> = sources.clone().filter_map(|c| c.a.as_deref()).collect();
     let new: Vec<&str> = sources.filter_map(|c| c.b.as_deref()).collect();
     let text = |what: &str| what == "env" || what == "structured attrs";
-    let lines: Vec<(Option<String>, Option<String>)> = diff
+    let (mut removed, mut added) = (Vec::new(), Vec::new());
+    for (a, b) in diff
         .changes
         .iter()
         .filter(|c| text(&c.what))
         .flat_map(differing_values)
-        .flat_map(|(a, b)| changed_lines(&a, &b))
-        .collect();
-    let link = |source: Option<&&str>| source.map(|s| format!("ln -s {s} $out/flake"));
+    {
+        let (r, d) = changed_lines(&a, &b);
+        removed.extend(r.into_iter().filter(|line| !is_revision(line)));
+        added.extend(d.into_iter().filter(|line| !is_revision(line)));
+    }
+    let link = |source: Option<&&str>| {
+        source.map(|s| format!("mkdir -p $out/flops && ln -s {s} $out/flops/source"))
+    };
 
     let mut failed = Vec::new();
     let input_drv = |c: &Change| c.what == "input drv";
     if !diff.input_drvs.is_empty() || diff.changes.iter().any(input_drv) {
         failed.push(Condition::InputDerivations);
     }
-    if !matches!((&old[..], &new[..]), ([a], [b]) if a.ends_with("-source") && b.ends_with("-source"))
-    {
+    let swap = match (&old[..], &new[..]) {
+        ([], []) => true,
+        ([a], [b]) => a.ends_with("-source") && b.ends_with("-source"),
+        _ => false,
+    };
+    if !swap {
         failed.push(Condition::SourceSwap);
     }
     if !diff
@@ -79,13 +89,26 @@ pub fn verdict(diff: &DrvDiff) -> Verdict {
     {
         failed.push(Condition::OtherParts);
     }
-    if lines != [(link(old.first()), link(new.first()))] || old.is_empty() || new.is_empty() {
+    let expected = |source: Option<&&str>| link(source).into_iter().collect::<Vec<_>>();
+    if removed != expected(old.first()) || added != expected(new.first()) {
         failed.push(Condition::LinkLine);
     }
     match failed.is_empty() {
         true => Verdict::EqualModuloSource,
         false => Verdict::Different(failed),
     }
+}
+
+fn is_revision(line: &str) -> bool {
+    line.strip_prefix("mkdir -p $out/flops && printf '%s\\n' ")
+        .and_then(|rest| rest.strip_suffix(" > $out/flops/revision"))
+        .map(|token| token.trim_matches('\''))
+        .is_some_and(|rev| {
+            !rev.is_empty()
+                && rev
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        })
 }
 
 type Value = Option<serde_json::Value>;
@@ -108,16 +131,24 @@ fn differing_values(change: &Change) -> Vec<(Value, Value)> {
     vec![(string(&change.a), string(&change.b))]
 }
 
-fn changed_lines(a: &Value, b: &Value) -> Vec<(Option<String>, Option<String>)> {
-    let lines = |v: &Value| match v {
-        Some(serde_json::Value::String(s)) => s.split('\n').map(String::from).collect(),
-        other => vec![serde_json::to_string(other).expect("a JSON value serializes")],
+fn changed_lines(a: &Value, b: &Value) -> (Vec<String>, Vec<String>) {
+    let lines = |v: &Value| -> Vec<String> {
+        match v {
+            Some(serde_json::Value::String(s)) => s.split('\n').map(String::from).collect(),
+            other => vec![serde_json::to_string(other).expect("a JSON value serializes")],
+        }
     };
-    let (a, b): (Vec<String>, Vec<String>) = (lines(a), lines(b));
-    (0..a.len().max(b.len()))
-        .map(|i| (a.get(i).cloned(), b.get(i).cloned()))
-        .filter(|(x, y)| x != y)
-        .collect()
+    let mut removed = lines(a);
+    let mut added = Vec::new();
+    for line in lines(b) {
+        match removed.iter().position(|old| *old == line) {
+            Some(i) => {
+                removed.remove(i);
+            }
+            None => added.push(line),
+        }
+    }
+    (removed, added)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -341,6 +372,37 @@ mod tests {
         assert_eq!(
             verdict(&diff("source-only-structured")),
             Verdict::EqualModuloSource
+        );
+    }
+
+    #[test]
+    fn the_revision_line_beside_the_link_line_is_equal_modulo_source() {
+        assert_eq!(verdict(&diff("revision")), Verdict::EqualModuloSource);
+    }
+
+    #[test]
+    fn an_added_revision_line_is_equal_modulo_source() {
+        assert_eq!(verdict(&diff("revision-added")), Verdict::EqualModuloSource);
+    }
+
+    #[test]
+    fn another_commit_without_a_source_link_is_equal_modulo_source() {
+        assert_eq!(
+            verdict(&diff("revision-unlinked")),
+            Verdict::EqualModuloSource
+        );
+    }
+
+    #[test]
+    fn the_same_source_under_another_commit_is_equal_modulo_source() {
+        assert_eq!(verdict(&diff("revision-only")), Verdict::EqualModuloSource);
+    }
+
+    #[test]
+    fn another_line_beside_the_revision_line_is_a_real_change() {
+        assert_eq!(
+            verdict(&diff("revision-beside-other")),
+            Verdict::Different(vec![Condition::LinkLine])
         );
     }
 

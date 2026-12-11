@@ -3,8 +3,8 @@
   "changes": [
     {
       "what": "structured attrs",
-      "a": "{\"buildCommand\":\"mkdir $out\\nln -s /nix/store/11111111111111111111111111111111-source $out/flake\\n\",\"system\":\"x86_64-linux\"}",
-      "b": "{\"buildCommand\":\"mkdir $out\\nln -s /nix/store/22222222222222222222222222222222-source $out/flake\\n\",\"system\":\"x86_64-linux\"}"
+      "a": "{\"buildCommand\":\"mkdir $out\\nmkdir -p $out/flops && ln -s /nix/store/11111111111111111111111111111111-source $out/flops/source\\n\",\"system\":\"x86_64-linux\"}",
+      "b": "{\"buildCommand\":\"mkdir $out\\nmkdir -p $out/flops && ln -s /nix/store/22222222222222222222222222222222-source $out/flops/source\\n\",\"system\":\"x86_64-linux\"}"
     },
     {
       "what": "input source",

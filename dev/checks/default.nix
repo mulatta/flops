@@ -16,12 +16,16 @@ let
       name = "source";
     };
 
-  nixos =
-    name:
+  nixosWith =
+    name: meta:
     ((import ../fixtures/${name}/flake.nix).outputs {
-      self.outPath = source name;
+      self = meta // {
+        outPath = source name;
+      };
       inherit flops nixpkgs;
     }).nixosConfigurations.machine;
+
+  nixos = name: nixosWith name { };
 
   darwin =
     modules:
@@ -42,6 +46,8 @@ let
       { flops.flake.outPath = source name; }
     ];
 
+  linked = machine: machine.extendModules { modules = [ { flops.source.enable = true; } ]; };
+
   banner =
     machine:
     machine.extendModules {
@@ -61,21 +67,41 @@ in
     iets = flops.inputs.iets.packages.${system}.default;
     pairs = {
       nixos = {
-        a = nixos "a";
-        b = nixos "b";
+        a = linked (nixos "a");
+        b = linked (nixos "b");
         fails = [ ];
       };
       darwin = {
-        a = darwinWith "a";
-        b = darwinWith "b";
+        a = linked (darwinWith "a");
+        b = linked (darwinWith "b");
+        fails = [ ];
+      };
+      unlinked = {
+        a = nixosWith "a" { rev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; };
+        b = nixosWith "b" { rev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"; };
+        fails = [ ];
+      };
+      commit = {
+        a = nixosWith "a" { rev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; };
+        b = nixosWith "a" { dirtyRev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-dirty"; };
+        fails = [ ];
+      };
+      source-and-commit = {
+        a = linked (nixos "a");
+        b = linked (nixosWith "b" { rev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"; });
         fails = [ ];
       };
       banner = {
-        a = banner (nixos "a");
-        b = banner (nixos "b");
+        a = banner (linked (nixos "a"));
+        b = banner (linked (nixos "b"));
         fails = [ "text" ];
       };
     };
+  };
+
+  revision = import ./revision.nix {
+    inherit pkgs lib;
+    machine = meta: nixosWith "a" meta;
   };
 
   flake-twice = import ./flake-twice.nix {
@@ -130,7 +156,7 @@ in
 // lib.optionalAttrs (system == "x86_64-linux") {
   build-nixos = import ./build.nix {
     inherit pkgs;
-    machine = nixos "a";
+    machine = linked (nixos "a");
     source = source "a";
     expected = ../fixtures/a-inputs.json;
   };
@@ -161,7 +187,7 @@ in
 // lib.optionalAttrs (system == "aarch64-darwin") {
   build-darwin = import ./build.nix {
     inherit pkgs;
-    machine = darwinWith "a";
+    machine = linked (darwinWith "a");
     source = source "a";
     expected = ../fixtures/a-inputs.json;
   };

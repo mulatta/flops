@@ -183,9 +183,9 @@ role's whole value for that option, including an `attrsOf` or a list:
 
 | Output | Content |
 |---|---|
-| `nixosConfigurations.<machine>` | For each machine with `class = "nixos"` and `external = false`: `nixpkgs.lib.nixosSystem` with the machine's `modules`, the machine module, `flops.flake`, the modules that the machine's services contribute, and `specialArgs` |
+| `nixosConfigurations.<machine>` | For each machine with `class = "nixos"` and `external = false`: `nixpkgs.lib.nixosSystem` with the machine's `modules`, the machine module, `flops.flake`, `flops.revision`, the modules that the machine's services contribute, and `specialArgs` |
 | `darwinConfigurations.<machine>` | The same for `class = "darwin"`, with `nix-darwin.lib.darwinSystem` |
-| `flops.externalModules.<machine>` | For each machine with `external = true`: one module of the machine's class with the machine module, `flops.flake`, the internal option `flops.machine` set to the machine's name, and the service modules |
+| `flops.externalModules.<machine>` | For each machine with `external = true`: one module of the machine's class with the machine module, `flops.flake`, `flops.revision`, the internal option `flops.machine` set to the machine's name, and the service modules |
 | `flops.data` | Plain data for the CLI: `machines` and `tags`, as [`flops.data`](#flopsdata) describes. It contains no configuration and no module. |
 | `flops.checks.<system>` | For each system in `lib.systems.flakeExposed`, a derivation `flops-<machine>` per machine that fails when a check in [Checks](#checks) fails for that machine |
 
@@ -218,7 +218,9 @@ or `submodules`, and neither has its `sourceInfo`. These values depend on how
 the flake was fetched, and a module that reads them would make the system path
 depend on it. `self.outPath`, `self.narHash`, `self.inputs`, and the flake's
 outputs stay. `flops.flake` of every machine and `inputs.self` in
-`specialArgs` are the same copy.
+`specialArgs` are the same copy. The fleet sets `flops.revision` from the
+`rev` or `dirtyRev` of the flake instead, so the commit reaches only
+[`flops/revision`](files.md#revision).
 
 External machines receive whatever `self` the other tool passes.
 

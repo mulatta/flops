@@ -77,18 +77,42 @@ A value that flops could not obtain is `{ "value": null, "evidence": null,
 
 ### `status`
 
+The result carries every value that flops read or computed, for a program to
+use. The [status table](cli.md#status-table) shows a part of it.
+
 ```json
 {
+  "version": 1,
+  "observedAt": 1700172800,
+  "ref": "origin/main",
+  "to": null,
   "machines": [
     {
       "name": "web1",
+      "class": "nixos",
+      "targetHost": "root@web1.example",
+      "reachable": true,
       "error": null,
-      "current": { "value": "/nix/store/…-nixos-system-web1-…", "evidence": "observed" },
-      "booted": { "value": "/nix/store/…-nixos-system-web1-…", "evidence": "observed" },
+      "state": "pending",
+      "current": {
+        "value": {
+          "out": "/nix/store/…-nixos-system-web1-…",
+          "source": "/nix/store/…-source",
+          "revision": "3f9a1c2…"
+        },
+        "evidence": "observed"
+      },
+      "booted": { "value": { "out": "/nix/store/…", "source": null, "revision": null }, "evidence": "observed" },
       "profile": { "value": 41, "evidence": "observed" },
-      "source": { "value": "/nix/store/…-source", "evidence": "observed" },
-      "differs": { "value": false, "evidence": "computed" },
-      "failedUnits": { "value": ["backup.service"], "evidence": "observed" }
+      "generations": { "value": [{ "number": 41, "out": "/nix/store/…", "source": "/nix/store/…-source", "revision": "3f9a1c2…" }], "evidence": "observed" },
+      "failedUnits": { "value": [], "evidence": "observed" },
+      "bootParts": { "value": ["kernel"], "evidence": "observed" },
+      "bootRequired": { "value": true, "evidence": "observed" },
+      "position": {
+        "value": { "ref": "origin/main", "rev": "3f9a1c2…", "dirty": false, "committed": 1700000000, "place": "onRef", "behind": 3 },
+        "evidence": "computed"
+      },
+      "differs": null
     }
   ]
 }
@@ -96,21 +120,31 @@ A value that flops could not obtain is `{ "value": null, "evidence": null,
 
 | Field | Meaning |
 |---|---|
-| `name` | The machine name |
+| `version` | The version of this format |
+| `observedAt` | Seconds since the epoch when flops started reading the machines |
+| `ref` | The reference branch of the `--flake` checkout: `origin/HEAD` or `main`. `null` when there is neither. |
+| `to` | The `--to` reference, or `null` |
+| `name`, `class`, `targetHost` | The machine as the fleet declares it |
+| `reachable` | `false` when `ssh` could not connect |
 | `error` | `null`, or an [error](#errors) when flops could not read the machine. The fields that report a value then have the error's code as their `reason`. |
-| `current`, `booted` | The targets of `/run/current-system` and `/run/booted-system` |
+| `state` | `ok`, `pending`, `problem`, or `unknown`, as the mark in the [status table](cli.md#status-table) |
+| `current`, `booted` | The targets of `/run/current-system` and `/run/booted-system`: `out` is the system, `source` the target of its `flake` link, and `revision` the content of its [`flops/revision`](files.md#revision). `source` and `revision` are `null` when the system has none. |
 | `profile` | The generation that the system profile points at, or `null` when the machine has no system profile |
-| `source` | The target of the `flake` link in `current`, or `null` when `current` has none |
-| `differs` | `null` without `--to`. With `--to`, `true` when `current` and `REF` are not equal modulo source, and `false` without resolving the source when `current` is the out path of `REF`. The reason is `unresolved` when `current` or `REF` could not be resolved through its source. |
+| `generations` | Every system profile generation with its `out`, `source`, and `revision` |
 | `failedUnits` | The units that `systemctl --failed` lists |
+| `bootParts` | The parts among `kernel`, `initrd`, and `kernel-modules` that differ between the booted and current systems |
+| `bootRequired` | `true` when `bootParts` is not empty |
+| `position` | Where the commit in `current.revision` sits against `ref`. `place` is `onRef` with `behind`, `notOnRef`, `notInCheckout`, or `unknown` with a `reason`: `no-revision`, `not-a-git-checkout`, `no-reference`, or `git-failed`. For a dirty tree, `rev` is the commit under it and `dirty` is `true`. `committed` is the commit time in seconds since the epoch, read from the checkout, or `null` when the checkout lacks the commit. |
+| `differs` | `null` without `--to`. With `--to`, `true` when `current` and `REF` are not equal modulo source, and `false` without resolving the source when `current` is the out path of `REF`. The reason is `unresolved` when `current` or `REF` could not be resolved through its revision or source link. |
 
-On a darwin machine, `booted` and `failedUnits` have the reason
-`unsupported-platform`.
+On a darwin machine, `booted`, `failedUnits`, `bootParts`, and `bootRequired`
+have the reason `unsupported-platform`.
 
 ### `show`
 
-`current`, `booted`, `source`, `profile`, and `failedUnits` mean what they mean
-in [status](#status). `generations` lists every system profile generation, and
+`profile` and `failedUnits` mean what they mean in [status](#status).
+`current` and `booted` are paths here, and `source` is the target of the
+`flake` link in `current`. `generations` lists every system profile generation, and
 `listeners` lists every listening TCP socket:
 
 ```json
@@ -243,9 +277,9 @@ A machine is in `changed` when its two systems are not equal modulo source.
 | `bound.current` | The machine's `/run/current-system` when the plan was made |
 | `bound.profile` | The store path that the system profile resolves to when the plan was made, or `null` when the machine has no system profile |
 | `bound.gcRoot` | The temporary GC root that keeps `to.out` on the machine until `apply` ends. Its name is the name of `to.out`, so a second plan to the same target reuses it. See [Files on the machine](files.md) for when it is removed. |
-| `sameModuloSource` | As in [diff](#diff), between `from` and `to`. The reason is `unresolved` when `from` cannot be resolved through its source. |
+| `sameModuloSource` | As in [diff](#diff), between `from` and `to`. The reason is `unresolved` when `from` cannot be resolved through its revision or source link. |
 | `predict` | The output of `switch-to-configuration dry-activate` on the machine. `stop`, `restart`, `reload`, and `start` come from its `would … the following units:` lines. `other` holds every other line, such as the output of the activation scripts, a line about user units, units that it would not stop, and a pending restart of systemd. |
-| `model` | The difference of `flops.model` between `from` and `to`, in the shape of `units`, `firewall`, `vhosts`, and `stateDirs` in [diff](#diff). The reason is `unresolved` when `from` cannot be resolved through its source. |
+| `model` | The difference of `flops.model` between `from` and `to`, in the shape of `units`, `firewall`, `vhosts`, and `stateDirs` in [diff](#diff). The reason is `unresolved` when `from` cannot be resolved through its revision or source link. |
 
 `flops apply` reads the host key, `/run/current-system`, and the profile again,
 and runs the dry activation again. It exits with code 3 when any of them
@@ -271,7 +305,7 @@ differs from the plan.
 |---|---|
 | `usage` | A bad command line, an unknown machine or tag, or a reference that names no commit |
 | `tool-failed` | `git` or `iets` could not run, failed without an error record, or printed output that flops cannot read |
-| `unresolved` | An observed path has no source link, or its source evaluates to another path |
+| `unresolved` | An observed path names no clean commit that the checkout has and has no source link, or its commit or source evaluates to another path. The message says which. |
 | `unreachable` | `ssh` could not connect or log in to the machine. Its `source` is `"ssh"`, and the exit code is 75. |
 | `unsupported-platform` | The command does not support the machine's class |
 | `binding-changed` | `apply` found a binding that differs from the plan, or `current` changed while `plan` ran. The exit code is 3. |

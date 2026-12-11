@@ -62,6 +62,7 @@ let
     config.flops = {
       flake = self;
       machine = name;
+      revision = inputs.self.rev or inputs.self.dirtyRev or null;
     };
   };
 

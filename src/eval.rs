@@ -81,6 +81,23 @@ fn stdout(output: Output) -> String {
 }
 
 impl Flake {
+    pub fn checkout(&self) -> Option<&Path> {
+        self.git.then_some(self.root.as_path())
+    }
+
+    pub fn has_commit(&self, rev: &str) -> bool {
+        let spec = format!("{rev}^{{commit}}");
+        self.git && git(&self.root, &["cat-file", "-e", &spec]).is_ok_and(|o| o.status.success())
+    }
+
+    pub fn at_commit(&self, reference: &Ref, rev: &str) -> Result<Source, Error> {
+        let source = self.resolve(&Ref::Rev(rev.to_string()))?;
+        Ok(Source {
+            reference: reference.clone(),
+            ..source
+        })
+    }
+
     pub fn open(path: &Path) -> Result<Flake, Error> {
         let output = git(path, &["rev-parse", "--show-toplevel", "--show-prefix"])?;
         if output.status.success() {
@@ -189,6 +206,7 @@ impl Flake {
 }
 
 pub struct Iets {
+    pub impure: bool,
     pub verbose: bool,
     pub evaluated: RefCell<HashMap<String, Vec<u8>>>,
 }
@@ -203,6 +221,11 @@ struct Record {
 
 impl Iets {
     fn run(&self, args: &[&str]) -> Result<Output, Error> {
+        let mut args = args.to_vec();
+        if self.impure {
+            args.insert(1, "--impure");
+        }
+        let args = args.as_slice();
         if self.verbose {
             let words: Vec<String> = args.iter().map(|a| shell_word(a)).collect();
             eprintln!("+ iets {}", words.join(" "));

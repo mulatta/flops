@@ -169,7 +169,7 @@ fn flake(machines: &[String]) -> String {
           system = "x86_64-linux";
           builder = "/bin/sh";
           args = [ "-c" "eval \"$buildCommand\"" ];
-          buildCommand = "mkdir $out\nln -s ${{self}} $out/flake\n${{text}}";
+          buildCommand = "mkdir $out\nmkdir -p $out/flops && ln -s ${{self}} $out/flops/source\n${{text}}";
         }};
         config.flops.model = {{ class = "nixos"; inherit units; }};
       }};
@@ -233,6 +233,34 @@ fn impact_compares_each_machine_of_two_revisions() {
         result["units"]["value"]["web1"],
         json!({ "added": [], "removed": [], "changed": ["nginx.service"] })
     );
+}
+
+#[test]
+fn impure_lets_the_fleet_read_a_path_outside_the_flake() {
+    let repo = Repo::new("impure");
+    let outside = repo.root.join("outside");
+    std::fs::write(&outside, "x").unwrap();
+    let text = flake(&[machine("web1", "web1", &[])]).replace(
+        "flops.data = {",
+        &format!(
+            "flops.data = builtins.seq (builtins.readFile {}) {{",
+            outside.display()
+        ),
+    );
+    let rev = repo.commit(&[("flake.nix", &text)]);
+
+    let (code, value) = repo.json(&["impact", "--from", &rev, "--to", &rev]);
+    assert_eq!(code, 2, "{value}");
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("pure evaluation mode"),
+        "{value}"
+    );
+
+    let (code, value) = repo.json(&["--impure", "impact", "--from", &rev, "--to", &rev]);
+    assert_eq!(code, 0, "{value}");
 }
 
 #[test]
@@ -320,7 +348,7 @@ fn host(name: &str, class: &str) -> String {
 }
 
 const A: &str = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-web1";
-const B: &str = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-web1";
+const B: &str = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-web1-27.05.1234";
 const S: &str = "/nix/store/ssssssssssssssssssssssssssssssss-source";
 
 fn nixos(current: &str, source: &str, booted: &str, failed: &str) -> Vec<(&'static str, String)> {
@@ -354,13 +382,14 @@ fn status_prints_what_each_machine_reports() {
     )]);
     let web1 = nixos(B, S, A, "nginx.service loaded failed failed nginx\n");
     repo.reply("root@web1.test", &sections(&web1));
+    let d = "/nix/store/dddddddddddddddddddddddddddddddd-darwin-system-26.11.abc";
     repo.reply(
         "root@laptop.test",
         &[
-            ("current", &format!("{A}\n")),
+            ("current", &format!("{d}\n")),
             ("current-source", ""),
             ("profile", "system-7-link\n"),
-            ("generations", &format!("7 {A} \n")),
+            ("generations", &format!("7 {d} \n")),
         ],
     );
 
@@ -370,30 +399,140 @@ fn status_prints_what_each_machine_reports() {
     assert_eq!(machines[0]["name"], json!("laptop"));
     assert_eq!(
         machines[0]["current"],
-        json!({ "value": A, "evidence": "observed" })
+        json!({ "value": { "out": d, "source": null, "revision": null }, "evidence": "observed" })
     );
     assert_eq!(machines[0]["profile"]["value"], json!(7));
-    assert_eq!(machines[0]["source"]["value"], json!(null));
     assert_eq!(
         machines[0]["booted"]["reason"],
         json!("unsupported-platform")
     );
     assert_eq!(machines[0]["failedUnits"]["value"], json!(null));
     assert_eq!(machines[1]["name"], json!("web1"));
-    assert_eq!(machines[1]["booted"]["value"], json!(A));
-    assert_eq!(machines[1]["source"]["value"], json!(S));
+    assert_eq!(machines[1]["booted"]["value"]["out"], json!(A));
+    assert_eq!(machines[1]["current"]["value"]["source"], json!(S));
     assert_eq!(
         machines[1]["failedUnits"],
         json!({ "value": ["nginx.service"], "evidence": "observed" })
     );
     assert_eq!(machines[1]["differs"], json!(null));
 
-    let output = repo.flops(&["status", "web1"]);
+    let output = repo.flops(&["status"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        text,
+        "\
+╭───┬─────────┬────────────────────────────┬──────────┬───────────────╮
+│   │ machine │ source                     │ boot     │ failed        │
+├───┼─────────┼────────────────────────────┼──────────┼───────────────┤
+│ ? │ laptop  │ unknown · darwin 26.11.abc │          │               │
+│ ✗ │ web1    │ unknown · nixos 27.05.1234 │ required │ nginx.service │
+╰───┴─────────┴────────────────────────────┴──────────┴───────────────╯
+"
+    );
+}
+
+#[test]
+fn status_places_each_machine_against_main() {
+    let repo = Repo::new("status-position");
+    let old = repo.commit(&[(
+        "flake.nix",
+        &flake(&[host("web1", "nixos"), host("web2", "nixos")]),
+    )]);
+    repo.commit(&[("README", "x")]);
+    repo.git(&["branch", "-M", "main"]);
+    let mut web1 = nixos(B, S, A, "");
+    web1.push(("current-revision", format!("{old}\n")));
+    repo.reply("root@web1.test", &sections(&web1));
+    repo.reply("root@web2.test", &sections(&nixos(B, S, A, "")));
+
+    let committed: i64 = repo
+        .git(&["log", "-1", "--format=%ct", &old])
+        .trim()
+        .parse()
+        .unwrap();
+
+    let (_, value) = repo.json(&["status"]);
+    let machines = &value["result"]["machines"];
+    assert_eq!(
+        machines[0]["position"],
+        json!({
+            "value": { "ref": "main", "rev": old, "dirty": false, "committed": committed, "place": "onRef", "behind": 1 },
+            "evidence": "computed"
+        })
+    );
+    assert_eq!(machines[1]["position"]["value"]["place"], json!("unknown"));
+    assert_eq!(
+        machines[1]["position"]["value"]["reason"],
+        json!("no-revision")
+    );
+}
+
+#[test]
+fn status_json_carries_every_detail_for_agents() {
+    let repo = Repo::new("status-json");
+    let rev = repo.commit(&[(
+        "flake.nix",
+        &flake(&[host("web1", "nixos"), host("gone", "nixos")]),
+    )]);
+    repo.git(&["branch", "-M", "main"]);
+    let mut web1 = nixos(B, S, A, "");
+    web1.push(("current-revision", format!("{rev}-dirty\n")));
+    web1.push(("boot-parts", "kernel\n".into()));
+    repo.reply("root@web1.test", &sections(&web1));
+
+    let (_, value) = repo.json(&["status"]);
+    let result = &value["result"];
+    assert_eq!(result["version"], json!(1));
+    assert!(result["observedAt"].as_i64().unwrap() > 1_700_000_000);
+    let gone = &result["machines"][0];
+    assert_eq!(gone["reachable"], json!(false));
+    assert_eq!(gone["state"], json!("problem"));
+    assert_eq!(gone["error"]["code"], json!("unreachable"));
+    let web1 = &result["machines"][1];
+    assert_eq!(web1["class"], json!("nixos"));
+    assert_eq!(web1["targetHost"], json!("root@web1.test"));
+    assert_eq!(web1["reachable"], json!(true));
+    assert_eq!(web1["state"], json!("pending"));
+    assert_eq!(web1["current"]["evidence"], json!("observed"));
+    assert_eq!(web1["current"]["value"]["out"], json!(B));
+    assert_eq!(web1["current"]["value"]["source"], json!(S));
+    assert_eq!(
+        web1["current"]["value"]["revision"],
+        json!(format!("{rev}-dirty"))
+    );
+    assert_eq!(web1["booted"]["value"]["out"], json!(A));
+    assert_eq!(web1["generations"]["value"][1]["number"], json!(2));
+    assert_eq!(web1["bootParts"]["value"], json!(["kernel"]));
+    assert_eq!(web1["bootRequired"]["value"], json!(true));
+    assert_eq!(web1["position"]["value"]["behind"], json!(0));
+    assert_eq!(web1["position"]["value"]["rev"], json!(rev));
+    assert_eq!(web1["position"]["value"]["dirty"], json!(true));
+}
+
+#[test]
+fn status_text_names_an_unreachable_machine_and_the_comparison() {
+    let repo = Repo::new("status-text");
+    let rev = repo.commit(&[(
+        "flake.nix",
+        &flake(&[host("web1", "nixos"), host("gone", "nixos")]),
+    )]);
+    repo.reply("root@web1.test", &sections(&nixos(A, S, A, "")));
+
+    let output = repo.flops(&["status", "--to", &rev]);
     let text = String::from_utf8(output.stdout).unwrap();
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 2, "{text}");
-    assert!(lines[1].starts_with(&format!("~ web1 {B}")), "{text}");
-    assert!(lines[1].contains("nginx.service"), "{text}");
+    assert_eq!(lines.len(), 6, "{text}");
+    assert!(
+        lines[1].contains(&format!("\u{2502} to {} ", &rev[..12])),
+        "{text}"
+    );
+    assert!(
+        lines[3].starts_with("\u{2502} \u{2717} \u{2502} gone    \u{2502} unreachable: "),
+        "{text}"
+    );
+    assert!(lines[4].contains(" web1 "), "{text}");
+    assert!(lines[4].contains(" ok "), "{text}");
+    assert!(lines[4].trim_end().ends_with("\u{2502}"), "{text}");
 }
 
 #[test]
@@ -408,8 +547,8 @@ fn show_lists_generations_and_listeners() {
     assert_eq!(
         result["generations"]["value"],
         json!([
-            { "number": 1, "out": A, "source": null },
-            { "number": 2, "out": B, "source": S }
+            { "number": 1, "out": A, "source": null, "revision": null },
+            { "number": 2, "out": B, "source": S, "revision": null }
         ])
     );
     assert_eq!(
@@ -437,7 +576,7 @@ fn an_unreachable_machine_exits_75() {
     let machines = &value["result"]["machines"];
     assert_eq!(machines[0]["error"]["code"], json!("unreachable"));
     assert_eq!(machines[0]["current"]["reason"], json!("unreachable"));
-    assert_eq!(machines[1]["current"]["value"], json!(B));
+    assert_eq!(machines[1]["current"]["value"]["out"], json!(B));
 }
 
 #[test]
@@ -500,7 +639,7 @@ fn diff_from_a_machine_resolves_its_source() {
     let ssh = repo.recorded("ssh");
     assert!(
         ssh.lines().all(|line| line
-            == "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s"),
+            == "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s"),
         "{ssh}"
     );
     assert_eq!(repo.recorded("nix"), "");
@@ -541,7 +680,7 @@ fn a_remote_source_missing_here_is_copied_with_batch_ssh_options() {
     assert_eq!(
         repo.recorded("nix"),
         format!(
-            "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 | --extra-experimental-features nix-command copy --from ssh-ng://root@web1.test -- {missing}\n"
+            "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 | --extra-experimental-features nix-command copy --from ssh-ng://root@web1.test -- {missing}\n"
         )
     );
 }
@@ -610,8 +749,8 @@ fn a_store_path_resolves_through_its_flake_link_as_computed() {
     let (_, value) = repo.json(&["diff", "web1", "--from", &rev, "--to", &rev]);
     let out = value["result"]["to"]["out"].as_str().unwrap().to_string();
     let source = repo.source('1', &text);
-    std::fs::create_dir_all(&out).unwrap();
-    std::os::unix::fs::symlink(&source, Path::new(&out).join("flake")).unwrap();
+    std::fs::create_dir_all(Path::new(&out).join("flops")).unwrap();
+    std::os::unix::fs::symlink(&source, Path::new(&out).join("flops/source")).unwrap();
 
     let (code, value) = repo.json(&["diff", "web1", "--from", &out, "--to", &rev]);
     assert_eq!(code, 0, "{value}");
@@ -654,8 +793,8 @@ fn a_source_without_a_fleet_resolves_at_the_attribute_path_of_the_working_tree()
     assert_eq!(code, 0, "{value}");
     assert_eq!(value["result"]["from"]["out"], json!(out));
 
-    std::fs::create_dir_all(&out).unwrap();
-    std::os::unix::fs::symlink(&source, Path::new(&out).join("flake")).unwrap();
+    std::fs::create_dir_all(Path::new(&out).join("flops")).unwrap();
+    std::os::unix::fs::symlink(&source, Path::new(&out).join("flops/source")).unwrap();
     let (code, value) = repo.json(&["diff", "web1", "--from", &out, "--to", "HEAD"]);
     assert_eq!(code, 0, "{value}");
 }
@@ -772,8 +911,8 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
     assert_eq!(
         ssh.lines().collect::<Vec<_>>(),
         [
-            "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s",
-            "-v -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s",
+            "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s",
+            "-v -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s",
         ],
         "{ssh}"
     );
@@ -847,7 +986,7 @@ fn plan_copies_a_target_that_the_local_store_has() {
     assert_eq!(
         repo.recorded("nix"),
         format!(
-            "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 | --extra-experimental-features nix-command copy --to ssh-ng://root@web1.test --no-check-sigs -- {out}\n"
+            "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 | --extra-experimental-features nix-command copy --to ssh-ng://root@web1.test --no-check-sigs -- {out}\n"
         )
     );
 }
@@ -906,4 +1045,44 @@ fn a_current_system_that_changes_while_planning_refuses_the_plan() {
         matches!((guard, realise), (Some(g), Some(r)) if g < r),
         "{script}"
     );
+}
+
+#[test]
+fn an_observed_system_resolves_through_its_revision_without_a_source_link() {
+    let repo = Repo::new("by-revision");
+    let text = flake(&[machine("web1", "web1", &[])]);
+    let rev = repo.commit(&[("flake.nix", &text)]);
+    let (_, value) = repo.json(&["diff", "web1", "--from", &rev, "--to", &rev]);
+    let out = value["result"]["to"]["out"].as_str().unwrap().to_string();
+    let mut web1 = nixos(&out, "", A, "");
+    web1.push(("current-revision", format!("{rev}\n")));
+    repo.reply("root@web1.test", &sections(&web1));
+
+    let (code, value) = repo.json(&["diff", "web1", "--to", "HEAD"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["result"]["from"]["out"], json!(out));
+    assert_eq!(value["result"]["from"]["rev"], json!(rev));
+    assert_eq!(repo.recorded("nix"), "");
+}
+
+#[test]
+fn an_observed_system_without_a_usable_revision_or_link_is_unresolved() {
+    let repo = Repo::new("unresolved-revision");
+    let text = flake(&[machine("web1", "web1", &[])]);
+    let rev = repo.commit(&[("flake.nix", &text)]);
+    let absent = "0123456789abcdef0123456789abcdef01234567".to_string();
+    for (revision, why) in [
+        (format!("{rev}-dirty"), "dirty tree"),
+        (absent.clone(), "not in the checkout"),
+        (String::new(), "no revision"),
+    ] {
+        let mut web1 = nixos(B, "", A, "");
+        web1.push(("current-revision", format!("{revision}\n")));
+        repo.reply("root@web1.test", &sections(&web1));
+        let (code, value) = repo.json(&["diff", "web1", "--to", "HEAD"]);
+        assert_ne!(code, 0, "{value}");
+        assert_eq!(value["error"]["code"], json!("unresolved"), "{value}");
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(message.contains(why), "{why}: {message}");
+    }
 }

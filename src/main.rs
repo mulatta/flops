@@ -2,372 +2,13 @@ mod cli;
 mod compare;
 mod eval;
 mod fleet;
-mod machine;
-mod output;
-mod plan;
-mod reference;
-mod resolve;
-
-use std::io::Write;
-use std::process::ExitCode;
-
-use cli::Command;
-use compare::{Model, Verdict};
-use eval::{Flake, Iets, Source};
-use fleet::{Class, Fleet, Machine};
-use machine::Observation;
-use output::{
-    Current, DiffResult, Error, Evidence, ImpactResult, MachineStatus, Obtained, PlanResult,
-    Report, Revision, ShowResult, StatusResult, SystemRef, computed, observed,
-};
-use plan::Mode;
-use reference::{Ref, Selector};
-
-fn main() -> ExitCode {
-    let args = match cli::parse(std::env::args().skip(1)) {
-        Ok(args) => args,
-        Err(rejected) => {
-            let error = rejected.error;
-            if rejected.json {
-                let text = output::json(&rejected.command, Err(&error));
-                let _ = std::io::stdout().write_all(text.as_bytes());
-            } else {
-                eprint!("flops: {error}\n\n{}", cli::USAGE);
-            }
-            return ExitCode::from(error.exit_code());
-        }
-    };
-    let iets = Iets {
-        verbose: args.verbose,
-        evaluated: Default::default(),
-    };
-    let result = match &args.command {
-        Command::Help => {
-            print!("{}", cli::USAGE);
-            return ExitCode::SUCCESS;
-        }
-        Command::Version => {
-            println!("flops {}", env!("CARGO_PKG_VERSION"));
-            return ExitCode::SUCCESS;
-        }
-        Command::Status { selectors, to } => {
-            Flake::open(&args.flake).and_then(|flake| status(&flake, &iets, selectors, to.as_ref()))
-        }
-        Command::Show { host } => Flake::open(&args.flake).and_then(|flake| {
-            let machine = declared(&iets, &flake.resolve(&Ref::WorkTree)?, host)?;
-            let observation = machine::observe(host, &machine, iets.verbose)?;
-            Ok(Report::Show(ShowResult::new(&observation)))
-        }),
-        Command::Diff { host, from, to } => {
-            Flake::open(&args.flake).and_then(|flake| diff(&flake, &iets, host, from, to))
-        }
-        Command::Impact {
-            selectors,
-            from,
-            to,
-        } => Flake::open(&args.flake).and_then(|flake| impact(&flake, &iets, selectors, from, to)),
-        Command::Plan {
-            host,
-            to,
-            mode,
-            output,
-        } => Flake::open(&args.flake)
-            .and_then(|flake| plan(&flake, &iets, host, to, *mode, output.as_deref())),
-    };
-    let (text, code) = match (&result, args.json) {
-        (Ok(report), true) => (
-            output::json(args.command.name(), Ok(report)),
-            report.exit_code(),
-        ),
-        (Ok(report), false) => (report.text(), report.exit_code()),
-        (Err(error), true) => (
-            output::json(args.command.name(), Err(error)),
-            error.exit_code(),
-        ),
-        (Err(error), false) => {
-            eprintln!("flops: {error}");
-            return ExitCode::from(error.exit_code());
-        }
-    };
-    let _ = std::io::stdout().write_all(text.as_bytes());
-    ExitCode::from(code)
-}
-
-fn path(machine: &Machine, rest: &[&str]) -> Vec<String> {
-    let rest = rest.iter().map(|s| s.to_string());
-    machine.attr_path.iter().cloned().chain(rest).collect()
-}
-
-fn toplevel(source: &Source, machine: &Machine) -> String {
-    source.installable(&path(machine, &["config", "system", "build", "toplevel"]))
-}
-
-fn model(iets: &Iets, source: &Source, machine: &Machine) -> Result<Model, Error> {
-    iets.eval(&source.installable(&path(machine, &["config", "flops", "model"])))
-}
 
 fn fleet(iets: &Iets, source: &Source) -> Result<Fleet, Error> {
     iets.eval(&source.installable(&["flops".into(), "data".into()]))
 }
-
-struct System {
-    source: Source,
-    machine: Machine,
-    out: String,
-    generation: Option<u32>,
-    evidence: Evidence,
-}
-
-fn declared(iets: &Iets, source: &Source, host: &str) -> Result<Machine, Error> {
-    let mut fleet = fleet(iets, source)?;
-    fleet.machines.remove(host).ok_or_else(|| {
-        let reference = &source.reference;
-        Error::usage(format!(
-            "the fleet at {reference} declares no machine '{host}'"
-        ))
-    })
-}
-
-struct Host {
-    machine: Machine,
-    observation: Option<Observation>,
-}
-
-fn read(flake: &Flake, iets: &Iets, host: &str, observe: bool) -> Result<Host, Error> {
-    let machine = declared(iets, &flake.resolve(&Ref::WorkTree)?, host)?;
-    let observation = match observe {
-        true => Some(machine::observe(host, &machine, iets.verbose)?),
-        false => None,
-    };
-    Ok(Host {
-        machine,
-        observation,
-    })
-}
-
-enum Side {
-    Tree(Source),
-    Path(Ref),
-}
-
-impl Side {
-    fn new(flake: &Flake, reference: &Ref) -> Result<Side, Error> {
-        match reference {
-            Ref::Rev(_) | Ref::WorkTree => Ok(Side::Tree(flake.resolve(reference)?)),
-            path => Ok(Side::Path(path.clone())),
-        }
-    }
-
-    fn on_machine(&self) -> bool {
-        matches!(
-            self,
-            Side::Path(Ref::Current | Ref::Booted | Ref::Generation(_))
-        )
-    }
-}
-
-fn system(iets: &Iets, host: &str, side: &Side, local: Option<&Host>) -> Result<System, Error> {
-    let (reference, observed) = match (side, local) {
-        (Side::Tree(source), _) => {
-            let source = source.clone();
-            let machine = declared(iets, &source, host)?;
-            let out = iets.eval(&source.installable(&path(
-                &machine,
-                &["config", "system", "build", "toplevel", "outPath"],
-            )))?;
-            return Ok(System {
-                source,
-                machine,
-                out,
-                generation: None,
-                evidence: Evidence::Computed,
-            });
-        }
-        (Side::Path(reference @ Ref::StorePath(path)), _) => (reference, resolve::in_store(path)?),
-        (
-            Side::Path(reference),
-            Some(Host {
-                machine,
-                observation: Some(observation),
-            }),
-        ) => {
-            let observed = resolve::on_machine(host, observation, reference)?;
-            machine::fetch(
-                machine,
-                resolve::source(reference, &observed.link)?,
-                iets.verbose,
-            )?;
-            (reference, observed)
-        }
-        (Side::Path(_), _) => unreachable!("a machine reference is read before it is resolved"),
-    };
-    let source = Source::tree(
-        reference.clone(),
-        resolve::source(reference, &observed.link)?,
-    );
-    let machine = match (declared(iets, &source, host), local) {
-        (Ok(machine), _) => machine,
-        (Err(_), Some(local)) => local.machine.clone(),
-        (Err(error), None) => return Err(error),
-    };
-    let out: String = iets.eval(&source.installable(&path(
-        &machine,
-        &["config", "system", "build", "toplevel", "outPath"],
-    )))?;
-    resolve::accept(reference, &observed.link, &out)?;
-    Ok(System {
-        source,
-        machine,
-        out,
-        generation: observed.generation,
-        evidence: observed.evidence,
-    })
-}
-
-impl From<(&System, &str)> for SystemRef {
-    fn from((system, drv): (&System, &str)) -> Self {
-        SystemRef {
-            revision: Revision::from(&system.source),
-            drv: drv.to_string(),
-            out: system.out.clone(),
-            generation: system.generation,
-            evidence: system.evidence,
-        }
-    }
-}
-
-fn diff(flake: &Flake, iets: &Iets, host: &str, from: &Ref, to: &Ref) -> Result<Report, Error> {
-    let (from, to) = (Side::new(flake, from)?, Side::new(flake, to)?);
-    let local = match (&from, &to) {
-        (Side::Tree(_), Side::Tree(_)) => None,
-        _ => Some(read(
-            flake,
-            iets,
-            host,
-            from.on_machine() || to.on_machine(),
-        )?),
-    };
-    let from = system(iets, host, &from, local.as_ref())?;
-    let to = system(iets, host, &to, local.as_ref())?;
-    let drv = iets.diff(
-        &toplevel(&from.source, &from.machine),
-        &toplevel(&to.source, &to.machine),
-    )?;
-    let result = DiffResult::new(
-        SystemRef::from((&from, drv.a.as_str())),
-        SystemRef::from((&to, drv.b.as_str())),
-        compare::verdict(&drv),
-        compare::model(
-            &model(iets, &from.source, &from.machine)?,
-            &model(iets, &to.source, &to.machine)?,
-        ),
-    );
-    Ok(Report::Diff(Box::new(result)))
-}
-
-fn status(
-    flake: &Flake,
-    iets: &Iets,
-    selectors: &[Selector],
-    to: Option<&Ref>,
-) -> Result<Report, Error> {
-    let fleet = fleet(iets, &flake.resolve(&Ref::WorkTree)?)?;
-    let names = fleet::select(&[&fleet], selectors)?;
-    let side = to.map(|to| Side::new(flake, to)).transpose()?;
-    let verbose = iets.verbose;
-    let observations: Vec<(&String, Result<Observation, Error>)> = std::thread::scope(|scope| {
-        let reads: Vec<_> = names
-            .iter()
-            .map(|name| {
-                let machine = &fleet.machines[name];
-                (
-                    name,
-                    scope.spawn(move || machine::observe(name, machine, verbose)),
-                )
-            })
-            .collect();
-        reads
-            .into_iter()
-            .map(|(name, read)| (name, read.join().expect("a read does not panic")))
-            .collect()
-    });
-    let machines = observations
-        .into_iter()
-        .map(|(name, observation)| {
-            let differs = match (&side, &observation) {
-                (Some(side), Ok(observation)) => {
-                    let local = Host {
-                        machine: fleet.machines[name].clone(),
-                        observation: Some(observation.clone()),
-                    };
-                    Some(match differs(iets, name, side, &local, observation) {
-                        Ok(differs) => Obtained::Known(computed(differs)),
-                        Err(error) => {
-                            eprintln!("flops: {name}: {error}");
-                            Obtained::unknown(&error.code)
-                        }
-                    })
-                }
-                (Some(_), Err(error)) => Some(Obtained::unknown(&error.code)),
-                (None, _) => None,
-            };
-            MachineStatus::new(name, observation.as_ref(), differs)
-        })
-        .collect();
-    Ok(Report::Status(StatusResult {
-        machines,
-        to: to.map(Ref::to_string),
-    }))
-}
-
-fn differs(
-    iets: &Iets,
-    host: &str,
-    to: &Side,
-    local: &Host,
-    observation: &Observation,
-) -> Result<bool, Error> {
-    let to = system(iets, host, to, Some(local))?;
-    if observation.current.out == to.out {
-        return Ok(false);
-    }
-    let current = system(iets, host, &Side::Path(Ref::Current), Some(local))?;
-    let drv = iets.diff(
-        &toplevel(&current.source, &current.machine),
-        &toplevel(&to.source, &to.machine),
-    )?;
-    Ok(!compare::verdict(&drv).same_modulo_source())
-}
-
-fn impact(
-    flake: &Flake,
-    iets: &Iets,
-    selectors: &[Selector],
-    from: &Ref,
-    to: &Ref,
-) -> Result<Report, Error> {
-    let (from, to) = (flake.resolve(from)?, flake.resolve(to)?);
-    let (old, new) = (fleet(iets, &from)?, fleet(iets, &to)?);
-    let selected = fleet::select(&[&old, &new], selectors)?;
-    let result = compare::impact(&old, &new, &selected, |_, a, b| {
-        let drv = iets.diff(&toplevel(&from, a), &toplevel(&to, b))?;
-        match compare::verdict(&drv) {
-            Verdict::Different(_) => Ok(Some(compare::units(
-                &model(iets, &from, a)?,
-                &model(iets, &to, b)?,
-            ))),
-            _ => Ok(None),
-        }
-    })?;
-    Ok(Report::Impact(ImpactResult {
-        from: Revision::from(&from),
-        to: Revision::from(&to),
-        changed: computed(result.changed.keys().cloned().collect()),
-        added: computed(result.added),
-        removed: computed(result.removed),
-        units: computed(result.changed),
-    }))
-}
+mod machine;
+mod output;
+mod plan;
 
 fn plan(
     flake: &Flake,
@@ -389,13 +30,13 @@ fn plan(
         machine: machine.clone(),
         observation: Some(observation.clone()),
     };
-    let target = system(iets, host, &Side::new(flake, to)?, Some(&local))?;
+    let target = system(flake, iets, host, &Side::new(flake, to)?, Some(&local))?;
     let drv: String = iets.eval(&target.source.installable(&path(
         &target.machine,
         &["config", "system", "build", "toplevel", "drvPath"],
     )))?;
     let (same_modulo_source, model) =
-        match system(iets, host, &Side::Path(Ref::Current), Some(&local)) {
+        match system(flake, iets, host, &Side::Path(Ref::Current), Some(&local)) {
             Ok(current) => {
                 let diff = iets.diff(
                     &toplevel(&current.source, &current.machine),
@@ -458,4 +99,413 @@ fn plan(
             })?;
     }
     Ok(Report::Plan(Box::new(result)))
+}
+mod position;
+mod reference;
+mod resolve;
+
+use std::io::Write;
+use std::process::ExitCode;
+
+use cli::Command;
+use compare::{Model, Verdict};
+use eval::{Flake, Iets, Source};
+use fleet::{Class, Fleet, Machine};
+use machine::Observation;
+use output::{
+    Current, DiffResult, Error, Evidence, ImpactResult, MachineStatus, Obtained, PlanResult,
+    Report, Revision, ShowResult, StatusResult, SystemRef, computed, observed,
+};
+use plan::Mode;
+use reference::{Ref, Selector};
+
+fn main() -> ExitCode {
+    let args = match cli::parse(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(rejected) => {
+            let error = rejected.error;
+            if rejected.json {
+                let text = output::json(&rejected.command, Err(&error));
+                let _ = std::io::stdout().write_all(text.as_bytes());
+            } else {
+                eprint!("flops: {error}\n\n{}", cli::USAGE);
+            }
+            return ExitCode::from(error.exit_code());
+        }
+    };
+    let iets = Iets {
+        impure: args.impure,
+        verbose: args.verbose,
+        evaluated: Default::default(),
+    };
+    let result = match &args.command {
+        Command::Help => {
+            print!("{}", cli::USAGE);
+            return ExitCode::SUCCESS;
+        }
+        Command::Version => {
+            println!("flops {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Command::Status { selectors, to } => {
+            Flake::open(&args.flake).and_then(|flake| status(&flake, &iets, selectors, to.as_ref()))
+        }
+        Command::Show { host } => Flake::open(&args.flake).and_then(|flake| {
+            let machine = declared(&iets, &flake.resolve(&Ref::WorkTree)?, host)?;
+            let observation = machine::observe(host, &machine, iets.verbose)?;
+            Ok(Report::Show(ShowResult::new(&observation)))
+        }),
+        Command::Diff { host, from, to } => {
+            Flake::open(&args.flake).and_then(|flake| diff(&flake, &iets, host, from, to))
+        }
+        Command::Impact {
+            selectors,
+            from,
+            to,
+        } => Flake::open(&args.flake).and_then(|flake| impact(&flake, &iets, selectors, from, to)),
+        Command::Plan {
+            host,
+            to,
+            mode,
+            output,
+        } => Flake::open(&args.flake)
+            .and_then(|flake| plan(&flake, &iets, host, to, *mode, output.as_deref())),
+    };
+    let (text, code) = match (&result, args.json) {
+        (Ok(report), true) => (
+            output::json(args.command.name(), Ok(report)),
+            report.exit_code(),
+        ),
+        (Ok(report), false) => (report.text(&style(args.color)), report.exit_code()),
+        (Err(error), true) => (
+            output::json(args.command.name(), Err(error)),
+            error.exit_code(),
+        ),
+        (Err(error), false) => {
+            eprintln!("flops: {error}");
+            return ExitCode::from(error.exit_code());
+        }
+    };
+    let _ = std::io::stdout().write_all(text.as_bytes());
+    ExitCode::from(code)
+}
+
+fn style(color: cli::Color) -> output::Style {
+    use std::io::IsTerminal;
+    let color = match color {
+        cli::Color::Always => true,
+        cli::Color::Never => false,
+        cli::Color::Auto => {
+            std::io::stdout().is_terminal()
+                && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        }
+    };
+    output::Style { color, now: now() }
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+fn path(machine: &Machine, rest: &[&str]) -> Vec<String> {
+    let rest = rest.iter().map(|s| s.to_string());
+    machine.attr_path.iter().cloned().chain(rest).collect()
+}
+
+fn toplevel(source: &Source, machine: &Machine) -> String {
+    source.installable(&path(machine, &["config", "system", "build", "toplevel"]))
+}
+
+fn model(iets: &Iets, source: &Source, machine: &Machine) -> Result<Model, Error> {
+    iets.eval(&source.installable(&path(machine, &["config", "flops", "model"])))
+}
+
+struct System {
+    source: Source,
+    machine: Machine,
+    out: String,
+    generation: Option<u32>,
+    evidence: Evidence,
+}
+
+fn declared(iets: &Iets, source: &Source, host: &str) -> Result<Machine, Error> {
+    let mut fleet = fleet(iets, source)?;
+    fleet.machines.remove(host).ok_or_else(|| {
+        let reference = &source.reference;
+        Error::usage(format!(
+            "the fleet at {reference} declares no machine '{host}'"
+        ))
+    })
+}
+
+struct Host {
+    machine: Machine,
+    observation: Option<Observation>,
+}
+
+fn read(flake: &Flake, iets: &Iets, host: &str, observe: bool) -> Result<Host, Error> {
+    let machine = declared(iets, &flake.resolve(&Ref::WorkTree)?, host)?;
+    let observation = match observe {
+        true => Some(machine::observe(host, &machine, iets.verbose)?),
+        false => None,
+    };
+    Ok(Host {
+        machine,
+        observation,
+    })
+}
+
+enum Side {
+    Tree(Source),
+    Path(Ref),
+}
+
+impl Side {
+    fn new(flake: &Flake, reference: &Ref) -> Result<Side, Error> {
+        match reference {
+            Ref::Rev(_) | Ref::WorkTree => Ok(Side::Tree(flake.resolve(reference)?)),
+            path => Ok(Side::Path(path.clone())),
+        }
+    }
+
+    fn on_machine(&self) -> bool {
+        matches!(
+            self,
+            Side::Path(Ref::Current | Ref::Booted | Ref::Generation(_))
+        )
+    }
+}
+
+fn system(
+    flake: &Flake,
+    iets: &Iets,
+    host: &str,
+    side: &Side,
+    local: Option<&Host>,
+) -> Result<System, Error> {
+    let (reference, observed, remote) = match (side, local) {
+        (Side::Tree(source), _) => {
+            let source = source.clone();
+            let machine = declared(iets, &source, host)?;
+            let out = iets.eval(&source.installable(&path(
+                &machine,
+                &["config", "system", "build", "toplevel", "outPath"],
+            )))?;
+            return Ok(System {
+                source,
+                machine,
+                out,
+                generation: None,
+                evidence: Evidence::Computed,
+            });
+        }
+        (Side::Path(reference @ Ref::StorePath(path)), _) => {
+            (reference, resolve::in_store(path)?, None)
+        }
+        (
+            Side::Path(reference),
+            Some(Host {
+                machine,
+                observation: Some(observation),
+            }),
+        ) => (
+            reference,
+            resolve::on_machine(host, observation, reference)?,
+            Some(machine),
+        ),
+        (Side::Path(_), _) => unreachable!("a machine reference is read before it is resolved"),
+    };
+    let source = match resolve::origin(reference, &observed.link, |rev| flake.has_commit(rev))? {
+        resolve::Origin::Commit(rev) => flake.at_commit(reference, rev)?,
+        resolve::Origin::Link(path) => {
+            if let Some(machine) = remote {
+                machine::fetch(machine, path, iets.verbose)?;
+            }
+            Source::tree(reference.clone(), path)
+        }
+    };
+    let machine = match (declared(iets, &source, host), local) {
+        (Ok(machine), _) => machine,
+        (Err(_), Some(local)) => local.machine.clone(),
+        (Err(error), None) => return Err(error),
+    };
+    let out: String = iets.eval(&source.installable(&path(
+        &machine,
+        &["config", "system", "build", "toplevel", "outPath"],
+    )))?;
+    resolve::accept(reference, &observed.link, &out)?;
+    Ok(System {
+        source,
+        machine,
+        out,
+        generation: observed.generation,
+        evidence: observed.evidence,
+    })
+}
+
+impl From<(&System, &str)> for SystemRef {
+    fn from((system, drv): (&System, &str)) -> Self {
+        SystemRef {
+            revision: Revision::from(&system.source),
+            drv: drv.to_string(),
+            out: system.out.clone(),
+            generation: system.generation,
+            evidence: system.evidence,
+        }
+    }
+}
+
+fn diff(flake: &Flake, iets: &Iets, host: &str, from: &Ref, to: &Ref) -> Result<Report, Error> {
+    let (from, to) = (Side::new(flake, from)?, Side::new(flake, to)?);
+    let local = match (&from, &to) {
+        (Side::Tree(_), Side::Tree(_)) => None,
+        _ => Some(read(
+            flake,
+            iets,
+            host,
+            from.on_machine() || to.on_machine(),
+        )?),
+    };
+    let from = system(flake, iets, host, &from, local.as_ref())?;
+    let to = system(flake, iets, host, &to, local.as_ref())?;
+    let drv = iets.diff(
+        &toplevel(&from.source, &from.machine),
+        &toplevel(&to.source, &to.machine),
+    )?;
+    let result = DiffResult::new(
+        SystemRef::from((&from, drv.a.as_str())),
+        SystemRef::from((&to, drv.b.as_str())),
+        compare::verdict(&drv),
+        compare::model(
+            &model(iets, &from.source, &from.machine)?,
+            &model(iets, &to.source, &to.machine)?,
+        ),
+    );
+    Ok(Report::Diff(Box::new(result)))
+}
+
+fn status(
+    flake: &Flake,
+    iets: &Iets,
+    selectors: &[Selector],
+    to: Option<&Ref>,
+) -> Result<Report, Error> {
+    let fleet = fleet(iets, &flake.resolve(&Ref::WorkTree)?)?;
+    let names = fleet::select(&[&fleet], selectors)?;
+    let checkout = flake.checkout();
+    let reference = checkout.and_then(position::reference);
+    let side = to.map(|to| Side::new(flake, to)).transpose()?;
+    let verbose = iets.verbose;
+    let observations: Vec<(&String, Result<Observation, Error>)> = std::thread::scope(|scope| {
+        let reads: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let machine = &fleet.machines[name];
+                (
+                    name,
+                    scope.spawn(move || machine::observe(name, machine, verbose)),
+                )
+            })
+            .collect();
+        reads
+            .into_iter()
+            .map(|(name, read)| (name, read.join().expect("a read does not panic")))
+            .collect()
+    });
+    let machines = observations
+        .into_iter()
+        .map(|(name, observation)| {
+            let differs = match (&side, &observation) {
+                (Some(side), Ok(observation)) => {
+                    let local = Host {
+                        machine: fleet.machines[name].clone(),
+                        observation: Some(observation.clone()),
+                    };
+                    Some(
+                        match differs(flake, iets, name, side, &local, observation) {
+                            Ok(differs) => Obtained::Known(computed(differs)),
+                            Err(error) => {
+                                eprintln!("flops: {name}: {error}");
+                                Obtained::unknown(&error.code)
+                            }
+                        },
+                    )
+                }
+                (Some(_), Err(error)) => Some(Obtained::unknown(&error.code)),
+                (None, _) => None,
+            };
+            MachineStatus::new(
+                name,
+                &fleet.machines[name],
+                observation.as_ref(),
+                differs,
+                |observation| {
+                    position::position(
+                        checkout,
+                        reference.as_deref(),
+                        observation.current.revision.as_deref(),
+                    )
+                },
+            )
+        })
+        .collect();
+    Ok(Report::Status(StatusResult {
+        version: 1,
+        observed_at: now(),
+        reference,
+        to: to.map(Ref::to_string),
+        machines,
+    }))
+}
+
+fn differs(
+    flake: &Flake,
+    iets: &Iets,
+    host: &str,
+    to: &Side,
+    local: &Host,
+    observation: &Observation,
+) -> Result<bool, Error> {
+    let to = system(flake, iets, host, to, Some(local))?;
+    if observation.current.out == to.out {
+        return Ok(false);
+    }
+    let current = system(flake, iets, host, &Side::Path(Ref::Current), Some(local))?;
+    let drv = iets.diff(
+        &toplevel(&current.source, &current.machine),
+        &toplevel(&to.source, &to.machine),
+    )?;
+    Ok(!compare::verdict(&drv).same_modulo_source())
+}
+
+fn impact(
+    flake: &Flake,
+    iets: &Iets,
+    selectors: &[Selector],
+    from: &Ref,
+    to: &Ref,
+) -> Result<Report, Error> {
+    let (from, to) = (flake.resolve(from)?, flake.resolve(to)?);
+    let (old, new) = (fleet(iets, &from)?, fleet(iets, &to)?);
+    let selected = fleet::select(&[&old, &new], selectors)?;
+    let result = compare::impact(&old, &new, &selected, |_, a, b| {
+        let drv = iets.diff(&toplevel(&from, a), &toplevel(&to, b))?;
+        match compare::verdict(&drv) {
+            Verdict::Different(_) => Ok(Some(compare::units(
+                &model(iets, &from, a)?,
+                &model(iets, &to, b)?,
+            ))),
+            _ => Ok(None),
+        }
+    })?;
+    Ok(Report::Impact(ImpactResult {
+        from: Revision::from(&from),
+        to: Revision::from(&to),
+        changed: computed(result.changed.keys().cloned().collect()),
+        added: computed(result.added),
+        removed: computed(result.removed),
+        units: computed(result.changed),
+    }))
 }

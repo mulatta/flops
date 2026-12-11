@@ -5,8 +5,10 @@ use serde::Serialize;
 
 use crate::compare::{Changes, Condition, FirewallChanges, ModelDiff, UnitChanges, Verdict};
 use crate::eval::Source as System;
-use crate::machine::{Generation, Listener, Observation};
+use crate::fleet::{Class, Machine};
+use crate::machine::{Generation, Link, Listener, Observation};
 use crate::plan::{Bindings, Mode, Prediction};
+use crate::position::{Place, Position};
 
 pub const LEGEND: &str = "= computed  ~ observed  ! proven";
 
@@ -206,42 +208,104 @@ impl ImpactResult {
 pub struct MachineStatus {
     pub name: String,
     pub error: Option<Error>,
-    pub current: Obtained<String>,
-    pub booted: Obtained<String>,
     pub profile: Obtained<Option<u32>>,
-    pub source: Obtained<Option<String>>,
     pub differs: Option<Obtained<bool>>,
     pub failed_units: Obtained<Vec<String>>,
+    pub position: Obtained<Position>,
+    pub boot_required: Obtained<bool>,
+    pub state: State,
+    pub class: Class,
+    pub target_host: Option<String>,
+    pub reachable: bool,
+    pub current: Obtained<Link>,
+    pub booted: Obtained<Link>,
+    pub generations: Obtained<Vec<Generation>>,
+    pub boot_parts: Obtained<Option<Vec<String>>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Ok,
+    Pending,
+    Problem,
+    Unknown,
+}
+
+fn boot_required(observation: &Observation, nixos: &crate::machine::Nixos) -> bool {
+    match &nixos.boot_parts {
+        Some(parts) => !parts.is_empty(),
+        None => nixos.booted.out != observation.current.out,
+    }
 }
 
 impl MachineStatus {
     pub fn new(
         name: &str,
+        machine: &Machine,
         observation: Result<&Observation, &Error>,
         differs: Option<Obtained<bool>>,
+        position: impl FnOnce(&Observation) -> Position,
     ) -> Self {
         match observation {
             Ok(observation) => MachineStatus {
-                name: name.to_string(),
                 error: None,
-                current: Obtained::Known(observed(observation.current.out.clone())),
-                booted: nixos(observation, |n| n.booted.out.clone()),
+                booted: nixos(observation, |n| n.booted.clone()),
                 profile: Obtained::Known(observed(observation.profile)),
-                source: Obtained::Known(observed(observation.current.source.clone())),
                 differs,
                 failed_units: nixos(observation, |n| n.failed_units.clone()),
-            },
-            Err(error) => MachineStatus {
+                position: Obtained::Known(computed(position(observation))),
+                boot_required: nixos(observation, |n| boot_required(observation, n)),
+                state: State::Unknown,
                 name: name.to_string(),
+                class: machine.class,
+                target_host: machine.target_host.clone(),
+                reachable: true,
+                current: Obtained::Known(observed(observation.current.clone())),
+                generations: Obtained::Known(observed(observation.generations.clone())),
+                boot_parts: nixos(observation, |n| n.boot_parts.clone()),
+            }
+            .with_state(),
+            Err(error) => MachineStatus {
                 error: Some(error.clone()),
                 current: Obtained::unknown(&error.code),
                 booted: Obtained::unknown(&error.code),
                 profile: Obtained::unknown(&error.code),
-                source: Obtained::unknown(&error.code),
                 differs,
                 failed_units: Obtained::unknown(&error.code),
+                position: Obtained::unknown(&error.code),
+                boot_required: Obtained::unknown(&error.code),
+                state: State::Problem,
+                name: name.to_string(),
+                class: machine.class,
+                target_host: machine.target_host.clone(),
+                reachable: error.code != "unreachable",
+                generations: Obtained::unknown(&error.code),
+                boot_parts: Obtained::unknown(&error.code),
             },
         }
+    }
+
+    fn with_state(mut self) -> Self {
+        let failed = self
+            .failed_units
+            .known()
+            .is_some_and(|units| !units.is_empty());
+        let position = self.position.known();
+        let off = position.is_some_and(|p| p.place == Place::NotOnRef);
+        let unplaced = position
+            .is_none_or(|p| matches!(p.place, Place::NotInCheckout | Place::Unknown { .. }));
+        let behind = position
+            .is_some_and(|p| p.dirty || matches!(p.place, Place::OnRef { behind } if behind > 0));
+        let differs = matches!(&self.differs, Some(Obtained::Known(d)) if d.value);
+        let reboot = self.boot_required.known() == Some(&true);
+        self.state = match () {
+            _ if failed || off => State::Problem,
+            _ if unplaced => State::Unknown,
+            _ if behind || differs || reboot => State::Pending,
+            _ => State::Ok,
+        };
+        self
     }
 
     fn exit_code(&self) -> u8 {
@@ -255,10 +319,14 @@ impl MachineStatus {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StatusResult {
-    pub machines: Vec<MachineStatus>,
-    #[serde(skip)]
+    pub version: u8,
+    pub observed_at: i64,
+    #[serde(rename = "ref")]
+    pub reference: Option<String>,
     pub to: Option<String>,
+    pub machines: Vec<MachineStatus>,
 }
 
 #[derive(Debug, Serialize)]
@@ -332,10 +400,13 @@ impl Report {
         }
     }
 
-    pub fn text(&self) -> String {
+    pub fn text(&self, style: &Style) -> String {
         let mut out = vec![LEGEND.to_string()];
         match self {
-            Report::Status(status) => status_text(status, &mut out),
+            Report::Status(status) => {
+                out.clear();
+                status_text(status, style, &mut out)
+            }
             Report::Show(show) => show_text(show, &mut out),
             Report::Diff(diff) => diff_text(diff, &mut out),
             Report::Impact(impact) => impact_text(impact, &mut out),
@@ -374,54 +445,196 @@ pub fn json(command: &str, report: Result<&Report, &Error>) -> String {
     text + "\n"
 }
 
-fn status_text(status: &StatusResult, out: &mut Vec<String>) {
-    for machine in &status.machines {
-        let (Some(current), None) = (machine.current.known(), &machine.error) else {
-            let error = machine
-                .error
-                .as_ref()
-                .expect("an unknown current has an error");
-            out.push(format!(
-                "  {} {}: {}",
-                machine.name, error.code, error.message
-            ));
-            continue;
-        };
-        let mut parts = vec![match machine.profile.known() {
-            Some(Some(n)) => format!("~ {} {current} profile {n}", machine.name),
-            _ => format!("~ {} {current} no profile", machine.name),
-        }];
-        if let Some(booted) = machine.booted.known() {
-            parts.push(match booted == current {
-                true => "booted the same".to_string(),
-                false => format!("booted {booted}"),
-            });
-        }
-        parts.push(match machine.source.known() {
-            Some(Some(source)) => format!("source {source}"),
-            _ => "no source link".to_string(),
-        });
-        match machine.failed_units.known() {
-            Some(units) if units.is_empty() => parts.push("no failed units".to_string()),
-            Some(units) => parts.push(format!("failed units {}", units.join(" "))),
-            None => {}
-        }
-        let to = status.to.as_deref().unwrap_or_default();
-        match &machine.differs {
-            Some(Obtained::Known(differs)) => parts.push(format!(
-                "= {} {to}",
-                match differs.value {
-                    true => "differs from",
-                    false => "same modulo source as",
-                }
-            )),
-            Some(Obtained::Unknown { reason, .. }) => {
-                parts.push(format!("unknown whether it differs from {to}: {reason}"))
-            }
-            None => {}
-        }
-        out.push(parts.join(", "));
+#[derive(Debug, Clone, Copy)]
+pub struct Style {
+    pub color: bool,
+    pub now: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Plain,
+    Bold,
+    Dim,
+    Green,
+    Yellow,
+    Red,
+    Grey,
+}
+
+fn paint(style: &Style, tone: Tone, text: &str) -> String {
+    let code = match tone {
+        Tone::Plain => return text.to_string(),
+        Tone::Bold => "1",
+        Tone::Dim => "2",
+        Tone::Green => "32",
+        Tone::Yellow => "33",
+        Tone::Red => "31",
+        Tone::Grey => "90",
+    };
+    match style.color && !text.is_empty() {
+        true => format!("\x1b[{code}m{text}\x1b[0m"),
+        false => text.to_string(),
     }
+}
+
+fn short(rev: &str) -> &str {
+    rev.get(..7).unwrap_or(rev)
+}
+
+fn age(style: &Style, committed: Option<i64>) -> Option<String> {
+    let seconds = (style.now - committed?).max(0);
+    Some(match seconds {
+        s if s >= 86400 => format!("{}d", s / 86400),
+        s if s >= 3600 => format!("{}h", s / 3600),
+        s => format!("{}m", s / 60),
+    })
+}
+
+fn label(path: &str) -> String {
+    let base = path.rsplit('/').next().unwrap_or(path);
+    let name = base.get(33..).unwrap_or_default();
+    let (class, rest) = match name.strip_prefix("darwin-system") {
+        Some(rest) => ("darwin", rest),
+        None => ("nixos", name.strip_prefix("nixos-system-").unwrap_or(name)),
+    };
+    let version = match class {
+        "nixos" => rest.rsplit_once('-').map(|(_, v)| v).unwrap_or_default(),
+        _ => rest.trim_start_matches('-'),
+    };
+    match version {
+        "" => class.to_string(),
+        version => format!("{class} {version}"),
+    }
+}
+
+fn source_cell(style: &Style, machine: &MachineStatus) -> (String, Tone) {
+    if let Some(error) = &machine.error {
+        let reason = error.message.rsplit(": ").next().unwrap_or(&error.message);
+        return (format!("unreachable: {reason}"), Tone::Red);
+    }
+    let Some(position) = machine.position.known() else {
+        return ("unknown".into(), Tone::Grey);
+    };
+    let reference = position.reference.as_deref().unwrap_or("main");
+    let reference = reference.strip_prefix("origin/").unwrap_or(reference);
+    let commit = |words: Vec<String>| {
+        let mut words = words;
+        if let Some(rev) = &position.rev {
+            words.push(short(rev).to_string());
+        }
+        words.extend(age(style, position.committed));
+        words.join(" ")
+    };
+    let dirty = if position.dirty { "+dirty" } else { "" };
+    match &position.place {
+        Place::OnRef { behind: 0 } if !position.dirty => (reference.to_string(), Tone::Green),
+        Place::OnRef { behind: 0 } => (commit(vec![format!("{reference}{dirty}")]), Tone::Yellow),
+        Place::OnRef { behind } => (
+            commit(vec![format!("{reference}~{behind}{dirty}")]),
+            Tone::Yellow,
+        ),
+        Place::NotOnRef => (
+            commit(vec![format!("not on {reference}{dirty}")]),
+            Tone::Red,
+        ),
+        Place::NotInCheckout => (
+            format!(
+                "not in checkout {}",
+                position.rev.as_deref().map(short).unwrap_or_default()
+            ),
+            Tone::Grey,
+        ),
+        Place::Unknown { .. } => match machine.current.known() {
+            Some(current) => (
+                format!("unknown \u{b7} {}", label(&current.out)),
+                Tone::Grey,
+            ),
+            None => ("unknown".into(), Tone::Grey),
+        },
+    }
+}
+
+fn status_text(status: &StatusResult, style: &Style, out: &mut Vec<String>) {
+    let mut header = vec!["", "machine", "source", "boot", "failed"]
+        .into_iter()
+        .map(|h| (h.to_string(), Tone::Bold))
+        .collect::<Vec<_>>();
+    if let Some(to) = &status.to {
+        header.push((format!("to {}", to.get(..12).unwrap_or(to)), Tone::Bold));
+    }
+    let mut rows = vec![header];
+    for machine in &status.machines {
+        let (mark, tone) = match machine.state {
+            State::Ok => ("\u{25cf}", Tone::Green),
+            State::Pending => ("\u{25cf}", Tone::Yellow),
+            State::Problem => ("\u{2717}", Tone::Red),
+            State::Unknown => ("?", Tone::Grey),
+        };
+        let boot = match machine.boot_required.known() {
+            Some(true) => ("required".to_string(), Tone::Yellow),
+            Some(false) => ("ok".to_string(), Tone::Plain),
+            None => (String::new(), Tone::Plain),
+        };
+        let failed = match machine.failed_units.known().map(Vec::as_slice) {
+            Some([first, rest @ ..]) => {
+                let more = match rest.len() {
+                    0 => String::new(),
+                    n => format!(" +{n}"),
+                };
+                (format!("{first}{more}"), Tone::Red)
+            }
+            _ => (String::new(), Tone::Plain),
+        };
+        let mut row = vec![
+            (mark.to_string(), tone),
+            (machine.name.clone(), Tone::Plain),
+            source_cell(style, machine),
+            boot,
+            failed,
+        ];
+        match &machine.differs {
+            Some(Obtained::Known(differs)) if differs.value => {
+                row.push(("differs".into(), Tone::Yellow))
+            }
+            Some(Obtained::Known(_)) => row.push(("same".into(), Tone::Plain)),
+            Some(Obtained::Unknown { .. }) => row.push(("unknown".into(), Tone::Grey)),
+            None if status.to.is_some() => row.push((String::new(), Tone::Plain)),
+            None => {}
+        }
+        rows.push(row);
+    }
+    table(style, &rows, out);
+}
+
+fn table(style: &Style, rows: &[Vec<(String, Tone)>], out: &mut Vec<String>) {
+    let columns = rows.first().map_or(0, Vec::len);
+    let widths: Vec<usize> = (0..columns)
+        .map(|i| (rows.iter().map(|row| row[i].0.chars().count()).max()).unwrap_or(0))
+        .collect();
+    let rule = |left: &str, middle: &str, right: &str| {
+        let segments: Vec<String> = widths.iter().map(|w| "\u{2500}".repeat(w + 2)).collect();
+        paint(
+            style,
+            Tone::Dim,
+            &format!("{left}{}{right}", segments.join(middle)),
+        )
+    };
+    let bar = paint(style, Tone::Dim, "\u{2502}");
+    out.push(rule("\u{256d}", "\u{252c}", "\u{256e}"));
+    for (i, row) in rows.iter().enumerate() {
+        let cells: Vec<String> = (row.iter().zip(&widths))
+            .map(|((text, tone), width)| {
+                let gap = " ".repeat(width - text.chars().count());
+                format!(" {}{gap} ", paint(style, *tone, text))
+            })
+            .collect();
+        out.push(format!("{bar}{}{bar}", cells.join(&bar)));
+        if i == 0 {
+            out.push(rule("\u{251c}", "\u{253c}", "\u{2524}"));
+        }
+    }
+    out.push(rule("\u{2570}", "\u{2534}", "\u{256f}"));
 }
 
 fn show_text(show: &ShowResult, out: &mut Vec<String>) {
@@ -671,4 +884,218 @@ fn plan_text(plan: &PlanResult, out: &mut Vec<String>) {
         None => "~ no system profile".to_string(),
     });
     out.push(format!("~ gc root {}", bound.gc_root));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::{Link, Nixos};
+
+    const NOW: i64 = 1_700_000_000 + 2 * 86400;
+
+    fn path(hash: char, name: &str) -> String {
+        format!("/nix/store/{}-{name}", hash.to_string().repeat(32))
+    }
+
+    fn link(out: &str, rev: Option<&str>) -> Link {
+        Link {
+            out: out.into(),
+            source: None,
+            revision: rev.map(String::from),
+        }
+    }
+
+    fn nixos(name: &str, rev: Option<&str>, boot: &[&str], failed: &[&str]) -> Observation {
+        let current = link(
+            &path('b', &format!("nixos-system-{name}-26.11.20261127")),
+            rev,
+        );
+        Observation {
+            nixos: Some(Nixos {
+                booted: current.clone(),
+                boot_parts: Some(boot.iter().map(|p| p.to_string()).collect()),
+                failed_units: failed.iter().map(|u| u.to_string()).collect(),
+                listeners: vec![],
+            }),
+            current,
+            profile: None,
+            generations: vec![],
+        }
+    }
+
+    fn at(rev: Option<&str>, place: Place) -> Position {
+        Position {
+            reference: Some("origin/main".into()),
+            rev: rev.map(String::from),
+            dirty: false,
+            committed: rev.map(|_| 1_700_000_000),
+            place,
+        }
+    }
+
+    fn declared(class: Class) -> Machine {
+        Machine {
+            attr_path: vec![],
+            class,
+            target_host: None,
+        }
+    }
+
+    fn machine(name: &str, observation: &Observation, position: Position) -> MachineStatus {
+        let class = match observation.nixos {
+            Some(_) => Class::Nixos,
+            None => Class::Darwin,
+        };
+        MachineStatus::new(name, &declared(class), Ok(observation), None, |_| position)
+    }
+
+    fn fleet() -> StatusResult {
+        let (old, side) = ("3f9a1c2".repeat(6), "c41d9e0".repeat(6));
+        let unknown = Place::Unknown {
+            reason: "no-revision".into(),
+        };
+        let darwin = Observation {
+            current: link(&path('d', "darwin-system-26.11.abc"), Some(&old)),
+            profile: None,
+            generations: vec![],
+            nixos: None,
+        };
+        let gone = Error::unreachable(
+            "root@gone.test: ssh: connect to host gone.test port 22: Operation timed out",
+        );
+        StatusResult {
+            machines: vec![
+                machine(
+                    "web1",
+                    &nixos("web1", Some(&old), &[], &[]),
+                    at(Some(&old), Place::OnRef { behind: 0 }),
+                ),
+                machine(
+                    "web2",
+                    &nixos("web2", Some(&old), &["kernel"], &[]),
+                    at(Some(&old), Place::OnRef { behind: 3 }),
+                ),
+                machine(
+                    "web3",
+                    &nixos(
+                        "web3",
+                        Some(&side),
+                        &[],
+                        &["nginx.service", "a.service", "b.service"],
+                    ),
+                    at(Some(&side), Place::NotOnRef),
+                ),
+                machine("web4", &nixos("web4", None, &[], &[]), at(None, unknown)),
+                machine(
+                    "laptop",
+                    &darwin,
+                    at(Some(&old), Place::OnRef { behind: 0 }),
+                ),
+                MachineStatus::new(
+                    "gone",
+                    &declared(Class::Nixos),
+                    Err(&gone),
+                    None,
+                    |_| unreachable!(),
+                ),
+            ],
+            version: 1,
+            observed_at: NOW,
+            reference: Some("origin/main".into()),
+            to: None,
+        }
+    }
+
+    #[test]
+    fn status_draws_a_boxed_table_with_one_row_per_machine() {
+        let style = Style {
+            color: false,
+            now: NOW,
+        };
+        let text = Report::Status(fleet()).text(&style);
+        assert_eq!(
+            text,
+            "\
+╭───┬─────────┬──────────────────────────────────┬──────────┬──────────────────╮
+│   │ machine │ source                           │ boot     │ failed           │
+├───┼─────────┼──────────────────────────────────┼──────────┼──────────────────┤
+│ ● │ web1    │ main                             │ ok       │                  │
+│ ● │ web2    │ main~3 3f9a1c2 2d                │ required │                  │
+│ ✗ │ web3    │ not on main c41d9e0 2d           │ ok       │ nginx.service +2 │
+│ ? │ web4    │ unknown · nixos 26.11.20261127   │ ok       │                  │
+│ ● │ laptop  │ main                             │          │                  │
+│ ✗ │ gone    │ unreachable: Operation timed out │          │                  │
+╰───┴─────────┴──────────────────────────────────┴──────────┴──────────────────╯
+"
+        );
+    }
+
+    #[test]
+    fn each_state_has_its_mark_and_color() {
+        let style = Style {
+            color: true,
+            now: NOW,
+        };
+        let text = Report::Status(fleet()).text(&style);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[3].contains("\x1b[32m●\x1b[0m"), "{}", lines[3]);
+        assert!(lines[4].contains("\x1b[33m●\x1b[0m"), "{}", lines[4]);
+        assert!(lines[4].contains("\x1b[33mrequired\x1b[0m"), "{}", lines[4]);
+        assert!(lines[5].contains("\x1b[31m✗\x1b[0m"), "{}", lines[5]);
+        assert!(
+            lines[5].contains("\x1b[31mnginx.service +2\x1b[0m"),
+            "{}",
+            lines[5]
+        );
+        assert!(lines[6].contains("\x1b[90m?\x1b[0m"), "{}", lines[6]);
+        assert!(lines[0].starts_with("\x1b[2m╭"), "{}", lines[0]);
+    }
+
+    #[test]
+    fn a_failed_unit_outranks_being_behind_and_unknown_outranks_a_reboot() {
+        let failing = machine(
+            "a",
+            &nixos("a", None, &["kernel"], &["x.service"]),
+            at(None, Place::OnRef { behind: 2 }),
+        );
+        assert_eq!(failing.state, State::Problem);
+        let unplaced = machine(
+            "b",
+            &nixos("b", None, &["kernel"], &[]),
+            at(None, Place::NotInCheckout),
+        );
+        assert_eq!(unplaced.state, State::Unknown);
+    }
+
+    #[test]
+    fn a_dirty_tree_on_main_is_pending_and_off_main_is_a_problem() {
+        let rev = "3f9a1c2".repeat(6);
+        let dirty = |place| Position {
+            dirty: true,
+            ..at(Some(&rev), place)
+        };
+        let style = Style {
+            color: false,
+            now: NOW,
+        };
+        let on_main = machine(
+            "a",
+            &nixos("a", Some(&rev), &[], &[]),
+            dirty(Place::OnRef { behind: 0 }),
+        );
+        assert_eq!(on_main.state, State::Pending);
+        assert_eq!(source_cell(&style, &on_main).1, Tone::Yellow);
+        let behind = machine(
+            "b",
+            &nixos("b", Some(&rev), &[], &[]),
+            dirty(Place::OnRef { behind: 2 }),
+        );
+        assert_eq!(source_cell(&style, &behind).1, Tone::Yellow);
+        let off = machine(
+            "c",
+            &nixos("c", Some(&rev), &[], &[]),
+            dirty(Place::NotOnRef),
+        );
+        assert_eq!(off.state, State::Problem);
+    }
 }

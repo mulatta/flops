@@ -87,8 +87,14 @@ in
     };
     source.enable = lib.mkOption {
       type = lib.types.bool;
-      default = true;
-      description = "Link the source of `flops.flake` at `$out/flake` in the system.";
+      default = false;
+      description = "Link the source of `flops.flake` at `$out/flops/source` in the system. The whole source then reaches every machine's store.";
+    };
+    revision = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching "[0-9a-f]+(-dirty)?");
+      default = if cfg.flake == null then null else cfg.flake.rev or cfg.flake.dirtyRev or null;
+      defaultText = lib.literalExpression "config.flops.flake.rev or config.flops.flake.dirtyRev or null";
+      description = "The commit that the system is built from, written to `$out/flops/revision`. A fleet sets it for the machines it declares. While it is `null`, the file is absent.";
     };
     inputs.enable = lib.mkOption {
       type = lib.types.bool;
@@ -178,7 +184,10 @@ in
 
   config = lib.mkIf (cfg.flake != null) {
     system.systemBuilderCommands = lib.mkMerge [
-      (lib.mkIf cfg.source.enable "ln -s ${cfg.flake} $out/flake")
+      (lib.mkIf cfg.source.enable "mkdir -p $out/flops && ln -s ${cfg.flake} $out/flops/source")
+      (lib.mkIf (
+        cfg.revision != null
+      ) "mkdir -p $out/flops && printf '%s\\n' ${lib.escapeShellArg cfg.revision} > $out/flops/revision")
       (lib.mkIf cfg.inputs.enable ''
         mkdir -p $out/flops
         printf '%s\n' ${
