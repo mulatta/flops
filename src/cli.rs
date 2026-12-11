@@ -7,7 +7,7 @@ use crate::plan::Mode;
 use crate::reference::{Ref, Selector};
 
 pub const USAGE: &str = "\
-usage: flops [--flake PATH] [--impure] [--json] [--color WHEN] [-v] COMMAND [ARGS]
+usage: flops [--flake PATH] [--impure] [--eval-batch N] [--json] [--color WHEN] [-v] COMMAND [ARGS]
 
 commands:
   status [SELECTOR...] [--to REF]       one line per machine, read over SSH
@@ -21,6 +21,8 @@ commands:
 options:
   --flake PATH  the flake that declares the fleet (default: .)
   --impure      evaluate without pure mode, for inputs outside the flake
+  --eval-batch N
+                evaluate N machines per iets process (default: 6; 0: one per value)
   --json        print JSON on stdout
   --color WHEN  color the table: auto (a terminal without NO_COLOR), always, or never
   -v            print each iets, ssh, and nix command before it runs
@@ -38,6 +40,7 @@ pub struct Args {
     pub color: Color,
     pub flake: PathBuf,
     pub impure: bool,
+    pub eval_batch: usize,
     pub json: bool,
     pub verbose: bool,
     pub command: Command,
@@ -103,7 +106,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, Rejected> {
         while let Some(word) = words.next() {
             match word.as_str() {
                 "--json" => json = true,
-                "--flake" | "--from" | "--to" | "-o" | "--color" => {
+                "--flake" | "--from" | "--to" | "-o" | "--color" | "--eval-batch" => {
                     words.next();
                 }
                 w if !w.starts_with('-') => {
@@ -126,6 +129,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
     let mut flake = PathBuf::from(".");
     let mut color = Color::Auto;
     let (mut impure, mut json, mut verbose) = (false, false, false);
+    let mut eval_batch = 6;
     let mut command: Option<String> = None;
     let mut positionals: Vec<String> = Vec::new();
     let (mut from, mut to): (Option<Ref>, Option<Ref>) = (None, None);
@@ -159,6 +163,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
                 }
             }
             Long("impure") => impure = true,
+            Long("eval-batch") => {
+                let text = parser.value().map_err(usage)?.string().map_err(usage)?;
+                eval_batch = text.parse().map_err(|_| {
+                    Error::usage(format!(
+                        "--eval-batch takes a non-negative integer, not '{text}'"
+                    ))
+                })?;
+            }
             Short('v') => verbose = true,
             Short('h') | Long("help") => command = Some("help".into()),
             Long("version") => command = Some("version".into()),
@@ -243,6 +255,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
         color,
         flake,
         impure,
+        eval_batch,
         json,
         verbose,
         command,
@@ -283,6 +296,18 @@ mod tests {
             args("--color sometimes status").unwrap_err().error.code,
             "usage"
         );
+    }
+
+    #[test]
+    fn eval_batch_defaults_to_six_and_takes_a_count() {
+        assert_eq!(args("status").unwrap().eval_batch, 6);
+        assert_eq!(args("--eval-batch 3 status").unwrap().eval_batch, 3);
+        assert_eq!(args("--eval-batch 0 status").unwrap().eval_batch, 0);
+        let error = args("--eval-batch x status").unwrap_err().error;
+        assert_eq!(error.code, "usage");
+        assert!(error.message.contains("--eval-batch"), "{}", error.message);
+        let rejected = args("--json --eval-batch x impact --from a --to b").unwrap_err();
+        assert_eq!((rejected.json, rejected.command.as_str()), (true, "impact"));
     }
 
     #[test]
