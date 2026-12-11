@@ -89,8 +89,8 @@ pub const COMMANDS: &[Entry] = &[
     },
     Entry {
         name: "plan",
-        usage: "plan [HOST] [--all] --to REF [--boot | --test] [-o FILE]",
-        summary: "predict restarts by running the target's dry activation as root on the machine; keeps no GC root",
+        usage: "plan [HOST...] [--all] --to REF [--boot | --test] [-o FILE]",
+        summary: "run dry activation as root on each selected machine and save the plan with -o",
         effects: &[
             EvaluateFlake,
             WriteLocalStore,

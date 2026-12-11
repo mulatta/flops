@@ -15,6 +15,7 @@ pub enum Mode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bindings {
+    pub target: String,
     pub host_key: Option<String>,
     pub current: String,
     pub profile: Option<String>,
@@ -71,7 +72,7 @@ pub fn host_key(stderr: &str) -> Option<String> {
         .map(|word| word.trim_end_matches(',').to_string())
 }
 
-pub fn parse(host_key: Option<String>, text: &str) -> Result<Reading, String> {
+pub fn parse(out: &str, host_key: Option<String>, text: &str) -> Result<Reading, String> {
     let (head, dry_activate) = text
         .split_once("\n@flops dry-activate\n")
         .ok_or("the reply has no dry-activate section")?;
@@ -85,6 +86,7 @@ pub fn parse(host_key: Option<String>, text: &str) -> Result<Reading, String> {
     }
     Ok(Reading {
         bindings: Bindings {
+            target: out.into(),
             host_key,
             current: machine::readlink(sections.get("current")?).ok_or("current has no target")?,
             profile: machine::readlink(sections.get("profile")?),
@@ -97,14 +99,16 @@ fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
+const CHECK: &str = r#"s() { printf '@flops %s\n' "$1"; }
+[ "$(id -u)" = 0 ] || { echo "flops plan needs root on the machine" >&2; exit 1; }
+s current; current=$(readlink /run/current-system); echo "$current"
+"#;
+
 pub fn script(out: &str, current: &str) -> String {
     let switch = quote(&format!("{out}/bin/switch-to-configuration"));
     let (out, current) = (quote(out), quote(current));
     format!(
-        r#"s() {{ printf '@flops %s\n' "$1"; }}
-[ "$(id -u)" = 0 ] || {{ echo "flops plan needs root on the machine" >&2; exit 1; }}
-s current; current=$(readlink /run/current-system); echo "$current"
-[ "$current" = {current} ] || exit 0
+        r#"{CHECK}[ "$current" = {current} ] || exit 0
 s profile; readlink -e /nix/var/nix/profiles/system
 s realise; nix-store --realise {out} || exit 1
 output=$({switch} dry-activate 2>&1); status=$?
@@ -112,6 +116,24 @@ s dry-activate-status; echo "$status"
 s dry-activate; printf '%s\n' "$output"
 "#
     )
+}
+
+fn check_current(name: &str, current: &str, text: &str) -> Result<(), Error> {
+    let head = (text.split_once("\n@flops dry-activate\n")).map_or(text, |(head, _)| head);
+    let now = Sections::new(head)
+        .get("current")
+        .map(machine::readlink)
+        .map_err(|e| Error::flops("tool-failed", format!("{name}: {e}")))?;
+    if now.as_deref() != Some(current) {
+        return Err(Error::flops(
+            "binding-changed",
+            format!(
+                "{name}: current changed from {current} to {} while flops planned",
+                now.unwrap_or_default()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 pub fn read(
@@ -125,23 +147,12 @@ pub fn read(
     if !crate::reference::in_store(out) {
         return Err(failed(format!("the target {out} is not a store path")));
     }
+    let check = machine::session(name, machine, &[], CHECK, verbose)?;
+    check_current(name, current, &check.stdout)?;
+    machine::send(machine, out, verbose)?;
     let options = ["-v", "-o", "ControlPath=none"];
     let reply = machine::session(name, machine, &options, &script(out, current), verbose)?;
-    let head = (reply.stdout.split_once("\n@flops dry-activate\n"))
-        .map_or(reply.stdout.as_str(), |(head, _)| head);
-    let now = Sections::new(head)
-        .get("current")
-        .map(machine::readlink)
-        .map_err(failed)?;
-    if now.as_deref() != Some(current) {
-        return Err(Error::flops(
-            "binding-changed",
-            format!(
-                "{name}: current changed from {current} to {} while flops planned",
-                now.unwrap_or_default()
-            ),
-        ));
-    }
+    check_current(name, current, &reply.stdout)?;
     let host_key = match (&machine.target_host, host_key(&reply.stderr)) {
         (Some(host), None) => {
             return Err(failed(format!(
@@ -150,7 +161,7 @@ pub fn read(
         }
         (_, key) => key,
     };
-    parse(host_key, &reply.stdout).map_err(failed)
+    parse(out, host_key, &reply.stdout).map_err(failed)
 }
 
 #[cfg(test)]
@@ -206,6 +217,7 @@ would stop the following user units: g.service
     #[test]
     fn a_reading_binds_the_host_key_current_and_profile() {
         let reading = parse(
+            OUT,
             Some(KEY.into()),
             &reply("would restart the following units: a.service\n"),
         )
@@ -213,6 +225,7 @@ would stop the following user units: g.service
         assert_eq!(
             reading.bindings,
             Bindings {
+                target: OUT.into(),
                 host_key: Some(KEY.into()),
                 current: CURRENT.into(),
                 profile: Some(CURRENT.into()),
@@ -224,7 +237,7 @@ would stop the following user units: g.service
     #[test]
     fn dry_activate_output_that_looks_like_a_section_stays_in_other() {
         let text = reply("@flops profile\nsetting up /etc...\n");
-        let reading = parse(None, &text).unwrap();
+        let reading = parse(OUT, None, &text).unwrap();
         assert_eq!(
             reading.predict.other,
             ["@flops profile", "setting up /etc..."]
@@ -235,7 +248,7 @@ would stop the following user units: g.service
     #[test]
     fn a_machine_without_a_profile_binds_none() {
         let text = reply("").replace(&format!("@flops profile\n{CURRENT}\n"), "@flops profile\n");
-        assert_eq!(parse(None, &text).unwrap().bindings.profile, None);
+        assert_eq!(parse(OUT, None, &text).unwrap().bindings.profile, None);
     }
 
     #[test]
@@ -267,7 +280,7 @@ would stop the following user units: g.service
     fn a_failed_dry_activation_is_an_error_with_its_output() {
         let text = reply("activation script failed\n")
             .replace("dry-activate-status\n0\n", "dry-activate-status\n1\n");
-        let error = parse(None, &text).unwrap_err();
+        let error = parse(OUT, None, &text).unwrap_err();
         assert!(error.contains("activation script failed"), "{error}");
     }
 

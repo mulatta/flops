@@ -36,12 +36,12 @@ that CI builds from git.
 |---|---|---|
 | `help` | This list. With `--json`, the format version, the commands with the tags of their effects, and the exit codes, as in [help](json.md#help) | None |
 | `version` | The version of flops. With `--json`, `{"version": "…"}`. | None |
-| `machines` | List each machine’s name, class, system, tags, and targetHost. | None |
+| `machines` | List each machine's name, class, system, tags, and targetHost. | None |
 | `status [HOST…] [--all] [--to REF]` | A boxed table with one row per machine: a state mark, the machine, its source, whether a reboot is required, and its failed units. With `--to`, a last column says whether the machine is `same` as `REF`, `differs`, or is `unknown`. See [Status table](#status-table). | Read |
 | `show [HOST]` | The current and booted systems, source, and profile, followed by one row per failed unit and listening socket. Only the first row of each list carries its field name. | Read |
 | `generations [HOST]` | One row per generation. The newest generation with the current or booted path carries the corresponding mark. | Read |
 | `diff [HOST…] [--all] [--from REF] --to REF` | One row per system or model change. An unchanged machine has one `same` row. | Read without `--from` |
-| `plan [HOST] [--all] --to REF [--boot \| --test] [-o FILE]` | Predict restarts with a dry activation and write a plan bound to the machine's state | Runs the target's dry activation as root, and adds store paths |
+| `plan [HOST…] [--all] --to REF [--boot \| --test] [-o FILE]` | One row per predicted unit action. Save the selected machines together with `-o FILE`. | Runs the target's dry activation as root, and adds store paths |
 | `apply PLAN` | Run the plan | Root |
 | `rollback HOST [--to gen:N] [--yes]` | Make a plan to the previous generation, or to generation N, and apply it after you confirm | Root |
 | `verify HOST [--deploy ID]` | Compare a deploy's prediction with what happened, and append the result to the ledger. Without `--deploy`, the last deploy. | Read, and write the ledger |
@@ -55,31 +55,25 @@ root on the machine. That is code of the target: it takes the switch lock in
 `/run/nixos` and runs the target's dry-activation scripts, and flops does not
 bound what it writes. flops does not build the target.
 
-`plan` evaluates and resolves both systems first. When the local store has
-the target path and the machine has a `targetHost`, flops then copies the
-target to the machine with `nix copy --to ssh-ng://TARGETHOST
---no-check-sigs`, which the machine accepts from a trusted user such as root.
-Otherwise the path must be in the machine's store or in a cache that the
-machine trusts. The copy runs before the script below checks root and
-`current`, so the target can reach the machine's store even when the script
-refuses the plan.
+For each selected machine, flops resolves the target system and checks
+the remote UID and `/run/current-system`. A non-root UID is a
+`tool-failed` error. A changed current system is a `binding-changed`
+error with exit code 3. Both checks run before flops copies the target.
 
-flops then sends one script to `sh -s` over the `ssh` call of
-[Reading a machine](#reading-a-machine), with `-v -o ControlPath=none` in
-front of the other options. The host key binding is the fingerprint on the
-last `Server host key` or `Server host certificate` line that `ssh -v`
-prints, so it is the key that `ssh` verified for the target, after any jump
-host. The script refuses to run unless it is root. It reads
-`/run/current-system` and, when that differs from the `current` that the plan
-resolved, stops before the script writes anything; `plan` then exits 3 with
-`binding-changed` and writes no plan. Otherwise the script reads the target
-of the system profile, realises the target with `nix-store --realise`, and
-runs the dry activation last. `plan` registers no GC root, so the machine's
-garbage collector may delete the target before `apply`, which realises it
-again. `-o FILE` is written to a temporary file and renamed, so
-a failed plan leaves no file. A machine whose `current` has no
-usable `flake` link still gets a plan, with the model and `sameModuloSource`
-unknown.
+When the local store has the target path and the machine has a `targetHost`,
+flops copies the path with `nix copy --to ssh-ng://TARGETHOST --no-check-sigs`.
+Otherwise the path must be in the machine's store or in a cache it trusts.
+
+The dry-activation session uses `ssh -v -o ControlPath=none`. The plan binds
+the fingerprint of the last server host key or certificate verified by SSH.
+This session checks the UID and current system again, reads the profile,
+realises the target, and runs the dry activation. A change since the first
+check can stop activation after the copy. The plan registers no GC root.
+
+The text table lists one row per unit to stop, restart, reload, or start.
+The JSON result includes every selected machine and the other dry-activation
+messages. After every machine succeeds, `-o FILE` atomically replaces
+the file with that result. A failed plan preserves an existing file.
 
 `rollback` asks for confirmation on a terminal. With `--yes`, it does not ask.
 
@@ -106,7 +100,7 @@ ssh -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliv
 
 A machine whose `targetHost` is `null` runs `sh -s` locally. The commands are
 `readlink` of `/run/current-system`, `/run/booted-system`, the system profile,
-each profile generation, and the `flake` link inside each of those paths,
+each profile generation, and the `flops/source` link inside each of those paths,
 `cat` of `flops/revision` in the same paths, a comparison of the `kernel`,
 `initrd`, and `kernel-modules` links of the booted and current systems, then
 `systemctl --failed --no-legend --plain` and `ss -tlnH`. A darwin machine runs
@@ -114,7 +108,7 @@ only the commands for the current system, the profile, and the generations. `sta
 A machine whose `systemctl` or `ss` fails reports the error `tool-failed`.
 
 flops runs `ssh` and `nix` from `PATH`, so your SSH configuration applies.
-flops resolves a machine's `flake` link only when it points into the Nix store,
+flops resolves a machine's `flops/source` link only when it points into the Nix store,
 `NIX_STORE_DIR` or `/nix/store`. When that source is missing from the local
 store, flops copies it with `nix copy --from ssh-ng://TARGETHOST -- SOURCE`
 and passes the `ssh` options above in `NIX_SSHOPTS`. A `targetHost` that is
@@ -127,7 +121,7 @@ has no answer, for example because its system is `unresolved`, gives 2. A
 machine that differs from `REF` gives 1. Failed units do not change the exit
 code. When the current path is exactly the out path of `REF`, `status --to`
 reports that the machine does not differ without resolving its source, and
-`diff` still needs the `flake` link.
+`diff` resolves its source through the recorded revision or source link.
 
 ## Platforms
 
@@ -149,9 +143,12 @@ tag with a leading `@`.
 | `@server` | Every machine with the tag `server` |
 | `@all` | Every machine |
 
-A tag that the fleet does not declare and that is not built in is a usage
-error. With no HOST, `status`, `show`, `generations`, `diff`, and `plan` select the machine whose name matches the local hostname. An unknown hostname is a usage error. Use `--all` with `status`, `diff`, or `plan` for the fleet. HOST and `--all` together are a usage error. `apply` and
-`rollback` act on one machine, which the plan or the argument names.
+An unknown machine or tag is a usage error. With no HOST, `status`, `show`,
+`generations`, `diff`, and `plan` select the machine whose name matches the
+local hostname. An unknown hostname is a usage error. Use `--all` with
+`status`, `diff`, or `plan` for the fleet. HOST and `--all` together are a
+usage error. For `show` and `generations`, the selection must name one machine.
+The planned `apply FILE` command takes its machines from the saved plan.
 
 When both references are revisions or `wt`, `diff` reads the fleet of each revision separately. A machine that only one
 revision declares is reported as added or removed. A machine name or a tag is

@@ -6,14 +6,12 @@ use serde::Serialize;
 
 use Evidence::{Computed, Observed};
 
-use crate::compare::{Changes, Condition, FirewallChanges, ModelDiff, UnitChanges};
+use crate::compare::{Condition, ModelDiff};
 use crate::eval::Source as System;
 use crate::fleet::{Class, Machine};
 use crate::machine::{Generation, Link, Listener, Observation};
 use crate::plan::{Bindings, Mode, Prediction};
 use crate::position::{Place, Position};
-
-pub const LEGEND: &str = "= computed  ~ observed  ! proven";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -396,27 +394,25 @@ impl Generations {
     }
 }
 
-#[derive(Debug, Serialize)]
-pub struct Current {
+#[derive(Serialize)]
+pub struct PlanTarget {
     #[serde(rename = "ref")]
-    pub reference: &'static str,
-    pub out: String,
-    pub generation: Option<u32>,
-    pub evidence: Evidence,
+    pub reference: String,
+    pub rev: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize)]
+pub struct MachinePlan {
+    pub bound: Bindings,
+    pub predict: Evidenced<Prediction>,
+}
+
+#[derive(Serialize)]
 pub struct PlanResult {
     pub flops: u8,
-    pub host: String,
     pub mode: Mode,
-    pub from: Current,
-    pub to: SystemRef,
-    pub bound: Bindings,
-    pub same_modulo_source: Obtained<bool>,
-    pub predict: Evidenced<Prediction>,
-    pub model: Obtained<ModelDiff>,
+    pub to: PlanTarget,
+    pub machines: BTreeMap<String, MachinePlan>,
 }
 
 #[derive(Serialize)]
@@ -431,48 +427,7 @@ pub struct Machines {
     pub machines: Vec<NamedMachine>,
 }
 
-#[derive(Serialize)]
-pub struct FleetPlan {
-    pub flops: u8,
-    pub mode: Mode,
-    pub to: PlanTarget,
-    pub machines: BTreeMap<String, MachinePlan>,
-}
-
-#[derive(Serialize)]
-pub struct PlanTarget {
-    #[serde(rename = "ref")]
-    pub reference: String,
-    pub rev: Option<String>,
-}
-
-#[derive(Serialize)]
-pub struct MachinePlan {
-    bound: BoundTarget,
-    predict: Evidenced<Prediction>,
-}
-
-#[derive(Serialize)]
-struct BoundTarget {
-    target: String,
-    #[serde(flatten)]
-    machine: Bindings,
-}
-
-impl From<PlanResult> for MachinePlan {
-    fn from(plan: PlanResult) -> Self {
-        Self {
-            bound: BoundTarget {
-                target: plan.to.out,
-                machine: plan.bound,
-            },
-            predict: plan.predict,
-        }
-    }
-}
-
 pub enum Report {
-    FleetPlan(FleetPlan),
     Machines(Machines),
     Help,
     Version,
@@ -480,7 +435,7 @@ pub enum Report {
     Show(ShowResult),
     Generations(Generations),
     Diff(DiffResult),
-    Plan(Box<PlanResult>),
+    Plan(PlanResult),
 }
 
 impl Report {
@@ -497,12 +452,11 @@ impl Report {
                     .iter()
                     .any(|m| !matches!(m.difference, Difference::Same { .. })),
             ),
-            Report::Plan(_) | Report::FleetPlan(_) => 0,
+            Report::Plan(_) => 0,
         }
     }
 
     pub fn text(&self, style: &Style) -> String {
-        let mut out = vec![LEGEND.to_string()];
         match self {
             Report::Help => return crate::help::usage(),
             Report::Version => return format!("flops {}\n", env!("CARGO_PKG_VERSION")),
@@ -525,36 +479,15 @@ impl Report {
                         machine.target_host.clone().unwrap_or_default(),
                     ]);
                 }
-                return table.render(style);
+                table
             }
-            Report::Status(status) => return status_text(status, style).render(style),
-            Report::Show(show) => return show_text(show).render(style),
-            Report::Generations(history) => return history.table().render(style),
-            Report::Diff(diff) => return diff_text(diff).render(style),
-            Report::FleetPlan(plan) => {
-                let mut table = Table::new(&[
-                    ("machine", None),
-                    ("would", Some(Observed)),
-                    ("unit", Some(Observed)),
-                ]);
-                for (name, machine) in &plan.machines {
-                    let predict = &machine.predict.value;
-                    for (action, units) in [
-                        ("stop", &predict.stop),
-                        ("restart", &predict.restart),
-                        ("reload", &predict.reload),
-                        ("start", &predict.start),
-                    ] {
-                        for unit in units {
-                            table.row([name.clone(), action.into(), unit.clone()]);
-                        }
-                    }
-                }
-                return table.render(style);
-            }
-            Report::Plan(plan) => plan_text(plan, &mut out),
+            Report::Status(status) => status_text(status, style),
+            Report::Show(show) => show_text(show),
+            Report::Generations(history) => history.table(),
+            Report::Diff(diff) => diff_text(diff),
+            Report::Plan(plan) => plan_text(plan),
         }
-        out.join("\n") + "\n"
+        .render(style)
     }
 }
 
@@ -575,7 +508,6 @@ pub fn json(report: Result<&Report, &Error>) -> String {
         Ok(Report::Generations(history)) => text(history),
         Ok(Report::Show(show)) => text(show),
         Ok(Report::Diff(diff)) => text(diff),
-        Ok(Report::FleetPlan(plan)) => text(plan),
         Ok(Report::Plan(plan)) => text(plan),
         Err(error) => text(Failure { error }),
     }
@@ -879,28 +811,6 @@ fn show_text(show: &ShowResult) -> Table {
     table
 }
 
-fn revision(revision: &Revision) -> String {
-    let mut notes = Vec::new();
-    if let Some(rev) = &revision.rev {
-        notes.push(rev.chars().take(12).collect::<String>());
-    }
-    if revision.dirty {
-        notes.push("dirty".to_string());
-    }
-    match notes.is_empty() {
-        true => revision.reference.clone(),
-        false => format!("{} ({})", revision.reference, notes.join(", ")),
-    }
-}
-
-fn lines(out: &mut Vec<String>, what: &str, changes: &[(&str, &[String])]) {
-    for (verb, items) in changes {
-        if !items.is_empty() {
-            out.push(format!("= {what} {verb}: {}", items.join(", ")));
-        }
-    }
-}
-
 fn reason(condition: &Condition) -> &'static str {
     match condition {
         Condition::InputDerivations => "input derivations differ",
@@ -986,112 +896,26 @@ fn diff_text(diff: &DiffResult) -> Table {
     table
 }
 
-fn model_text(
-    units: &UnitChanges,
-    firewall: &FirewallChanges,
-    vhosts: &Changes,
-    dirs: &Changes,
-    out: &mut Vec<String>,
-) {
-    lines(
-        out,
-        "units",
-        &[
-            ("changed", &units.changed),
-            ("added", &units.added),
-            ("removed", &units.removed),
-        ],
-    );
-    if firewall.enable.from != firewall.enable.to {
-        out.push(format!(
-            "= firewall enable: {} -> {}",
-            firewall.enable.from, firewall.enable.to
-        ));
-    }
-    lines(
-        out,
-        "firewall",
-        &[
-            ("opens", &firewall.opens),
-            ("closes", &firewall.closes),
-            ("unmodeled", &firewall.unmodeled),
-        ],
-    );
-    lines(
-        out,
-        "vhosts",
-        &[("added", &vhosts.added), ("removed", &vhosts.removed)],
-    );
-    lines(
-        out,
-        "state directories",
-        &[("added", &dirs.added), ("removed", &dirs.removed)],
-    );
-}
-
-fn plan_text(plan: &PlanResult, out: &mut Vec<String>) {
-    let from = &plan.from;
-    out.push(match from.generation {
-        Some(n) => format!("~ from current generation {n} {}", from.out),
-        None => format!("~ from current {}", from.out),
-    });
-    out.push(format!(
-        "= to {} {}",
-        revision(&plan.to.revision),
-        plan.to.out
-    ));
-    out.push(match &plan.same_modulo_source {
-        Obtained::Known(same) => format!(
-            "= same modulo source: {}",
-            match same.value {
-                true => "yes",
-                false => "no",
+fn plan_text(plan: &PlanResult) -> Table {
+    let mut table = Table::new(&[
+        ("machine", None),
+        ("would", Some(Observed)),
+        ("unit", Some(Observed)),
+    ]);
+    for (name, machine) in &plan.machines {
+        let prediction = &machine.predict.value;
+        for (action, units) in [
+            ("stop", &prediction.stop),
+            ("restart", &prediction.restart),
+            ("reload", &prediction.reload),
+            ("start", &prediction.start),
+        ] {
+            for unit in units {
+                table.row([name.clone(), action.into(), unit.clone()]);
             }
-        ),
-        Obtained::Unknown { reason, .. } => format!("  same modulo source: unknown, {reason}"),
-    });
-    match &plan.model {
-        Obtained::Known(model) => {
-            let model = &model.value;
-            model_text(
-                &model.units,
-                &model.firewall,
-                &model.vhosts,
-                &model.state_dirs,
-                out,
-            )
-        }
-        Obtained::Unknown { reason, .. } => out.push(format!("  model: unknown, {reason}")),
-    }
-    let predict = &plan.predict.value;
-    for (verb, units) in [
-        ("stop", &predict.stop),
-        ("restart", &predict.restart),
-        ("reload", &predict.reload),
-        ("start", &predict.start),
-    ] {
-        if !units.is_empty() {
-            out.push(format!("~ would {verb}: {}", units.join(", ")));
         }
     }
-    out.extend(predict.other.iter().map(|line| format!("~ {line}")));
-    let bound = &plan.bound;
-    out.push(format!(
-        "  mode {}",
-        match plan.mode {
-            Mode::Switch => "switch",
-            Mode::Boot => "boot",
-            Mode::Test => "test",
-        }
-    ));
-    out.push(match &bound.host_key {
-        Some(key) => format!("~ host key {key}"),
-        None => "~ no host key, the machine is local".to_string(),
-    });
-    out.push(match &bound.profile {
-        Some(profile) => format!("~ profile {profile}"),
-        None => "~ no system profile".to_string(),
-    });
+    table
 }
 
 #[cfg(test)]

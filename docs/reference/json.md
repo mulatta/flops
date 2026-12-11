@@ -136,7 +136,7 @@ have the reason `unsupported-platform`.
 
 `profile` and `failedUnits` mean what they mean in [status](#status).
 `current` and `booted` are paths here, and `source` is the target of the
-`flake` link in `current`. The observed `listeners` list holds the local address
+`flops/source` link in `current`. The observed `listeners` list holds the local address
 and port of each listening TCP socket. On Darwin, `booted`, `failedUnits`,
 and `listeners` have the reason `unsupported-platform`.
 
@@ -218,64 +218,45 @@ know asks before it runs the command.
 
 ## Plan file
 
-With `--all`, the result and plan file contain `flops`, `mode`, `to` with
-`ref` and `rev`, and a `machines` object keyed by name. Each machine has
-`bound` with its target output path in `target` and the bindings below,
-and `predict` with its observed unit actions.
-
-`flops plan -o FILE` writes this object, and `flops apply FILE` reads it.
+`flops plan -o FILE` saves the same object that `--json` prints.
 
 ```json
 {
   "flops": 1,
-  "host": "web1",
   "mode": "switch",
-  "from": { "ref": "current", "out": "/nix/store/…", "generation": 41, "evidence": "observed" },
-  "to": { "ref": "main", "rev": "…", "dirty": false, "drv": "/nix/store/….drv", "out": "/nix/store/…", "generation": null, "evidence": "computed" },
-  "bound": {
-    "hostKey": "SHA256:…",
-    "current": "/nix/store/…",
-    "profile": "/nix/store/…"
-  },
-  "sameModuloSource": { "value": false, "evidence": "computed" },
-  "predict": {
-    "value": {
-      "stop": [],
-      "restart": ["telegraf.service"],
-      "reload": [],
-      "start": [],
-      "other": ["would activate the configuration..."]
-    },
-    "evidence": "observed"
-  },
-  "model": {
-    "value": {
-      "units": { "added": [], "removed": [], "changed": ["telegraf.service"] },
-      "firewall": { "enable": { "from": true, "to": true }, "opens": [], "closes": [], "unmodeled": [] },
-      "vhosts": { "added": [], "removed": [] },
-      "stateDirs": { "added": [], "removed": [] }
-    },
-    "evidence": "computed"
+  "to": { "ref": "main", "rev": "3f2a…" },
+  "machines": {
+    "web1": {
+      "bound": {
+        "target": "/nix/store/…-nixos-system-web1-new",
+        "hostKey": "SHA256:…",
+        "current": "/nix/store/…-nixos-system-web1-old",
+        "profile": null
+      },
+      "predict": {
+        "value": { "stop": [], "restart": ["web.service"], "reload": [], "start": [], "other": [] },
+        "evidence": "observed"
+      }
+    }
   }
 }
 ```
 
-| Field | Meaning |
-|---|---|
-| `flops` | The version of the plan file format. A reader refuses a version newer than it knows. |
-| `mode` | `"switch"`, `"boot"`, or `"test"` |
-| `from` | The machine's `current` when the plan was made. `generation` is the newest profile generation with that path. |
-| `to` | A [system reference](#system-references) |
-| `bound.hostKey` | The SHA256 fingerprint of the host key that `ssh` verified when the plan was made. For a host certificate it is the fingerprint of the certified key, which `ssh-keyscan` also prints. Through a `ProxyJump`, it is the key of the target, not of the jump host. `null` for a machine whose `targetHost` is `null`. |
-| `bound.current` | The machine's `/run/current-system` when the plan was made |
-| `bound.profile` | The store path that the system profile resolves to when the plan was made, or `null` when the machine has no system profile |
-| `sameModuloSource` | As in [diff](#diff), between `from` and `to`. The reason is `unresolved` when `from` cannot be resolved through its revision or source link. |
-| `predict` | The output of `switch-to-configuration dry-activate` on the machine. `stop`, `restart`, `reload`, and `start` come from its `would … the following units:` lines. `other` holds every other line, such as the output of the activation scripts, a line about user units, units that it would not stop, and a pending restart of systemd. |
-| `model` | The difference of `flops.model` between `from` and `to`, in the shape of `units`, `firewall`, `vhosts`, and `stateDirs` in [diff](#diff). The reason is `unresolved` when `from` cannot be resolved through its revision or source link. |
+`flops` is the plan format version. The mode is `switch`, `boot`, or
+`test`. The shared target reference records the input as `ref` and its
+resolved git commit as `rev`. For the working tree, a store path, or a
+reference to a system on a machine, `rev` is null.
 
-`flops apply` reads the host key, `/run/current-system`, and the profile again,
-and runs the dry activation again. It exits with code 3 when any of them
-differs from the plan.
+| Field under `machines.NAME` | Meaning |
+|---|---|
+| `bound.target` | The exact system output path used for the prediction |
+| `bound.hostKey` | The verified SSH host key fingerprint, or null for a local machine |
+| `bound.current` | The target of `/run/current-system` when flops planned |
+| `bound.profile` | The resolved system profile path, or null when the machine has no profile |
+| `predict` | The observed dry activation. The four action lists name units. `other` holds the remaining output lines. |
+
+The planned `apply FILE` command uses the saved machines, targets, and
+mode. It checks the bindings and predictions again.
 
 ## Errors
 

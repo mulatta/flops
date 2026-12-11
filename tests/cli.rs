@@ -23,7 +23,10 @@ while [ "$1" != "--" ]; do shift; done
 script="$(cat)"
 reply="$root/replies/$2"
 case "$script" in
-*dry-activate*) printf '%s\n' "$script" > "$root/plan.script"; reply="$reply.plan" ;;
+*"id -u"*) reply="$reply.plan" ;;
+esac
+case "$script" in
+*dry-activate*) printf '%s\n' "$script" > "$root/plan.script" ;;
 esac
 [ -f "$reply" ] || { echo "ssh: Could not resolve hostname $2" >&2; exit 255; }
 cat "$reply"
@@ -1249,28 +1252,17 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
     assert_eq!(code, 0, "{value}");
     let plan = &value;
     assert_eq!(plan["flops"], json!(1));
-    assert_eq!(plan["host"], json!("web1"));
-    assert_eq!(plan["mode"], json!("switch"));
+    assert_eq!(keys(plan), ["flops", "machines", "mode", "to"]);
+    assert_eq!(plan["mode"], "switch");
+    assert_eq!(plan["to"], json!({ "ref": next, "rev": next }));
+    let machine = &plan["machines"]["web1"];
+    assert_eq!(keys(machine), ["bound", "predict"]);
     assert_eq!(
-        plan["from"],
-        json!({ "ref": "current", "out": current, "generation": 2, "evidence": "observed" })
-    );
-    assert_eq!(plan["to"]["rev"], json!(next));
-    assert_eq!(plan["to"]["out"], json!(out));
-    assert!(
-        plan["to"]["drv"].as_str().unwrap().ends_with(".drv"),
-        "{plan}"
+        machine["bound"],
+        json!({ "hostKey": KEY, "current": current, "profile": current, "target": out })
     );
     assert_eq!(
-        plan["bound"],
-        json!({ "hostKey": KEY, "current": current, "profile": current })
-    );
-    assert_eq!(
-        plan["sameModuloSource"],
-        json!({ "value": false, "evidence": "computed" })
-    );
-    assert_eq!(
-        plan["predict"],
+        machine["predict"],
         json!({
             "value": {
                 "stop": [],
@@ -1282,11 +1274,6 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
             "evidence": "observed"
         })
     );
-    assert_eq!(
-        plan["model"]["value"]["units"]["changed"],
-        json!(["a.service"])
-    );
-    assert_eq!(plan["model"]["evidence"], json!("computed"));
     let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(&written, plan);
 
@@ -1306,6 +1293,7 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
         ssh.lines().collect::<Vec<_>>(),
         [
             "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s",
+            "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s",
             "-v -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s",
         ],
         "{ssh}"
@@ -1314,19 +1302,21 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
 
     let (code, again) = repo.json(&["plan", "web1", "--to", &next, "--test"]);
     assert_eq!(code, 0, "{again}");
-    assert_eq!(again["bound"], plan["bound"]);
+    assert_eq!(again["machines"], plan["machines"]);
     assert_eq!(again["mode"], json!("test"));
 
     let output = repo.flops(&["plan", "web1", "--to", &next]);
     let text = String::from_utf8(output.stdout).unwrap();
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(
-        lines[1],
-        format!("~ from current generation 2 {current}"),
-        "{text}"
-    );
-    assert!(text.contains("\n~ would restart: a.service\n"), "{text}");
-    assert!(!text.contains("gc root"), "{text}");
+    assert_eq!(cells(lines[1]), ["machine", "would", "unit"]);
+    assert_eq!(lines.len(), 5, "{text}");
+    assert!(lines[0].starts_with('╭') && lines[4].ends_with('╯'));
+    let cells: Vec<_> = lines[3]
+        .trim_matches('│')
+        .split('│')
+        .map(str::trim)
+        .collect();
+    assert_eq!(cells, ["web1", "restart", "a.service"]);
 }
 
 #[test]
@@ -1341,14 +1331,8 @@ fn plan_without_a_source_link_still_predicts() {
     assert_eq!(code, 0, "{value}");
     let plan = &value;
     assert_eq!(plan["mode"], json!("boot"));
-    for field in ["sameModuloSource", "model"] {
-        assert_eq!(
-            plan[field],
-            json!({ "value": null, "evidence": null, "reason": "unresolved" }),
-            "{field}"
-        );
-    }
-    assert_eq!(plan["bound"]["current"], json!(B));
+    assert_eq!(keys(&plan["machines"]["web1"]), ["bound", "predict"]);
+    assert_eq!(plan["machines"]["web1"]["bound"]["current"], B);
 }
 
 #[test]
@@ -1407,6 +1391,7 @@ fn a_current_system_that_changes_while_planning_refuses_the_plan() {
     let repo = Repo::new("plan-moved");
     let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
     let out = repo.out(&rev);
+    std::fs::create_dir_all(&out).unwrap();
     repo.reply("root@web1.test", &sections(&nixos(B, "", A, "")));
     repo.reply_plan("root@web1.test", &planned(A, &out, ""));
     let file = repo.root.join("web1.plan");
@@ -1417,15 +1402,8 @@ fn a_current_system_that_changes_while_planning_refuses_the_plan() {
         "{value}"
     );
     assert!(!file.exists());
-    let script = std::fs::read_to_string(repo.root.join("plan.script")).unwrap();
-    let (guard, realise) = (
-        script.find(&format!("= '{B}' ] || exit 0")),
-        script.find("nix-store --realise"),
-    );
-    assert!(
-        matches!((guard, realise), (Some(g), Some(r)) if g < r),
-        "{script}"
-    );
+    assert!(repo.recorded("nix").is_empty());
+    assert!(!repo.root.join("plan.script").exists());
 }
 
 #[test]
@@ -1487,43 +1465,6 @@ fn all_compares_every_machine() {
         .map(|m| m["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["one", "two"]);
-}
-
-#[test]
-fn all_writes_one_plan_for_every_machine() {
-    let repo = Repo::new("all-plan");
-    let rev = repo.commit(&[(
-        "flake.nix",
-        &flake(&[machine("one", "one", &[]), machine("two", "two", &[])]),
-    )]);
-    for (name, unit) in [("one", "a.service"), ("two", "b.service")] {
-        let host = format!("root@{name}.test");
-        repo.reply(&host, &sections(&nixos(A, "", A, "")));
-        repo.reply_plan(
-            &host,
-            &planned(
-                A,
-                "",
-                &format!("would restart the following units: {unit}\n"),
-            ),
-        );
-    }
-    let file = repo.root.join("all.plan");
-    let (code, plan) = repo.json(&["plan", "--all", "--to", &rev, "-o", file.to_str().unwrap()]);
-    assert_eq!(code, 0, "{plan}");
-    assert_eq!(keys(&plan["machines"]), ["one", "two"]);
-    assert_eq!(
-        plan["machines"]["one"]["predict"]["value"]["restart"],
-        json!(["a.service"])
-    );
-    assert_eq!(
-        plan["machines"]["two"]["predict"]["value"]["restart"],
-        json!(["b.service"])
-    );
-    assert_eq!(
-        serde_json::from_slice::<Value>(&std::fs::read(file).unwrap()).unwrap(),
-        plan
-    );
 }
 
 #[test]
@@ -1591,4 +1532,69 @@ fn help_prints_usage_and_version_prints_one_line() {
         version.stdout,
         concat!("flops ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
     );
+}
+
+#[test]
+fn one_saved_plan_covers_each_selected_machine() {
+    let repo = Repo::new("plan-fleet");
+    let rev = repo.commit(&[(
+        "flake.nix",
+        &flake(&[machine("one", "one", &[]), machine("two", "two", &[])]),
+    )]);
+    let file = repo.root.join("fleet.plan");
+    for (name, current, unit) in [("one", A, "a.service"), ("two", B, "b.service")] {
+        let host = format!("root@{name}.test");
+        repo.reply(&host, &sections(&nixos(current, "", current, "")));
+        repo.reply_plan(
+            &host,
+            &planned(
+                current,
+                "",
+                &format!("would start the following units: {unit}\n"),
+            ),
+        );
+    }
+    let (code, plan) = repo.json(&["plan", "--all", "--to", &rev, "-o", file.to_str().unwrap()]);
+    assert_eq!(code, 0, "{plan}");
+    assert_eq!(keys(&plan["machines"]), ["one", "two"]);
+    assert_eq!(
+        plan["machines"]["one"]["predict"]["value"]["start"],
+        json!(["a.service"])
+    );
+    assert_eq!(
+        plan["machines"]["two"]["predict"]["value"]["start"],
+        json!(["b.service"])
+    );
+    assert_ne!(
+        plan["machines"]["one"]["bound"]["target"],
+        plan["machines"]["two"]["bound"]["target"]
+    );
+    let saved = std::fs::read(&file).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&saved).unwrap(), plan);
+    repo.reply_plan("root@two.test", &planned(A, "", ""));
+    let (code, error) = repo.json(&[
+        "plan",
+        "two",
+        "one",
+        "--to",
+        &rev,
+        "-o",
+        file.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 3, "{error}");
+    assert_eq!(std::fs::read(file).unwrap(), saved);
+}
+
+#[test]
+fn plan_resolves_the_target_generation_before_running_its_code() {
+    let repo = Repo::new("plan-generation");
+    repo.commit(&[("flake.nix", &flake(&[host("web1", "nixos")]))]);
+    let path = repo.store.join("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-system");
+    let out = path.to_str().unwrap();
+    repo.reply("root@web1.test", &sections(&nixos(out, "", out, "")));
+    repo.reply_plan("root@web1.test", &planned(out, out, ""));
+    let (code, error) = repo.json(&["plan", "web1", "--to", "gen:2"]);
+    assert_eq!(code, 2, "{error}");
+    assert_eq!(error["error"]["code"], "unresolved");
+    assert!(!repo.root.join("plan.script").exists());
 }

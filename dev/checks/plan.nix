@@ -6,17 +6,21 @@
 let
   keys = import "${pkgs.path}/nixos/tests/ssh-keys.nix" pkgs;
 
+  machine = user: {
+    attrPath = [
+      "nixosConfigurations"
+      "target"
+    ];
+    class = "nixos";
+    targetHost = "${user}@target";
+  };
   fleet = pkgs.writeText "fleet.json" (
     builtins.toJSON {
-      machines.target = {
-        attrPath = [
-          "nixosConfigurations"
-          "target"
-        ];
-        class = "nixos";
-        targetHost = "root@target";
+      machines = {
+        target = machine "root";
+        unprivileged = machine "reader";
       };
-      tags.all.machines = [ "target" ];
+      tags = { };
     }
   );
 in
@@ -28,6 +32,10 @@ pkgs.testers.runNixOSTest {
     {
       services.openssh.enable = true;
       users.users.root.openssh.authorizedKeys.keys = [ keys.snakeOilPublicKey ];
+      users.users.reader = {
+        isNormalUser = true;
+        openssh.authorizedKeys.keys = [ keys.snakeOilPublicKey ];
+      };
       system.switch.enable = true;
       nix.settings.substituters = lib.mkForce [ ];
 
@@ -51,7 +59,6 @@ pkgs.testers.runNixOSTest {
         case "$*" in
         *"#.flops.data") cat ${fleet} ;;
         *".toplevel.outPath") echo '"${changed}"' ;;
-        *".toplevel.drvPath") echo '"${builtins.unsafeDiscardStringContext changed.drvPath}"' ;;
         *) echo "unexpected iets $*" >&2; exit 1 ;;
         esac
       '';
@@ -86,6 +93,10 @@ pkgs.testers.runNixOSTest {
       invocation = target.succeed("systemctl show -P InvocationID hello.service")
       target.fail("nix-store --check-validity ${changed}")
 
+      status, reply = deployer.execute("${flopsBin} --flake /root/fleet --json plan unprivileged --to wt")
+      assert status == 2 and "needs root" in json.loads(reply)["error"]["message"], (status, reply)
+      target.fail("nix-store --check-validity ${changed}")
+
       target.succeed("mkdir -p /run/nixos")
       target.succeed("systemd-run --unit hold-switch ${lib.getExe' pkgs.util-linux "flock"} /run/nixos/switch-to-configuration.lock ${lib.getExe' pkgs.coreutils "sleep"} 600")
       target.wait_until_fails("flock -n /run/nixos/switch-to-configuration.lock true", timeout=30)
@@ -102,19 +113,22 @@ pkgs.testers.runNixOSTest {
       plan = json.loads(reply)
       assert plan == json.loads(deployer.succeed("cat /root/target.plan")), plan
 
-      predict = plan["predict"]["value"]
+      assert plan["to"] == {"ref": "wt", "rev": None}, plan
+      assert list(plan["machines"]) == ["target"], plan
+      entry = plan["machines"]["target"]
+      predict = entry["predict"]["value"]
       assert predict["restart"] == ["hello.service"], predict
       assert predict["stop"] == predict["start"] == predict["reload"] == [], predict
 
       key = target.succeed("ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub").split()[1]
       target.fail("test -e /nix/var/nix/profiles/system")
-      assert plan["bound"] == {
+      assert entry["bound"] == {
+          "target": "${changed}",
           "hostKey": key,
           "current": before,
           "profile": None,
-      }, plan["bound"]
-      assert plan["to"]["out"] == "${changed}", plan["to"]
-      assert plan["model"]["reason"] == "unresolved", plan["model"]
+      }, entry["bound"]
+      assert set(entry) == {"bound", "predict"}, entry
 
       assert target.succeed("readlink /run/current-system").strip() == before
       assert target.succeed("systemctl show -P InvocationID hello.service") == invocation
@@ -122,7 +136,7 @@ pkgs.testers.runNixOSTest {
       target.succeed("nix-store --check-validity ${changed}")
       target.succeed("nix-store --delete ${changed}")
       again = json.loads(deployer.succeed("${flopsBin} --flake /root/fleet --json plan target --to wt"))
-      assert again["bound"] == plan["bound"], again["bound"]
+      assert again["machines"]["target"]["bound"] == entry["bound"], again
       target.succeed("nix-store --delete ${changed}")
     '';
 }

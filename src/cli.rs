@@ -170,15 +170,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
             [] | [_] => Command::Show { target: target()? },
             _ => return Err(Error::usage("show takes one HOST")),
         },
-        Some("plan") => match (&positionals[..], &modes[..]) {
-            ([] | [_], [] | [_]) => Command::Plan {
+        Some("plan") => match &modes[..] {
+            [] | [_] => Command::Plan {
                 target: target()?,
                 to: required()?,
                 mode: modes.first().copied().unwrap_or(Mode::Switch),
                 output,
             },
-            ([_], _) => return Err(Error::usage("plan takes one of --boot and --test")),
-            _ => return Err(Error::usage("plan takes one HOST")),
+            _ => return Err(Error::usage("plan takes one of --boot and --test")),
         },
         Some(name) if PLANNED.contains(&name) => {
             return Err(Error::usage(format!("flops {name} is not implemented yet")));
@@ -325,7 +324,6 @@ mod tests {
             "frobnicate",
             "plan web1",
             "plan web1 --all --to main",
-            "plan a b --to main",
             "plan web1 --to main --boot --test",
             "plan web1 --to main -o",
             "apply web1.plan",
