@@ -211,6 +211,48 @@ let
       }
     );
 
+  seeFleet =
+    { fleet, ... }:
+    {
+      options.seen = lib.mkOption { type = lib.types.raw; };
+      config.seen = fleet;
+    };
+
+  facts = fleet [
+    ../fixtures/fleet/flops.nix
+    (
+      { lib, ... }:
+      {
+        options.machines = lib.mkOption {
+          type = lib.types.attrsOf (
+            lib.types.submodule {
+              options.address = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+              };
+            }
+          );
+        };
+        config.machines.web1 = {
+          address = "10.0.0.1";
+          modules = [ seeFleet ];
+        };
+        config.machines.ext.address = "10.0.0.2";
+        config.machines.broken = linux // {
+          address = "10.0.0.3";
+          modules = [ (throw "broken forced") ];
+        };
+      }
+    )
+  ] (_: _: { });
+
+  externalSeen =
+    (nixos [
+      facts.flops.externalModules.ext
+      seeFleet
+      { nixpkgs.hostPlatform = "x86_64-linux"; }
+    ]).config.seen;
+
   parts = partsOn [ system ];
 
   partsWith = modules: parts modules { imports = [ ../fixtures/fleet/flops.nix ]; };
@@ -318,6 +360,28 @@ in
     grep -F 'borrower imports flops.externalModules.lender, not flops.externalModules.borrower' ${failure "borrower"}/testBuildFailure.log
     touch $out
   '';
+
+  fleet-facts =
+    let
+      inherit (facts.nixosConfigurations.web1.config) seen;
+    in
+    assert seen.machine == "web1";
+    assert
+      seen.machines.web1 == {
+        class = "nixos";
+        system = "x86_64-linux";
+        tags = [ "server" ];
+        facts.address = "10.0.0.1";
+      };
+    assert seen.machines.ext.facts == { address = "10.0.0.2"; };
+    assert seen.machines.laptop.facts == { address = null; };
+    assert seen.machines.broken.facts == { address = "10.0.0.3"; };
+    assert evaluates (drv facts.nixosConfigurations.web1);
+    assert externalSeen.machine == "ext";
+    assert externalSeen.machines.web1.facts == { address = "10.0.0.1"; };
+    assert facts.flops.data.machines.web1.facts == { address = "10.0.0.1"; };
+    assert facts.flops.data.machines.laptop.facts == { address = null; };
+    pass "fleet-facts" [ ];
 
   fleet-flake-parts =
     let

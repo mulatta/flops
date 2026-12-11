@@ -119,6 +119,40 @@ The attribute name is the machine name. The CLI uses the same name.
 | `external` | boolean | `false` | The configuration is built outside flops. See [Configurations built elsewhere](#configurations-built-elsewhere). |
 | `attrPath` | list of strings | `[ "nixosConfigurations" <name> ]` or `[ "darwinConfigurations" <name> ]` | Where the CLI finds the configuration in the flake |
 
+### Machine facts
+
+A fleet module adds fields to every machine when it declares `machines` again
+with a submodule type. The module system merges that declaration with the one
+in flops. The added fields are the machine's facts.
+
+```nix
+{ lib, ... }:
+{
+	options.machines = lib.mkOption {
+		type = lib.types.attrsOf (
+			lib.types.submodule {
+				options.address = lib.mkOption {
+					type = lib.types.nullOr lib.types.str;
+					default = null;
+				};
+			}
+		);
+	};
+
+	config.machines.web1.address = "10.0.0.1";
+}
+```
+
+A machine's `facts` holds every field of the machine except the options in the
+table above. flops takes that list of options from its own declaration of
+`machines`. Machine configurations read facts through the
+[`fleet` module argument](module.md#the-fleet-argument), and the CLI reads
+them in [`flops.data`](#flopsdata).
+
+A fact option without a default that a machine leaves unset fails
+`flops.data`, and fails every configuration that reads that fact.
+`nix eval --json .#flops.data` fails when a fact is a function.
+
 ## Tags
 
 A machine's `tags` accepts declared tags only. A role's `tags` and the CLI's
@@ -183,9 +217,9 @@ role's whole value for that option, including an `attrsOf` or a list:
 
 | Output | Content |
 |---|---|
-| `nixosConfigurations.<machine>` | For each machine with `class = "nixos"` and `external = false`: `nixpkgs.lib.nixosSystem` with the machine's `modules`, the machine module, `flops.flake`, `flops.revision`, the modules that the machine's services contribute, and `specialArgs` |
+| `nixosConfigurations.<machine>` | For each machine with `class = "nixos"` and `external = false`: `nixpkgs.lib.nixosSystem` with the machine's `modules`, the machine module, `flops.flake`, `flops.revision`, the [`fleet` module argument](module.md#the-fleet-argument), the modules that the machine's services contribute, and `specialArgs` |
 | `darwinConfigurations.<machine>` | The same for `class = "darwin"`, with `nix-darwin.lib.darwinSystem` |
-| `flops.externalModules.<machine>` | For each machine with `external = true`: one module of the machine's class with the machine module, `flops.flake`, `flops.revision`, the internal option `flops.machine` set to the machine's name, and the service modules |
+| `flops.externalModules.<machine>` | For each machine with `external = true`: one module of the machine's class with the machine module, `flops.flake`, `flops.revision`, the `fleet` module argument, the internal option `flops.machine` set to the machine's name, and the service modules |
 | `flops.data` | Plain data for the CLI: `machines` and `tags`, as [`flops.data`](#flopsdata) describes. It contains no configuration and no module. |
 | `flops.checks.<system>` | For each system in `lib.systems.flakeExposed`, a derivation `flops-<machine>` per machine that fails when a check in [Checks](#checks) fails for that machine |
 
@@ -204,7 +238,7 @@ fleet, and the fleet does not depend on them.
 
 | Key | Content |
 |---|---|
-| `machines.<name>` | `class`, `system`, `targetHost`, `tags`, `external`, `attrPath`, and `confirmTimeout` of the machine. `tags` lists the declared tags that the machine lists, without built-in tags. |
+| `machines.<name>` | `class`, `system`, `targetHost`, `tags`, `external`, `attrPath`, `confirmTimeout`, and `facts` of the machine. `tags` lists the declared tags that the machine lists, without built-in tags. `facts` is an object of the fields in [Machine facts](#machine-facts), and `{ }` when no fleet module adds a field. |
 | `tags.<name>` | Every declared and built-in tag, with its `description` and the sorted names of its `machines` |
 
 The CLI resolves `@tag` through `tags`, so a tag that is missing there is a
