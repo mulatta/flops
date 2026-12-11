@@ -16,12 +16,16 @@ let
       name = "source";
     };
 
-  nixos =
-    name:
+  nixosWith =
+    name: meta:
     ((import ../fixtures/${name}/flake.nix).outputs {
-      self.outPath = source name;
+      self = meta // {
+        outPath = source name;
+      };
       inherit flops nixpkgs;
     }).nixosConfigurations.machine;
+
+  nixos = name: nixosWith name { };
 
   darwin =
     modules:
@@ -70,12 +74,27 @@ in
         b = darwinWith "b";
         fails = [ ];
       };
+      commit = {
+        a = nixosWith "a" { rev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; };
+        b = nixosWith "a" { dirtyRev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-dirty"; };
+        fails = [ ];
+      };
+      source-and-commit = {
+        a = nixos "a";
+        b = nixosWith "b" { rev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"; };
+        fails = [ ];
+      };
       banner = {
         a = banner (nixos "a");
         b = banner (nixos "b");
         fails = [ "text" ];
       };
     };
+  };
+
+  revision = import ./revision.nix {
+    inherit pkgs lib;
+    machine = meta: nixosWith "a" meta;
   };
 
   flake-twice = import ./flake-twice.nix {

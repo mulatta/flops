@@ -1,0 +1,10 @@
+{
+  "equal": false,
+  "changes": [
+    {
+      "what": "env",
+      "a": "mkdir $out\nln -s /nix/store/11111111111111111111111111111111-source $out/flake\nmkdir -p $out/flops && printf '%s\\n' aaaa > $out/flops/revision",
+      "b": "mkdir $out\nln -s /nix/store/11111111111111111111111111111111-source $out/flake\nmkdir -p $out/flops && printf '%s\\n' bbbb-dirty > $out/flops/revision"
+    }
+  ]
+}

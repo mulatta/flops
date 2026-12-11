@@ -242,6 +242,8 @@ in
     assert stripped probed.probe.self.sourceInfo;
     assert stripped probed.probe.inputs.self;
     assert stripped probed.flops.flake;
+    assert probed.flops.revision == fetchMetadata.rev;
+    assert recursive.nixosConfigurations.C.config.flops.revision == fetchMetadata.rev;
     assert probed.probe.self.outPath == source;
     assert probed.probe.self.narHash == narHash;
     assert probed.probe.inputs.self.outPath == source;

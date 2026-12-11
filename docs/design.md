@@ -189,9 +189,22 @@ Comparing systems with the source masked removes the first cost, as the next
 section describes. The second cost is accepted. A flake that holds material
 that must not reach every machine should turn off `flops.source.enable`.
 
-The source link records no commit. A store copy of the source has no `.git`.
-To name the commit, search the repository for commits whose tree gives the
-same source, or read the ledger.
+A store copy of the source has no `.git`, so the link names no commit. The
+module writes the commit into `$out/flops/revision`, one line with the `rev`
+of a clean tree or the `dirtyRev` of a dirty one. flops evaluates from a git
+checkout, so `flops status` reads the commit instead of searching history for
+a tree that gives the same source. The file comes from one line in
+`system.systemBuilderCommands`, so the commit reaches the toplevel derivation
+and nothing below it. Evaluating one dots machine with two revisions gave two
+toplevel derivations and the same `system-path`, `etc`, kernel, and initrd
+derivations, so every package stays a cache hit. The comparison below treats
+the line as part of the source.
+
+`system.configurationRevision` was rejected for the commit. NixOS bakes it
+into the `nixos-version` package, so a new commit changes `system-path` and
+every derivation above it. Two systems built from commits that differ only in
+documentation would then differ in an input derivation, and the comparison
+below could not call them equal modulo source.
 
 The link uses `system.systemBuilderCommands`, which is an internal option in
 both NixOS and nix-darwin. srvos and other projects use it too. The flops test
@@ -214,9 +227,14 @@ modulo source when all of these conditions hold:
 1. The toplevel derivations have no differing input derivations.
 2. The input sources differ only by one `-source` path that replaces another.
 3. The builder, the arguments, and the outputs are the same.
-4. The environment or the structured attributes differ only in the one line
+4. The environment or the structured attributes differ only in the line
    that the machine module adds, `ln -s <source> $out/flake`, and in that line
-   only by the source path.
+   only by the source path. The line that writes `$out/flops/revision` may
+   differ too, or be present on one side only.
+
+Conditions 2 and 4 also hold when the sources are the same and only the
+revision line differs. That is the case of two commits with the same tree,
+such as a merge commit and the commit it merges.
 
 A difference anywhere else at the root makes the systems unequal. A module
 that copies a file from the source into the toplevel, for example
@@ -237,14 +255,17 @@ from two trees that differ in one README line:
 - `switch-to-configuration dry-activate` on the running NixOS machine reported
   no unit to stop, restart, reload, or start.
 
-## Paths must not depend on how the flake was fetched
+## A system path is determined by its source and its commit
 
-A system path must be the same whether the flake comes from a git checkout,
-from a forge, or from a store copy of the same tree. Otherwise a CI cache and a
-deploy disagree about the same commit.
+A system path is determined by the content of the source and the commit it was
+built from. It does not depend on how the flake was fetched, as long as the
+fetch carries git metadata: a git checkout and a forge give the same path for
+the same commit, so a CI cache and a deploy agree.
 
-The machine module therefore never puts the metadata of the flake itself into
-the system:
+A fetch without git metadata, a `path:` reference or a store copy of the tree,
+has no commit. The system then has no `flops/revision` and a different
+toplevel from the one built from git. Every derivation below the toplevel is
+the same, and the comparison calls the two systems equal modulo source.
 
 - `inputs.json` is read from `flake.lock`. The metadata that Nix attaches to a
   relative path input is the root flake's own metadata, so flops does not use
@@ -252,8 +273,11 @@ the system:
 - The fleet passes the machines it builds a `self` without `rev`, `shortRev`,
   `dirtyRev`, `dirtyShortRev`, `revCount`, `lastModified`,
   `lastModifiedDate`, and `submodules`, also in its `sourceInfo`. A module
-  cannot read fetch metadata by accident. Machines with `external = true` are
-  not covered.
+  cannot make the system depend on fetch metadata by accident. Machines with
+  `external = true` are not covered.
+- The fleet sets `flops.revision` from the `rev` or `dirtyRev` of the flake
+  for every machine it declares, `external = true` included. The commit
+  reaches only the line that writes `flops/revision`.
 - The source link depends on the content of the source only.
 
 `path:` of a working directory is outside this contract. Nix copies
