@@ -126,6 +126,9 @@ const EXIT_CODES: &[Exit] = &[
 const SYNOPSIS: &str =
     "flops [--flake PATH] [--impure] [--eval-batch N] [--json] [-v] COMMAND [ARGS]";
 
+const EXIT: &str =
+    "exit 1 from status, diff, or impact means different, not failed; --json still has the result";
+
 const OPTIONS: &str = "\
 options:
   --flake PATH  the flake that declares the fleet (default: .)
@@ -159,5 +162,5 @@ pub fn usage() -> String {
         .iter()
         .map(|entry| format!("  {}\n    {}\n", entry.usage, entry.summary))
         .collect();
-    format!("usage: {SYNOPSIS}\n\ncommands:\n{commands}\n{OPTIONS}")
+    format!("usage: {SYNOPSIS}\n\ncommands:\n{commands}\n{EXIT}\n\n{OPTIONS}")
 }

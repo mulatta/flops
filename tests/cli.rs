@@ -576,6 +576,29 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
 }
 
 #[test]
+fn the_usage_says_in_one_line_that_exit_1_is_a_difference_with_a_result() {
+    let repo = Repo::new("help-exit");
+    let output = repo.flops(&["help"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().filter(|l| l.contains("exit 1")).collect();
+    let [line] = lines[..] else { panic!("{text}") };
+    for word in [
+        "status",
+        "diff",
+        "impact",
+        "different",
+        "not failed",
+        "--json",
+        "result",
+    ] {
+        assert!(line.contains(word), "{word}: {line}");
+    }
+    let output = repo.flops(&["--bogus"]);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains(line), "{stderr}");
+}
+
+#[test]
 fn a_bad_command_line_with_json_prints_only_the_error() {
     let repo = Repo::new("usage");
     let (code, value) = repo.json(&["diff", "web1"]);

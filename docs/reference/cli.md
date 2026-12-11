@@ -252,6 +252,10 @@ machine.
 | 3 | `apply` refused the plan: a binding changed, or another deploy holds the machine. `plan` refused to write a plan because `current` changed while it ran. |
 | 75 | A network or SSH failure. A retry may succeed. |
 
+Exit code 1 from `status`, `diff`, and `impact` reports a difference, not a
+failure, and with `--json` the result is filled as with exit code 0. The usage
+text says so in one line, and `flops help --json` lists every code.
+
 When `switch-to-configuration` exits with 100, the init system changed and the
 machine needs a reboot. `apply` reports it and still exits 0 after
 confirmation.
