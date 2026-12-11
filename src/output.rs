@@ -893,7 +893,6 @@ fn plan_text(plan: &PlanResult, out: &mut Vec<String>) {
         Some(profile) => format!("~ profile {profile}"),
         None => "~ no system profile".to_string(),
     });
-    out.push(format!("~ gc root {}", bound.gc_root));
 }
 
 #[cfg(test)]

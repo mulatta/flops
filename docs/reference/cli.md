@@ -47,26 +47,33 @@ that CI builds from git.
 `diff` without `--from` compares from `current`. No other option has an
 implicit system as its default.
 
-`plan` runs `switch-to-configuration dry-activate`, which needs root and runs
-the dry-activation scripts of the target system. flops does not build the
-target. When the local store has the target path, flops copies it with
-`nix copy --to ssh-ng://TARGETHOST --no-check-sigs`, which the machine
-accepts from a trusted user such as root. Otherwise the path must be in the
-machine's store or in a cache that the machine trusts.
+`plan` runs the target system's `switch-to-configuration dry-activate` as
+root on the machine. That is code of the target: it takes the switch lock in
+`/run/nixos` and runs the target's dry-activation scripts, and flops does not
+bound what it writes. flops does not build the target.
 
-`plan` evaluates and resolves both systems before it writes to the machine.
-It then sends one script to `sh -s` over the `ssh` call of
+`plan` evaluates and resolves both systems first. When the local store has
+the target path and the machine has a `targetHost`, flops then copies the
+target to the machine with `nix copy --to ssh-ng://TARGETHOST
+--no-check-sigs`, which the machine accepts from a trusted user such as root.
+Otherwise the path must be in the machine's store or in a cache that the
+machine trusts. The copy runs before the script below checks root and
+`current`, so the target can reach the machine's store even when the script
+refuses the plan.
+
+flops then sends one script to `sh -s` over the `ssh` call of
 [Reading a machine](#reading-a-machine), with `-v -o ControlPath=none` in
 front of the other options. The host key binding is the fingerprint on the
 last `Server host key` or `Server host certificate` line that `ssh -v`
 prints, so it is the key that `ssh` verified for the target, after any jump
 host. The script refuses to run unless it is root. It reads
-`/run/current-system` and stops before it writes anything when that differs
-from the `current` that the plan resolved; `plan` then exits 3 with
+`/run/current-system` and, when that differs from the `current` that the plan
+resolved, stops before the script writes anything; `plan` then exits 3 with
 `binding-changed` and writes no plan. Otherwise the script reads the target
-of the system profile, realises the target with
-`nix-store --realise --add-root`, which registers the GC root, and runs the
-dry activation last. `-o FILE` is written to a temporary file and renamed, so
+of the system profile, realises the target with `nix-store --realise`, and
+runs the dry activation last. `plan` registers no GC root, so the machine's
+garbage collector may delete the target before `apply`, which realises it
+again. `-o FILE` is written to a temporary file and renamed, so
 a failed plan leaves no file. A machine whose `current` has no
 usable `flake` link still gets a plan, with the model and `sameModuloSource`
 unknown.

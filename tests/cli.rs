@@ -969,11 +969,10 @@ fn a_source_without_a_fleet_resolves_at_the_attribute_path_of_the_working_tree()
 const KEY: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 fn planned(current: &str, out: &str, dry_activate: &str) -> Vec<(&'static str, String)> {
-    let name = Path::new(out).file_name().unwrap().to_str().unwrap();
     vec![
         ("current", format!("{current}\n")),
         ("profile", format!("{current}\n")),
-        ("gc-root", format!("/nix/var/nix/gcroots/flops/{name}\n")),
+        ("realise", format!("{out}\n")),
         ("dry-activate-status", "0\n".into()),
         ("dry-activate", dry_activate.into()),
     ]
@@ -1035,13 +1034,9 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
         plan["to"]["drv"].as_str().unwrap().ends_with(".drv"),
         "{plan}"
     );
-    let root = format!(
-        "/nix/var/nix/gcroots/flops/{}",
-        Path::new(&out).file_name().unwrap().to_str().unwrap()
-    );
     assert_eq!(
         plan["bound"],
-        json!({ "hostKey": KEY, "current": current, "profile": current, "gcRoot": root })
+        json!({ "hostKey": KEY, "current": current, "profile": current })
     );
     assert_eq!(
         plan["sameModuloSource"],
@@ -1069,11 +1064,16 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
     assert_eq!(&written, plan);
 
     let script = std::fs::read_to_string(repo.root.join("plan.script")).unwrap();
-    assert!(script.contains(&format!("--add-root '{root}'")), "{script}");
+    let (realise, dry) = (
+        script.find(&format!("nix-store --realise '{out}'")),
+        script.find(&format!("'{out}/bin/switch-to-configuration' dry-activate")),
+    );
     assert!(
-        script.contains(&format!("'{out}/bin/switch-to-configuration' dry-activate")),
+        matches!((realise, dry), (Some(r), Some(d)) if r < d),
         "{script}"
     );
+    assert!(!script.contains("gcroots"), "{script}");
+    assert!(!script.contains("--add-root"), "{script}");
     let ssh = repo.recorded("ssh");
     assert_eq!(
         ssh.lines().collect::<Vec<_>>(),
@@ -1099,7 +1099,7 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
         "{text}"
     );
     assert!(text.contains("\n~ would restart: a.service\n"), "{text}");
-    assert!(text.contains(&format!("\n~ gc root {root}\n")), "{text}");
+    assert!(!text.contains("gc root"), "{text}");
 }
 
 #[test]
@@ -1173,19 +1173,6 @@ fn a_failed_dry_activation_is_an_error() {
     let message = value["error"]["message"].as_str().unwrap();
     assert!(message.contains("Could not acquire lock"), "{message}");
     assert!(!file.exists());
-    let script = std::fs::read_to_string(repo.root.join("plan.script")).unwrap();
-    let root = format!(
-        "/nix/var/nix/gcroots/flops/{}",
-        Path::new(&out).file_name().unwrap().to_str().unwrap()
-    );
-    let (realise, removal) = (
-        script.find(&format!("--add-root '{root}'")),
-        script.find(&format!("rm -f '{root}'")),
-    );
-    assert!(
-        matches!((realise, removal), (Some(r), Some(d)) if r < d),
-        "{script}"
-    );
 }
 
 #[test]

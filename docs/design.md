@@ -342,26 +342,24 @@ is therefore not a privilege boundary. It is a review step for people and
 agents who already hold the right to deploy: the plan shows what would happen,
 and only an approved plan runs.
 
-The plan also registers a temporary GC root for the target path on the
-machine, so that the path survives until `apply` finishes. The root is named
-by the target path, so planning the same target twice reuses one root and
-gives the same bindings.
-
 ## Apply confirms before it commits
 
 `flops apply` runs in a transient systemd unit on the machine, independent of
 the SSH session. The unit:
 
 1. Takes a lock for the machine, so that a second apply waits or fails.
-2. Checks the plan's bindings.
-3. Activates the target with `switch-to-configuration test`. The profile and
+2. Realises the target with `nix-store --realise`. A plan registers no GC
+   root, so the target may be gone from the machine's store by now. A fetch
+   that fails stops the deploy before it changes anything.
+3. Checks the plan's bindings.
+4. Activates the target with `switch-to-configuration test`. The profile and
    the boot entry stay unchanged.
-4. Waits `confirmTimeout` seconds for a confirmation that carries this
+5. Waits `confirmTimeout` seconds for a confirmation that carries this
    deploy's token.
-5. On confirmation, sets the system profile and runs
+6. On confirmation, sets the system profile and runs
    `switch-to-configuration boot`. Without one, activates the previous system
    again.
-6. Writes the result to the ledger and releases the lock.
+7. Writes the result to the ledger and releases the lock.
 
 The CLI confirms over a new SSH connection with connection sharing off. A
 master connection that survived the switch does not prove that the machine

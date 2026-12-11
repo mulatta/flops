@@ -18,7 +18,6 @@ pub struct Bindings {
     pub host_key: Option<String>,
     pub current: String,
     pub profile: Option<String>,
-    pub gc_root: String,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
@@ -34,13 +33,6 @@ pub struct Prediction {
 pub struct Reading {
     pub bindings: Bindings,
     pub predict: Prediction,
-}
-
-const GC_ROOTS: &str = "/nix/var/nix/gcroots/flops";
-
-pub fn gc_root(out: &str) -> String {
-    let name = out.rsplit('/').next().unwrap_or(out);
-    format!("{GC_ROOTS}/{name}")
 }
 
 pub fn predict(text: &str) -> Prediction {
@@ -79,7 +71,7 @@ pub fn host_key(stderr: &str) -> Option<String> {
         .map(|word| word.trim_end_matches(',').to_string())
 }
 
-pub fn parse(out: &str, host_key: Option<String>, text: &str) -> Result<Reading, String> {
+pub fn parse(host_key: Option<String>, text: &str) -> Result<Reading, String> {
     let (head, dry_activate) = text
         .split_once("\n@flops dry-activate\n")
         .ok_or("the reply has no dry-activate section")?;
@@ -96,7 +88,6 @@ pub fn parse(out: &str, host_key: Option<String>, text: &str) -> Result<Reading,
             host_key,
             current: machine::readlink(sections.get("current")?).ok_or("current has no target")?,
             profile: machine::readlink(sections.get("profile")?),
-            gc_root: gc_root(out),
         },
         predict: predict(dry_activate),
     })
@@ -107,7 +98,6 @@ fn quote(word: &str) -> String {
 }
 
 pub fn script(out: &str, current: &str) -> String {
-    let root = quote(&gc_root(out));
     let switch = quote(&format!("{out}/bin/switch-to-configuration"));
     let (out, current) = (quote(out), quote(current));
     format!(
@@ -116,10 +106,8 @@ pub fn script(out: &str, current: &str) -> String {
 s current; current=$(readlink /run/current-system); echo "$current"
 [ "$current" = {current} ] || exit 0
 s profile; readlink -e /nix/var/nix/profiles/system
-kept=; [ -L {root} ] && kept=1
-s gc-root; mkdir -p {GC_ROOTS} && nix-store --realise {out} --add-root {root} || exit 1
+s realise; nix-store --realise {out} || exit 1
 output=$({switch} dry-activate 2>&1); status=$?
-[ "$status" = 0 ] || [ -n "$kept" ] || rm -f {root}
 s dry-activate-status; echo "$status"
 s dry-activate; printf '%s\n' "$output"
 "#
@@ -162,7 +150,7 @@ pub fn read(
         }
         (_, key) => key,
     };
-    parse(out, host_key, &reply.stdout).map_err(failed)
+    parse(host_key, &reply.stdout).map_err(failed)
 }
 
 #[cfg(test)]
@@ -177,7 +165,7 @@ mod tests {
         format!(
             "@flops current\n{CURRENT}\n\
              @flops profile\n{CURRENT}\n\
-             @flops gc-root\n\
+             @flops realise\n{OUT}\n\
              @flops dry-activate-status\n0\n\
              @flops dry-activate\n{dry_activate}"
         )
@@ -216,9 +204,8 @@ would stop the following user units: g.service
     }
 
     #[test]
-    fn a_reading_binds_the_host_key_current_profile_and_gc_root() {
+    fn a_reading_binds_the_host_key_current_and_profile() {
         let reading = parse(
-            OUT,
             Some(KEY.into()),
             &reply("would restart the following units: a.service\n"),
         )
@@ -229,9 +216,6 @@ would stop the following user units: g.service
                 host_key: Some(KEY.into()),
                 current: CURRENT.into(),
                 profile: Some(CURRENT.into()),
-                gc_root:
-                    "/nix/var/nix/gcroots/flops/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-web1"
-                        .into(),
             }
         );
         assert_eq!(reading.predict.restart, ["a.service"]);
@@ -240,7 +224,7 @@ would stop the following user units: g.service
     #[test]
     fn dry_activate_output_that_looks_like_a_section_stays_in_other() {
         let text = reply("@flops profile\nsetting up /etc...\n");
-        let reading = parse(OUT, None, &text).unwrap();
+        let reading = parse(None, &text).unwrap();
         assert_eq!(
             reading.predict.other,
             ["@flops profile", "setting up /etc..."]
@@ -249,17 +233,9 @@ would stop the following user units: g.service
     }
 
     #[test]
-    fn the_gc_root_is_named_by_the_target_path() {
-        assert_eq!(
-            gc_root(OUT),
-            "/nix/var/nix/gcroots/flops/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-web1"
-        );
-    }
-
-    #[test]
     fn a_machine_without_a_profile_binds_none() {
         let text = reply("").replace(&format!("@flops profile\n{CURRENT}\n"), "@flops profile\n");
-        assert_eq!(parse(OUT, None, &text).unwrap().bindings.profile, None);
+        assert_eq!(parse(None, &text).unwrap().bindings.profile, None);
     }
 
     #[test]
@@ -291,18 +267,21 @@ would stop the following user units: g.service
     fn a_failed_dry_activation_is_an_error_with_its_output() {
         let text = reply("activation script failed\n")
             .replace("dry-activate-status\n0\n", "dry-activate-status\n1\n");
-        let error = parse(OUT, None, &text).unwrap_err();
+        let error = parse(None, &text).unwrap_err();
         assert!(error.contains("activation script failed"), "{error}");
     }
 
     #[test]
-    fn the_script_realises_the_target_into_its_gc_root_before_the_dry_activation() {
+    fn the_script_realises_the_target_without_a_gc_root_before_the_dry_activation() {
         let script = script(OUT, CURRENT);
-        let realise = script.find(&format!("--add-root '{}'", gc_root(OUT)));
+        let realise = script.find(&format!("nix-store --realise '{OUT}'"));
         let dry = script.find(&format!("'{OUT}/bin/switch-to-configuration' dry-activate"));
         assert!(
             matches!((realise, dry), (Some(r), Some(d)) if r < d),
             "{script}"
         );
+        for word in ["--add-root", "gcroots", "rm "] {
+            assert!(!script.contains(word), "{word}: {script}");
+        }
     }
 }

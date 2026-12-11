@@ -1,6 +1,7 @@
 # Files on the machine
 
-Status: design, except the GC roots that `flops plan` registers.
+Status: the files that the machine module builds are implemented. The ledger
+and the lock are design.
 
 These are the files that flops puts on a machine. Monitoring and other tools
 can read them. Each JSON file has a `version` field. A reader refuses a version
@@ -13,16 +14,6 @@ newer than it knows.
 | `/run/current-system/flops/inputs.json` | The machine module, at build time | `flake.lock` changes |
 | `/var/lib/flops/ledger.jsonl` | `flops apply` and `flops verify` | A deploy runs |
 | `/run/flops/lock` | `flops apply` | A deploy runs. Removed when it ends. |
-| `/nix/var/nix/gcroots/flops/<name of the target path>` | `flops plan` | A plan is made. Removed when its apply ends. |
-
-A GC root belongs to a target path, not to one plan, so two plans to the
-same target share one root. When the dry activation fails, `plan` removes
-the root again unless it existed before the plan. The root of a plan that is
-never applied stays until you remove it:
-
-```sh
-rm /nix/var/nix/gcroots/flops/<name of to.out>
-```
 
 On NixOS, `/run/booted-system` holds the same `flops/revision`,
 `flops/source`, and `flops/inputs.json` for the booted system.

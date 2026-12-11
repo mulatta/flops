@@ -85,7 +85,6 @@ pkgs.testers.runNixOSTest {
       before = target.succeed("readlink /run/current-system").strip()
       invocation = target.succeed("systemctl show -P InvocationID hello.service")
       target.fail("nix-store --check-validity ${changed}")
-      root = "/nix/var/nix/gcroots/flops/${baseNameOf changed}"
 
       target.succeed("mkdir -p /run/nixos")
       target.succeed("systemd-run --unit hold-switch ${lib.getExe' pkgs.util-linux "flock"} /run/nixos/switch-to-configuration.lock ${lib.getExe' pkgs.coreutils "sleep"} 600")
@@ -95,7 +94,6 @@ pkgs.testers.runNixOSTest {
       assert status == 2 and error["code"] == "tool-failed", (status, error)
       assert "Could not acquire lock" in error["message"], error
       deployer.fail("test -e /root/failed.plan")
-      target.fail(f"test -L {root}")
       target.succeed("systemctl stop hold-switch")
 
       started = time.monotonic()
@@ -114,7 +112,6 @@ pkgs.testers.runNixOSTest {
           "hostKey": key,
           "current": before,
           "profile": None,
-          "gcRoot": root,
       }, plan["bound"]
       assert plan["to"]["out"] == "${changed}", plan["to"]
       assert plan["model"]["reason"] == "unresolved", plan["model"]
@@ -122,12 +119,10 @@ pkgs.testers.runNixOSTest {
       assert target.succeed("readlink /run/current-system").strip() == before
       assert target.succeed("systemctl show -P InvocationID hello.service") == invocation
 
-      target.succeed(f"test \"$(readlink {root})\" = ${changed}")
-      target.fail("nix-store --delete ${changed}")
+      target.succeed("nix-store --check-validity ${changed}")
+      target.succeed("nix-store --delete ${changed}")
       again = json.loads(deployer.succeed("${flopsBin} --flake /root/fleet --json plan target --to wt"))["result"]
       assert again["bound"] == plan["bound"], again["bound"]
-
-      target.succeed(f"rm {root}")
       target.succeed("nix-store --delete ${changed}")
     '';
 }
