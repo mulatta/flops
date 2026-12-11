@@ -399,18 +399,17 @@ fn status_prints_what_each_machine_reports() {
     assert_eq!(machines[0]["name"], json!("laptop"));
     assert_eq!(
         machines[0]["current"],
-        json!({ "value": d, "evidence": "observed" })
+        json!({ "value": { "out": d, "source": null, "revision": null }, "evidence": "observed" })
     );
     assert_eq!(machines[0]["profile"]["value"], json!(7));
-    assert_eq!(machines[0]["source"]["value"], json!(null));
     assert_eq!(
         machines[0]["booted"]["reason"],
         json!("unsupported-platform")
     );
     assert_eq!(machines[0]["failedUnits"]["value"], json!(null));
     assert_eq!(machines[1]["name"], json!("web1"));
-    assert_eq!(machines[1]["booted"]["value"], json!(A));
-    assert_eq!(machines[1]["source"]["value"], json!(S));
+    assert_eq!(machines[1]["booted"]["value"]["out"], json!(A));
+    assert_eq!(machines[1]["current"]["value"]["source"], json!(S));
     assert_eq!(
         machines[1]["failedUnits"],
         json!({ "value": ["nginx.service"], "evidence": "observed" })
@@ -466,6 +465,48 @@ fn status_places_each_machine_against_main() {
         machines[1]["position"]["value"]["reason"],
         json!("no-revision")
     );
+}
+
+#[test]
+fn status_json_carries_every_detail_for_agents() {
+    let repo = Repo::new("status-json");
+    let rev = repo.commit(&[(
+        "flake.nix",
+        &flake(&[host("web1", "nixos"), host("gone", "nixos")]),
+    )]);
+    repo.git(&["branch", "-M", "main"]);
+    let mut web1 = nixos(B, S, A, "");
+    web1.push(("current-revision", format!("{rev}-dirty\n")));
+    web1.push(("boot-parts", "kernel\n".into()));
+    repo.reply("root@web1.test", &sections(&web1));
+
+    let (_, value) = repo.json(&["status"]);
+    let result = &value["result"];
+    assert_eq!(result["version"], json!(1));
+    assert!(result["observedAt"].as_i64().unwrap() > 1_700_000_000);
+    let gone = &result["machines"][0];
+    assert_eq!(gone["reachable"], json!(false));
+    assert_eq!(gone["state"], json!("problem"));
+    assert_eq!(gone["error"]["code"], json!("unreachable"));
+    let web1 = &result["machines"][1];
+    assert_eq!(web1["class"], json!("nixos"));
+    assert_eq!(web1["targetHost"], json!("root@web1.test"));
+    assert_eq!(web1["reachable"], json!(true));
+    assert_eq!(web1["state"], json!("problem"));
+    assert_eq!(web1["current"]["evidence"], json!("observed"));
+    assert_eq!(web1["current"]["value"]["out"], json!(B));
+    assert_eq!(web1["current"]["value"]["source"], json!(S));
+    assert_eq!(
+        web1["current"]["value"]["revision"],
+        json!(format!("{rev}-dirty"))
+    );
+    assert_eq!(web1["booted"]["value"]["out"], json!(A));
+    assert_eq!(web1["generations"]["value"][1]["number"], json!(2));
+    assert_eq!(web1["bootParts"]["value"], json!(["kernel"]));
+    assert_eq!(web1["bootRequired"]["value"], json!(true));
+    assert_eq!(web1["position"]["value"]["behind"], json!(0));
+    assert_eq!(web1["position"]["value"]["rev"], json!(rev));
+    assert_eq!(web1["position"]["value"]["dirty"], json!(true));
 }
 
 #[test]
@@ -535,7 +576,7 @@ fn an_unreachable_machine_exits_75() {
     let machines = &value["result"]["machines"];
     assert_eq!(machines[0]["error"]["code"], json!("unreachable"));
     assert_eq!(machines[0]["current"]["reason"], json!("unreachable"));
-    assert_eq!(machines[1]["current"]["value"], json!(B));
+    assert_eq!(machines[1]["current"]["value"]["out"], json!(B));
 }
 
 #[test]

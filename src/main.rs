@@ -200,10 +200,13 @@ fn style(color: cli::Color) -> output::Style {
                 && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
         }
     };
-    let now = std::time::SystemTime::now()
+    output::Style { color, now: now() }
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    output::Style { color, now }
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 fn path(machine: &Machine, rest: &[&str]) -> Vec<String> {
@@ -422,18 +425,27 @@ fn status(
                 (Some(_), Err(error)) => Some(Obtained::unknown(&error.code)),
                 (None, _) => None,
             };
-            MachineStatus::new(name, observation.as_ref(), differs, |observation| {
-                position::position(
-                    checkout,
-                    reference.as_deref(),
-                    observation.current.revision.as_deref(),
-                )
-            })
+            MachineStatus::new(
+                name,
+                &fleet.machines[name],
+                observation.as_ref(),
+                differs,
+                |observation| {
+                    position::position(
+                        checkout,
+                        reference.as_deref(),
+                        observation.current.revision.as_deref(),
+                    )
+                },
+            )
         })
         .collect();
     Ok(Report::Status(StatusResult {
-        machines,
+        version: 1,
+        observed_at: now(),
+        reference,
         to: to.map(Ref::to_string),
+        machines,
     }))
 }
 

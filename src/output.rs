@@ -5,7 +5,8 @@ use serde::Serialize;
 
 use crate::compare::{Changes, Condition, FirewallChanges, ModelDiff, UnitChanges, Verdict};
 use crate::eval::Source as System;
-use crate::machine::{Generation, Listener, Observation};
+use crate::fleet::{Class, Machine};
+use crate::machine::{Generation, Link, Listener, Observation};
 use crate::plan::{Bindings, Mode, Prediction};
 use crate::position::{Place, Position};
 
@@ -207,15 +208,19 @@ impl ImpactResult {
 pub struct MachineStatus {
     pub name: String,
     pub error: Option<Error>,
-    pub current: Obtained<String>,
-    pub booted: Obtained<String>,
     pub profile: Obtained<Option<u32>>,
-    pub source: Obtained<Option<String>>,
     pub differs: Option<Obtained<bool>>,
     pub failed_units: Obtained<Vec<String>>,
     pub position: Obtained<Position>,
     pub boot_required: Obtained<bool>,
     pub state: State,
+    pub class: Class,
+    pub target_host: Option<String>,
+    pub reachable: bool,
+    pub current: Obtained<Link>,
+    pub booted: Obtained<Link>,
+    pub generations: Obtained<Vec<Generation>>,
+    pub boot_parts: Obtained<Option<Vec<String>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -237,37 +242,46 @@ fn boot_required(observation: &Observation, nixos: &crate::machine::Nixos) -> bo
 impl MachineStatus {
     pub fn new(
         name: &str,
+        machine: &Machine,
         observation: Result<&Observation, &Error>,
         differs: Option<Obtained<bool>>,
         position: impl FnOnce(&Observation) -> Position,
     ) -> Self {
         match observation {
             Ok(observation) => MachineStatus {
-                name: name.to_string(),
                 error: None,
-                current: Obtained::Known(observed(observation.current.out.clone())),
-                booted: nixos(observation, |n| n.booted.out.clone()),
+                booted: nixos(observation, |n| n.booted.clone()),
                 profile: Obtained::Known(observed(observation.profile)),
-                source: Obtained::Known(observed(observation.current.source.clone())),
                 differs,
                 failed_units: nixos(observation, |n| n.failed_units.clone()),
                 position: Obtained::Known(computed(position(observation))),
                 boot_required: nixos(observation, |n| boot_required(observation, n)),
                 state: State::Unknown,
+                name: name.to_string(),
+                class: machine.class,
+                target_host: machine.target_host.clone(),
+                reachable: true,
+                current: Obtained::Known(observed(observation.current.clone())),
+                generations: Obtained::Known(observed(observation.generations.clone())),
+                boot_parts: nixos(observation, |n| n.boot_parts.clone()),
             }
             .with_state(),
             Err(error) => MachineStatus {
-                name: name.to_string(),
                 error: Some(error.clone()),
                 current: Obtained::unknown(&error.code),
                 booted: Obtained::unknown(&error.code),
                 profile: Obtained::unknown(&error.code),
-                source: Obtained::unknown(&error.code),
                 differs,
                 failed_units: Obtained::unknown(&error.code),
                 position: Obtained::unknown(&error.code),
                 boot_required: Obtained::unknown(&error.code),
                 state: State::Problem,
+                name: name.to_string(),
+                class: machine.class,
+                target_host: machine.target_host.clone(),
+                reachable: error.code != "unreachable",
+                generations: Obtained::unknown(&error.code),
+                boot_parts: Obtained::unknown(&error.code),
             },
         }
     }
@@ -305,10 +319,14 @@ impl MachineStatus {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StatusResult {
-    pub machines: Vec<MachineStatus>,
-    #[serde(skip)]
+    pub version: u8,
+    pub observed_at: i64,
+    #[serde(rename = "ref")]
+    pub reference: Option<String>,
     pub to: Option<String>,
+    pub machines: Vec<MachineStatus>,
 }
 
 #[derive(Debug, Serialize)]
@@ -532,7 +550,10 @@ fn source_cell(style: &Style, machine: &MachineStatus) -> (String, Tone) {
             Tone::Grey,
         ),
         Place::Unknown { .. } => match machine.current.known() {
-            Some(current) => (format!("unknown \u{b7} {}", label(current)), Tone::Grey),
+            Some(current) => (
+                format!("unknown \u{b7} {}", label(&current.out)),
+                Tone::Grey,
+            ),
             None => ("unknown".into(), Tone::Grey),
         },
     }
@@ -916,8 +937,20 @@ mod tests {
         }
     }
 
+    fn declared(class: Class) -> Machine {
+        Machine {
+            attr_path: vec![],
+            class,
+            target_host: None,
+        }
+    }
+
     fn machine(name: &str, observation: &Observation, position: Position) -> MachineStatus {
-        MachineStatus::new(name, Ok(observation), None, |_| position)
+        let class = match observation.nixos {
+            Some(_) => Class::Nixos,
+            None => Class::Darwin,
+        };
+        MachineStatus::new(name, &declared(class), Ok(observation), None, |_| position)
     }
 
     fn fleet() -> StatusResult {
@@ -962,8 +995,17 @@ mod tests {
                     &darwin,
                     at(Some(&old), Place::OnRef { behind: 0 }),
                 ),
-                MachineStatus::new("gone", Err(&gone), None, |_| unreachable!()),
+                MachineStatus::new(
+                    "gone",
+                    &declared(Class::Nixos),
+                    Err(&gone),
+                    None,
+                    |_| unreachable!(),
+                ),
             ],
+            version: 1,
+            observed_at: NOW,
+            reference: Some("origin/main".into()),
             to: None,
         }
     }
