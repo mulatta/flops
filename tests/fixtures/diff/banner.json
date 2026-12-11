@@ -3,8 +3,8 @@
   "changes": [
     {
       "what": "env",
-      "a": "mkdir $out\nln -s /nix/store/11111111111111111111111111111111-source $out/flake\ncp /nix/store/11111111111111111111111111111111-source/README.md $out/banner",
-      "b": "mkdir $out\nln -s /nix/store/22222222222222222222222222222222-source $out/flake\ncp /nix/store/22222222222222222222222222222222-source/README.md $out/banner"
+      "a": "mkdir $out\nmkdir -p $out/flops && ln -s /nix/store/11111111111111111111111111111111-source $out/flops/source\ncp /nix/store/11111111111111111111111111111111-source/README.md $out/banner",
+      "b": "mkdir $out\nmkdir -p $out/flops && ln -s /nix/store/22222222222222222222222222222222-source $out/flops/source\ncp /nix/store/22222222222222222222222222222222-source/README.md $out/banner"
     },
     {
       "what": "input source",

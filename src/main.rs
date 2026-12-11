@@ -30,13 +30,13 @@ fn plan(
         machine: machine.clone(),
         observation: Some(observation.clone()),
     };
-    let target = system(iets, host, &Side::new(flake, to)?, Some(&local))?;
+    let target = system(flake, iets, host, &Side::new(flake, to)?, Some(&local))?;
     let drv: String = iets.eval(&target.source.installable(&path(
         &target.machine,
         &["config", "system", "build", "toplevel", "drvPath"],
     )))?;
     let (same_modulo_source, model) =
-        match system(iets, host, &Side::Path(Ref::Current), Some(&local)) {
+        match system(flake, iets, host, &Side::Path(Ref::Current), Some(&local)) {
             Ok(current) => {
                 let diff = iets.diff(
                     &toplevel(&current.source, &current.machine),
@@ -278,8 +278,14 @@ impl Side {
     }
 }
 
-fn system(iets: &Iets, host: &str, side: &Side, local: Option<&Host>) -> Result<System, Error> {
-    let (reference, observed) = match (side, local) {
+fn system(
+    flake: &Flake,
+    iets: &Iets,
+    host: &str,
+    side: &Side,
+    local: Option<&Host>,
+) -> Result<System, Error> {
+    let (reference, observed, remote) = match (side, local) {
         (Side::Tree(source), _) => {
             let source = source.clone();
             let machine = declared(iets, &source, host)?;
@@ -295,28 +301,31 @@ fn system(iets: &Iets, host: &str, side: &Side, local: Option<&Host>) -> Result<
                 evidence: Evidence::Computed,
             });
         }
-        (Side::Path(reference @ Ref::StorePath(path)), _) => (reference, resolve::in_store(path)?),
+        (Side::Path(reference @ Ref::StorePath(path)), _) => {
+            (reference, resolve::in_store(path)?, None)
+        }
         (
             Side::Path(reference),
             Some(Host {
                 machine,
                 observation: Some(observation),
             }),
-        ) => {
-            let observed = resolve::on_machine(host, observation, reference)?;
-            machine::fetch(
-                machine,
-                resolve::source(reference, &observed.link)?,
-                iets.verbose,
-            )?;
-            (reference, observed)
-        }
+        ) => (
+            reference,
+            resolve::on_machine(host, observation, reference)?,
+            Some(machine),
+        ),
         (Side::Path(_), _) => unreachable!("a machine reference is read before it is resolved"),
     };
-    let source = Source::tree(
-        reference.clone(),
-        resolve::source(reference, &observed.link)?,
-    );
+    let source = match resolve::origin(reference, &observed.link, |rev| flake.has_commit(rev))? {
+        resolve::Origin::Commit(rev) => flake.at_commit(reference, rev)?,
+        resolve::Origin::Link(path) => {
+            if let Some(machine) = remote {
+                machine::fetch(machine, path, iets.verbose)?;
+            }
+            Source::tree(reference.clone(), path)
+        }
+    };
     let machine = match (declared(iets, &source, host), local) {
         (Ok(machine), _) => machine,
         (Err(_), Some(local)) => local.machine.clone(),
@@ -359,8 +368,8 @@ fn diff(flake: &Flake, iets: &Iets, host: &str, from: &Ref, to: &Ref) -> Result<
             from.on_machine() || to.on_machine(),
         )?),
     };
-    let from = system(iets, host, &from, local.as_ref())?;
-    let to = system(iets, host, &to, local.as_ref())?;
+    let from = system(flake, iets, host, &from, local.as_ref())?;
+    let to = system(flake, iets, host, &to, local.as_ref())?;
     let drv = iets.diff(
         &toplevel(&from.source, &from.machine),
         &toplevel(&to.source, &to.machine),
@@ -414,13 +423,15 @@ fn status(
                         machine: fleet.machines[name].clone(),
                         observation: Some(observation.clone()),
                     };
-                    Some(match differs(iets, name, side, &local, observation) {
-                        Ok(differs) => Obtained::Known(computed(differs)),
-                        Err(error) => {
-                            eprintln!("flops: {name}: {error}");
-                            Obtained::unknown(&error.code)
-                        }
-                    })
+                    Some(
+                        match differs(flake, iets, name, side, &local, observation) {
+                            Ok(differs) => Obtained::Known(computed(differs)),
+                            Err(error) => {
+                                eprintln!("flops: {name}: {error}");
+                                Obtained::unknown(&error.code)
+                            }
+                        },
+                    )
                 }
                 (Some(_), Err(error)) => Some(Obtained::unknown(&error.code)),
                 (None, _) => None,
@@ -450,17 +461,18 @@ fn status(
 }
 
 fn differs(
+    flake: &Flake,
     iets: &Iets,
     host: &str,
     to: &Side,
     local: &Host,
     observation: &Observation,
 ) -> Result<bool, Error> {
-    let to = system(iets, host, to, Some(local))?;
+    let to = system(flake, iets, host, to, Some(local))?;
     if observation.current.out == to.out {
         return Ok(false);
     }
-    let current = system(iets, host, &Side::Path(Ref::Current), Some(local))?;
+    let current = system(flake, iets, host, &Side::Path(Ref::Current), Some(local))?;
     let drv = iets.diff(
         &toplevel(&current.source, &current.machine),
         &toplevel(&to.source, &to.machine),

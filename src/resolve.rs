@@ -62,7 +62,7 @@ pub fn in_store(path: &str) -> Result<Observed, Error> {
             path.display()
         )));
     }
-    let source = std::fs::read_link(path.join("flake"))
+    let source = std::fs::read_link(path.join("flops/source"))
         .ok()
         .map(|target| target.to_string_lossy().into_owned());
     Ok(Observed {
@@ -78,20 +78,42 @@ pub fn in_store(path: &str) -> Result<Observed, Error> {
     })
 }
 
-pub fn source<'a>(reference: &Ref, link: &'a Link) -> Result<&'a str, Error> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Origin<'a> {
+    Commit(&'a str),
+    Link(&'a str),
+}
+
+pub fn origin<'a>(
+    reference: &Ref,
+    link: &'a Link,
+    has_commit: impl Fn(&str) -> bool,
+) -> Result<Origin<'a>, Error> {
     let unresolved =
         |why: String| Error::flops("unresolved", format!("{reference} is {}, {why}", link.out));
-    let source = link
-        .source
-        .as_deref()
-        .ok_or_else(|| unresolved("which has no flake link".into()))?;
-    match crate::reference::in_store(source) {
-        true => Ok(source),
-        false => Err(unresolved(format!(
-            "whose flake link {source} is outside {}",
-            crate::reference::store_dir().display()
-        ))),
+    let revision = link.revision.as_deref();
+    if let Some(rev) = revision.filter(|r| !r.ends_with("-dirty") && has_commit(r)) {
+        return Ok(Origin::Commit(rev));
     }
+    if let Some(source) = link.source.as_deref() {
+        return match crate::reference::in_store(source) {
+            true => Ok(Origin::Link(source)),
+            false => Err(unresolved(format!(
+                "whose source link {source} is outside {}",
+                crate::reference::store_dir().display()
+            ))),
+        };
+    }
+    Err(unresolved(match revision {
+        Some(rev) if rev.ends_with("-dirty") => format!(
+            "built from a dirty tree on {}, and it has no source link",
+            rev.trim_end_matches("-dirty")
+        ),
+        Some(rev) => format!(
+            "built from {rev}, which is not in the checkout, and it has no source link. Fetch the commit"
+        ),
+        None => "which has no revision and no source link".into(),
+    }))
 }
 
 pub fn accept(reference: &Ref, link: &Link, evaluated: &str) -> Result<(), Error> {
@@ -147,11 +169,35 @@ mod tests {
     fn a_store_path_on_the_command_line_is_computed_once_resolved() {
         let dir = std::env::temp_dir().join(format!("flops-in-store-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::os::unix::fs::symlink("/nix/store/s-source", dir.join("flake")).unwrap();
+        std::fs::create_dir_all(dir.join("flops")).unwrap();
+        std::os::unix::fs::symlink("/nix/store/s-source", dir.join("flops/source")).unwrap();
         let observed = in_store(dir.to_str().unwrap()).unwrap();
         assert_eq!(observed.link.source.as_deref(), Some("/nix/store/s-source"));
         assert_eq!(observed.generation, None);
         assert!(matches!(observed.evidence, Evidence::Computed));
+    }
+
+    #[test]
+    fn a_known_clean_revision_comes_before_the_source_link() {
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        let link = |revision: &str| Link {
+            out: A.into(),
+            source: Some("/nix/store/s-source".into()),
+            revision: Some(revision.into()),
+        };
+        let clean = link(rev);
+        let dirty = link(&format!("{rev}-dirty"));
+        assert_eq!(
+            origin(&Ref::Current, &clean, |_| true).unwrap(),
+            Origin::Commit(rev)
+        );
+        assert_eq!(
+            origin(&Ref::Current, &clean, |_| false).unwrap(),
+            Origin::Link("/nix/store/s-source")
+        );
+        assert_eq!(
+            origin(&Ref::Current, &dirty, |_| true).unwrap(),
+            Origin::Link("/nix/store/s-source")
+        );
     }
 }

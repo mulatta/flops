@@ -1,6 +1,6 @@
 # flops design
 
-Status: design. The machine module's source link and `inputs.json`, the
+Status: design. The machine module's revision, source link, and `inputs.json`, the
 fleet with its services, the model, and the CLI's `status`, `show`, `diff`,
 `impact`, and `plan` are implemented.
 
@@ -153,52 +153,21 @@ and constraints on the number of machines. Three things differ:
   checks the class only when both sides name one, so flops also checks it
   explicitly when it loads a service module.
 
-## The system carries its source
+## The system carries its commit
 
-The machine module links the flake source into the system.
-`/run/current-system/flake` is the tree that produced the running system, and
-`/run/booted-system/flake` is the tree that produced the booted one on NixOS.
-The link is part of the closure, so the hash of the system path binds the
-system to its source.
+The machine module writes the commit that built the system into
+`$out/flops/revision`, one line with the `rev` of a clean tree or the
+`dirtyRev` of a dirty one. `/run/current-system/flops/revision` names the
+commit of the running system, and `/run/booted-system/flops/revision` the
+commit of the booted one on NixOS. flops evaluates from a git checkout, so
+`flops status` reads the commit and places it with git instead of searching
+history for a tree that gives the same source.
 
-Two other designs were considered.
-
-**The revision in the path.** srvos writes the metadata of the flake that
-built the system into a telegraf input when `srvos.flake = self`. The
-metadata includes `rev`, `lastModified`, and `narHash`. It depends on how the
-flake was fetched, not on what the flake contains. A `git+file:` fetch has a
-`rev` and the commit time. A `path:` fetch has no `rev`, and it takes
-`lastModified` from file times. `clan machines update` evaluates the flake from
-a bare store path, which Nix treats as `path:`. The same commit therefore gave
-one system path in CI and a different one in a clan deploy. In the fleet where
-this was measured, most series of the metric reported `rev` as null, because
-the deploys went through clan.
-
-**A ledger only.** The system carries nothing, and a record on the machine maps
-each generation to a commit. The system path then stays independent of the
-commit, but the link between source and system is a record that can be
-missing or wrong.
-
-The source link has two costs:
-
-- Every commit produces a new toplevel for every machine, including a commit
-  that changes only documentation.
-- The whole flake source is on every machine.
-
-Comparing systems with the source masked removes the first cost, as the next
-section describes. The second cost is accepted. A flake that holds material
-that must not reach every machine should turn off `flops.source.enable`.
-
-A store copy of the source has no `.git`, so the link names no commit. The
-module writes the commit into `$out/flops/revision`, one line with the `rev`
-of a clean tree or the `dirtyRev` of a dirty one. flops evaluates from a git
-checkout, so `flops status` reads the commit instead of searching history for
-a tree that gives the same source. The file comes from one line in
-`system.systemBuilderCommands`, so the commit reaches the toplevel derivation
-and nothing below it. Evaluating one dots machine with two revisions gave two
-toplevel derivations and the same `system-path`, `etc`, kernel, and initrd
-derivations, so every package stays a cache hit. The comparison below treats
-the line as part of the source.
+The file comes from one line in `system.systemBuilderCommands`, so the commit
+reaches the toplevel derivation and nothing below it. Evaluating one dots
+machine with two revisions gave two toplevel derivations and the same
+`system-path`, `etc`, kernel, and initrd derivations, so every package stays a
+cache hit. The comparison below treats the line as part of the source.
 
 `system.configurationRevision` was rejected for the commit. NixOS bakes it
 into the `nixos-version` package, so a new commit changes `system-path` and
@@ -206,35 +175,66 @@ every derivation above it. Two systems built from commits that differ only in
 documentation would then differ in an input derivation, and the comparison
 below could not call them equal modulo source.
 
-The link uses `system.systemBuilderCommands`, which is an internal option in
-both NixOS and nix-darwin. srvos and other projects use it too. The flops test
-suite builds a NixOS and a nix-darwin system with the link and checks the link
-in the output, so a change to the option fails the suite.
+Two other designs were considered.
+
+**A ledger only.** The system carries nothing, and a record on the machine maps
+each generation to a commit. The system path then stays independent of the
+commit, but the commit lives outside the build: a system deployed by another
+tool has none, and the record can be missing or wrong.
+
+**The flake metadata in a metric.** srvos writes the metadata of the flake
+that built the system into a telegraf input when `srvos.flake = self`. A
+deploy that evaluates the flake from a bare store path, which Nix treats as
+`path:`, has no `rev`. In the fleet where this was measured, most series of
+the metric reported `rev` as null.
+
+### The source link is off by default
+
+`flops.source.enable` links the flake source at `$out/flops/source`. It is off
+by default. With the link, the whole repository reaches the store of every
+machine: the configuration of every other machine and the encrypted secrets of
+every machine. Any local user can read the store, and so can a container that
+shares it. Without the link, a machine holds only what its own system needs.
+
+flops does not need the link. The commit comes from `flops/revision`, and the
+CLI evaluates that commit from the local checkout. Turn the link on only when
+a machine must evaluate or rebuild itself without a checkout. With the link
+on, every commit also changes the toplevel through the link line, and the
+comparison below masks that line too.
+
+The link and the revision use `system.systemBuilderCommands`, which is an
+internal option in both NixOS and nix-darwin. srvos and other projects use it
+too. The flops test suite builds a NixOS and a nix-darwin system with the link
+and checks the link in the output, so a change to the option fails the suite.
 
 v0 adds no flake registry entry for the source. A registry entry of type
-`path` that points at the `/run/current-system/flake` symlink fails with
-"is a symlink" on Nix 2.36, and an entry that points at the store path changes
-the registry file with every commit. Evaluate the source by its path instead:
-`nix eval /run/current-system/flake#…`.
+`path` that points at the `/run/current-system/flops/source` symlink fails
+with "is a symlink" on Nix 2.36, and an entry that points at the store path
+changes the registry file with every commit. With the link on, evaluate the
+source by its path instead: `nix eval /run/current-system/flops/source#…`.
 
 ## Two systems are equal when they differ only in the source link
 
-With the source link, a commit that changes only documentation still changes
-the toplevel. flops compares the toplevel derivations with `iets diff --json`,
+The revision line, and the source link when it is on, make a commit that
+changes only documentation still change the toplevel. flops compares the toplevel derivations with `iets diff --json`,
 which leaves out each derivation's own output paths. Two systems are equal
 modulo source when all of these conditions hold:
 
 1. The toplevel derivations have no differing input derivations.
-2. The input sources differ only by one `-source` path that replaces another.
+2. The input sources are the same, or differ only by one `-source` path that
+   replaces another.
 3. The builder, the arguments, and the outputs are the same.
-4. The environment or the structured attributes differ only in the line
-   that the machine module adds, `ln -s <source> $out/flake`, and in that line
-   only by the source path. The line that writes `$out/flops/revision` may
-   differ too, or be present on one side only.
+4. The environment or the structured attributes differ only in the lines
+   that the machine module adds. The line that writes `$out/flops/revision`
+   may differ, or be present on one side only. The link line,
+   `mkdir -p $out/flops && ln -s <source> $out/flops/source`, may differ only
+   by the source path.
 
-Conditions 2 and 4 also hold when the sources are the same and only the
-revision line differs. That is the case of two commits with the same tree,
-such as a merge commit and the commit it merges.
+Without the source link, two commits that differ only in documentation differ
+only in the revision line. With the link, conditions 2 and 4 also hold when
+the sources are the same and only the revision line differs. That is the case
+of two commits with the same tree, such as a merge commit and the commit it
+merges.
 
 A difference anywhere else at the root makes the systems unequal. A module
 that copies a file from the source into the toplevel, for example
@@ -250,7 +250,7 @@ The rule was tested on a NixOS and a nix-darwin system. Each system was built
 from two trees that differ in one README line:
 
 - The derivation comparison reported equal modulo source.
-- The built outputs differed only in the `flake` link, once each file's own
+- The built outputs differed only in the source link, once each file's own
   output path was masked.
 - `switch-to-configuration dry-activate` on the running NixOS machine reported
   no unit to stop, restart, reload, or start.
@@ -290,21 +290,24 @@ The CLI evaluates each machine at the attribute path that the fleet records,
 and the same source give the same derivation, so a CI build of that
 configuration is a cache hit for the deploy.
 
-## Observed systems are resolved through their source
+## Observed systems are resolved through their commit
 
 `current`, `booted`, and `gen:N` name an output path on the machine. A path
 has no derivation and no model by itself. flops resolves it:
 
-1. Read the `flake` link inside the path on the machine.
-2. Copy that source to the workstation.
-3. Evaluate the machine's configuration from that source.
-4. Accept the result only when its output path equals the observed path
+1. Read `flops/revision` inside the path on the machine. When it names a
+   clean commit that the local checkout has, evaluate the machine's
+   configuration at that commit.
+2. Otherwise, when the path has a source link, copy that source to the
+   workstation and evaluate the configuration from it.
+3. Accept the result only when its output path equals the observed path
    exactly.
 
 The derivation and the model of an accepted result are computed. The claim
-that this path runs on the machine stays observed. A path without a `flake`
-link, or one whose evaluation gives another path, has no model, and flops
-reports the comparison as unknown.
+that this path runs on the machine stays observed. A path built from a dirty
+tree, built from a commit that the checkout lacks, or with neither a revision
+nor a source link has no model, and flops reports the comparison as unknown
+with the reason. Fetching the commit resolves the second case.
 
 The ledger works the same way. A ledger line names a revision. flops evaluates
 that revision and accepts it only when the output path equals the running path
@@ -392,8 +395,8 @@ no dry activation, and no systemd, so `plan`, `apply`, `rollback`, and
 ## The ledger
 
 The machine keeps `/var/lib/flops/ledger.jsonl`. Each deploy writes a start
-line and a result line. The ledger names the commit, which the source link
-cannot do.
+line and a result line. The revision names the commit that built a system.
+The ledger names each deploy and its result, which the system cannot carry.
 
 `apply` also records what `verify` needs: the prediction, and the
 `InvocationID` of every unit before and after the switch. A unit restarted

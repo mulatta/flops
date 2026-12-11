@@ -1,4 +1,4 @@
-def link($source): "ln -s \($source) $out/flake";
+def link($source): "mkdir -p $out/flops && ln -s \($source) $out/flops/source";
 
 def revision:
   test("^mkdir -p \\$out/flops && printf '%s\\\\n' '?[0-9A-Za-z._-]+'? > \\$out/flops/revision$");

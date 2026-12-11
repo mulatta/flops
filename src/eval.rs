@@ -85,6 +85,19 @@ impl Flake {
         self.git.then_some(self.root.as_path())
     }
 
+    pub fn has_commit(&self, rev: &str) -> bool {
+        let spec = format!("{rev}^{{commit}}");
+        self.git && git(&self.root, &["cat-file", "-e", &spec]).is_ok_and(|o| o.status.success())
+    }
+
+    pub fn at_commit(&self, reference: &Ref, rev: &str) -> Result<Source, Error> {
+        let source = self.resolve(&Ref::Rev(rev.to_string()))?;
+        Ok(Source {
+            reference: reference.clone(),
+            ..source
+        })
+    }
+
     pub fn open(path: &Path) -> Result<Flake, Error> {
         let output = git(path, &["rev-parse", "--show-toplevel", "--show-prefix"])?;
         if output.status.success() {

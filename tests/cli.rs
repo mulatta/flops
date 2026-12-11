@@ -169,7 +169,7 @@ fn flake(machines: &[String]) -> String {
           system = "x86_64-linux";
           builder = "/bin/sh";
           args = [ "-c" "eval \"$buildCommand\"" ];
-          buildCommand = "mkdir $out\nln -s ${{self}} $out/flake\n${{text}}";
+          buildCommand = "mkdir $out\nmkdir -p $out/flops && ln -s ${{self}} $out/flops/source\n${{text}}";
         }};
         config.flops.model = {{ class = "nixos"; inherit units; }};
       }};
@@ -749,8 +749,8 @@ fn a_store_path_resolves_through_its_flake_link_as_computed() {
     let (_, value) = repo.json(&["diff", "web1", "--from", &rev, "--to", &rev]);
     let out = value["result"]["to"]["out"].as_str().unwrap().to_string();
     let source = repo.source('1', &text);
-    std::fs::create_dir_all(&out).unwrap();
-    std::os::unix::fs::symlink(&source, Path::new(&out).join("flake")).unwrap();
+    std::fs::create_dir_all(Path::new(&out).join("flops")).unwrap();
+    std::os::unix::fs::symlink(&source, Path::new(&out).join("flops/source")).unwrap();
 
     let (code, value) = repo.json(&["diff", "web1", "--from", &out, "--to", &rev]);
     assert_eq!(code, 0, "{value}");
@@ -793,8 +793,8 @@ fn a_source_without_a_fleet_resolves_at_the_attribute_path_of_the_working_tree()
     assert_eq!(code, 0, "{value}");
     assert_eq!(value["result"]["from"]["out"], json!(out));
 
-    std::fs::create_dir_all(&out).unwrap();
-    std::os::unix::fs::symlink(&source, Path::new(&out).join("flake")).unwrap();
+    std::fs::create_dir_all(Path::new(&out).join("flops")).unwrap();
+    std::os::unix::fs::symlink(&source, Path::new(&out).join("flops/source")).unwrap();
     let (code, value) = repo.json(&["diff", "web1", "--from", &out, "--to", "HEAD"]);
     assert_eq!(code, 0, "{value}");
 }
@@ -1045,4 +1045,44 @@ fn a_current_system_that_changes_while_planning_refuses_the_plan() {
         matches!((guard, realise), (Some(g), Some(r)) if g < r),
         "{script}"
     );
+}
+
+#[test]
+fn an_observed_system_resolves_through_its_revision_without_a_source_link() {
+    let repo = Repo::new("by-revision");
+    let text = flake(&[machine("web1", "web1", &[])]);
+    let rev = repo.commit(&[("flake.nix", &text)]);
+    let (_, value) = repo.json(&["diff", "web1", "--from", &rev, "--to", &rev]);
+    let out = value["result"]["to"]["out"].as_str().unwrap().to_string();
+    let mut web1 = nixos(&out, "", A, "");
+    web1.push(("current-revision", format!("{rev}\n")));
+    repo.reply("root@web1.test", &sections(&web1));
+
+    let (code, value) = repo.json(&["diff", "web1", "--to", "HEAD"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["result"]["from"]["out"], json!(out));
+    assert_eq!(value["result"]["from"]["rev"], json!(rev));
+    assert_eq!(repo.recorded("nix"), "");
+}
+
+#[test]
+fn an_observed_system_without_a_usable_revision_or_link_is_unresolved() {
+    let repo = Repo::new("unresolved-revision");
+    let text = flake(&[machine("web1", "web1", &[])]);
+    let rev = repo.commit(&[("flake.nix", &text)]);
+    let absent = "0123456789abcdef0123456789abcdef01234567".to_string();
+    for (revision, why) in [
+        (format!("{rev}-dirty"), "dirty tree"),
+        (absent.clone(), "not in the checkout"),
+        (String::new(), "no revision"),
+    ] {
+        let mut web1 = nixos(B, "", A, "");
+        web1.push(("current-revision", format!("{revision}\n")));
+        repo.reply("root@web1.test", &sections(&web1));
+        let (code, value) = repo.json(&["diff", "web1", "--to", "HEAD"]);
+        assert_ne!(code, 0, "{value}");
+        assert_eq!(value["error"]["code"], json!("unresolved"), "{value}");
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(message.contains(why), "{why}: {message}");
+    }
 }

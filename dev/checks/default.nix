@@ -46,6 +46,8 @@ let
       { flops.flake.outPath = source name; }
     ];
 
+  linked = machine: machine.extendModules { modules = [ { flops.source.enable = true; } ]; };
+
   banner =
     machine:
     machine.extendModules {
@@ -65,13 +67,18 @@ in
     iets = flops.inputs.iets.packages.${system}.default;
     pairs = {
       nixos = {
-        a = nixos "a";
-        b = nixos "b";
+        a = linked (nixos "a");
+        b = linked (nixos "b");
         fails = [ ];
       };
       darwin = {
-        a = darwinWith "a";
-        b = darwinWith "b";
+        a = linked (darwinWith "a");
+        b = linked (darwinWith "b");
+        fails = [ ];
+      };
+      unlinked = {
+        a = nixosWith "a" { rev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; };
+        b = nixosWith "b" { rev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"; };
         fails = [ ];
       };
       commit = {
@@ -80,13 +87,13 @@ in
         fails = [ ];
       };
       source-and-commit = {
-        a = nixos "a";
-        b = nixosWith "b" { rev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"; };
+        a = linked (nixos "a");
+        b = linked (nixosWith "b" { rev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"; });
         fails = [ ];
       };
       banner = {
-        a = banner (nixos "a");
-        b = banner (nixos "b");
+        a = banner (linked (nixos "a"));
+        b = banner (linked (nixos "b"));
         fails = [ "text" ];
       };
     };
@@ -149,7 +156,7 @@ in
 // lib.optionalAttrs (system == "x86_64-linux") {
   build-nixos = import ./build.nix {
     inherit pkgs;
-    machine = nixos "a";
+    machine = linked (nixos "a");
     source = source "a";
     expected = ../fixtures/a-inputs.json;
   };
@@ -180,7 +187,7 @@ in
 // lib.optionalAttrs (system == "aarch64-darwin") {
   build-darwin = import ./build.nix {
     inherit pkgs;
-    machine = darwinWith "a";
+    machine = linked (darwinWith "a");
     source = source "a";
     expected = ../fixtures/a-inputs.json;
   };

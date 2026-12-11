@@ -152,7 +152,7 @@ is compared at the `attrPath` that each revision records, so a machine whose
 |---|---|---|
 | A git revision: `main`, `HEAD~1`, or a commit hash | The evaluation of that commit. flops resolves the name to a commit hash once per command. | computed |
 | `wt` | The evaluation of the working tree as git sees it, uncommitted changes to tracked files included. Marked `dirty` when it has them. | computed |
-| `/nix/store/…` | That path, resolved through its source | computed when resolved |
+| `/nix/store/…` | That path, resolved through its revision or its source link | computed when resolved |
 | `current` | The target of `/run/current-system` | observed |
 | `booted` | The target of `/run/booted-system`. NixOS only. | observed |
 | `gen:N` | System profile generation N | observed |

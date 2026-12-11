@@ -135,7 +135,7 @@ use. The [status table](cli.md#status-table) shows a part of it.
 | `bootParts` | The parts among `kernel`, `initrd`, and `kernel-modules` that differ between the booted and current systems |
 | `bootRequired` | `true` when `bootParts` is not empty |
 | `position` | Where the commit in `current.revision` sits against `ref`. `place` is `onRef` with `behind`, `notOnRef`, `notInCheckout`, or `unknown` with a `reason`: `no-revision`, `not-a-git-checkout`, `no-reference`, or `git-failed`. For a dirty tree, `rev` is the commit under it and `dirty` is `true`. `committed` is the commit time in seconds since the epoch, read from the checkout, or `null` when the checkout lacks the commit. |
-| `differs` | `null` without `--to`. With `--to`, `true` when `current` and `REF` are not equal modulo source, and `false` without resolving the source when `current` is the out path of `REF`. The reason is `unresolved` when `current` or `REF` could not be resolved through its source. |
+| `differs` | `null` without `--to`. With `--to`, `true` when `current` and `REF` are not equal modulo source, and `false` without resolving the source when `current` is the out path of `REF`. The reason is `unresolved` when `current` or `REF` could not be resolved through its revision or source link. |
 
 On a darwin machine, `booted`, `failedUnits`, `bootParts`, and `bootRequired`
 have the reason `unsupported-platform`.
@@ -277,9 +277,9 @@ A machine is in `changed` when its two systems are not equal modulo source.
 | `bound.current` | The machine's `/run/current-system` when the plan was made |
 | `bound.profile` | The store path that the system profile resolves to when the plan was made, or `null` when the machine has no system profile |
 | `bound.gcRoot` | The temporary GC root that keeps `to.out` on the machine until `apply` ends. Its name is the name of `to.out`, so a second plan to the same target reuses it. See [Files on the machine](files.md) for when it is removed. |
-| `sameModuloSource` | As in [diff](#diff), between `from` and `to`. The reason is `unresolved` when `from` cannot be resolved through its source. |
+| `sameModuloSource` | As in [diff](#diff), between `from` and `to`. The reason is `unresolved` when `from` cannot be resolved through its revision or source link. |
 | `predict` | The output of `switch-to-configuration dry-activate` on the machine. `stop`, `restart`, `reload`, and `start` come from its `would … the following units:` lines. `other` holds every other line, such as the output of the activation scripts, a line about user units, units that it would not stop, and a pending restart of systemd. |
-| `model` | The difference of `flops.model` between `from` and `to`, in the shape of `units`, `firewall`, `vhosts`, and `stateDirs` in [diff](#diff). The reason is `unresolved` when `from` cannot be resolved through its source. |
+| `model` | The difference of `flops.model` between `from` and `to`, in the shape of `units`, `firewall`, `vhosts`, and `stateDirs` in [diff](#diff). The reason is `unresolved` when `from` cannot be resolved through its revision or source link. |
 
 `flops apply` reads the host key, `/run/current-system`, and the profile again,
 and runs the dry activation again. It exits with code 3 when any of them
@@ -305,7 +305,7 @@ differs from the plan.
 |---|---|
 | `usage` | A bad command line, an unknown machine or tag, or a reference that names no commit |
 | `tool-failed` | `git` or `iets` could not run, failed without an error record, or printed output that flops cannot read |
-| `unresolved` | An observed path has no source link, or its source evaluates to another path |
+| `unresolved` | An observed path names no clean commit that the checkout has and has no source link, or its commit or source evaluates to another path. The message says which. |
 | `unreachable` | `ssh` could not connect or log in to the machine. Its `source` is `"ssh"`, and the exit code is 75. |
 | `unsupported-platform` | The command does not support the machine's class |
 | `binding-changed` | `apply` found a binding that differs from the plan, or `current` changed while `plan` ran. The exit code is 3. |

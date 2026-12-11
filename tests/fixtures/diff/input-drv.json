@@ -3,8 +3,8 @@
   "changes": [
     {
       "what": "env",
-      "a": "ln -s /nix/store/11111111111111111111111111111111-source $out/flake",
-      "b": "ln -s /nix/store/22222222222222222222222222222222-source $out/flake"
+      "a": "mkdir -p $out/flops && ln -s /nix/store/11111111111111111111111111111111-source $out/flops/source",
+      "b": "mkdir -p $out/flops && ln -s /nix/store/22222222222222222222222222222222-source $out/flops/source"
     },
     {
       "what": "input source",

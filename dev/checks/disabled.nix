@@ -18,11 +18,16 @@ in
 assert !evaluates withoutLock;
 assert evaluates (withoutLock // { inputs.enable = false; });
 pkgs.runCommand "disabled" { } ''
-  test ! -L ${toplevel { flake = null; }}/flake
   test ! -e ${toplevel { flake = null; }}/flops
-  test ! -L ${toplevel { source.enable = false; }}/flake
-  test -f ${toplevel { source.enable = false; }}/flops/inputs.json
-  test "$(readlink ${toplevel { inputs.enable = false; }}/flake)" = ${source}
+  test ! -e ${toplevel { }}/flops/source
+  test -f ${toplevel { }}/flops/inputs.json
+  test "$(readlink ${toplevel { source.enable = true; }}/flops/source)" = ${source}
+  test ! -e ${
+    toplevel {
+      source.enable = true;
+      inputs.enable = false;
+    }
+  }/flops/inputs.json
   test ! -e ${toplevel { inputs.enable = false; }}/flops
   touch $out
 ''

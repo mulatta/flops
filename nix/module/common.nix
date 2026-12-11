@@ -87,8 +87,8 @@ in
     };
     source.enable = lib.mkOption {
       type = lib.types.bool;
-      default = true;
-      description = "Link the source of `flops.flake` at `$out/flake` in the system.";
+      default = false;
+      description = "Link the source of `flops.flake` at `$out/flops/source` in the system. The whole source then reaches every machine's store.";
     };
     revision = lib.mkOption {
       type = lib.types.nullOr (lib.types.strMatching "[0-9a-f]+(-dirty)?");
@@ -184,7 +184,7 @@ in
 
   config = lib.mkIf (cfg.flake != null) {
     system.systemBuilderCommands = lib.mkMerge [
-      (lib.mkIf cfg.source.enable "ln -s ${cfg.flake} $out/flake")
+      (lib.mkIf cfg.source.enable "mkdir -p $out/flops && ln -s ${cfg.flake} $out/flops/source")
       (lib.mkIf (
         cfg.revision != null
       ) "mkdir -p $out/flops && printf '%s\\n' ${lib.escapeShellArg cfg.revision} > $out/flops/revision")

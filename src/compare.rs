@@ -65,7 +65,9 @@ pub fn verdict(diff: &DrvDiff) -> Verdict {
         removed.extend(r.into_iter().filter(|line| !is_revision(line)));
         added.extend(d.into_iter().filter(|line| !is_revision(line)));
     }
-    let link = |source: Option<&&str>| source.map(|s| format!("ln -s {s} $out/flake"));
+    let link = |source: Option<&&str>| {
+        source.map(|s| format!("mkdir -p $out/flops && ln -s {s} $out/flops/source"))
+    };
 
     let mut failed = Vec::new();
     let input_drv = |c: &Change| c.what == "input drv";
@@ -381,6 +383,14 @@ mod tests {
     #[test]
     fn an_added_revision_line_is_equal_modulo_source() {
         assert_eq!(verdict(&diff("revision-added")), Verdict::EqualModuloSource);
+    }
+
+    #[test]
+    fn another_commit_without_a_source_link_is_equal_modulo_source() {
+        assert_eq!(
+            verdict(&diff("revision-unlinked")),
+            Verdict::EqualModuloSource
+        );
     }
 
     #[test]

@@ -45,20 +45,20 @@ pub struct Observation {
 
 const SCRIPT: &str = r#"s() { printf '@flops %s\n' "$1"; }
 s current; readlink /run/current-system
-s current-source; readlink /run/current-system/flake
+s current-source; readlink /run/current-system/flops/source
 s current-revision; cat /run/current-system/flops/revision 2>/dev/null
 s profile; readlink /nix/var/nix/profiles/system
 s generations
 for l in /nix/var/nix/profiles/system-*-link; do
   [ -L "$l" ] || continue
   n=${l#/nix/var/nix/profiles/system-}
-  f=$(readlink "$l/flake"); r=$(cat "$l/flops/revision" 2>/dev/null)
+  f=$(readlink "$l/flops/source"); r=$(cat "$l/flops/revision" 2>/dev/null)
   printf '%s %s %s %s\n' "${n%-link}" "$(readlink "$l")" "${f:--}" "${r:--}"
 done
 "#;
 
 const NIXOS: &str = r#"s booted; readlink /run/booted-system
-s booted-source; readlink /run/booted-system/flake
+s booted-source; readlink /run/booted-system/flops/source
 s booted-revision; cat /run/booted-system/flops/revision 2>/dev/null
 s boot-parts
 for p in kernel initrd kernel-modules; do
