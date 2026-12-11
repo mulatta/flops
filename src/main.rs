@@ -108,7 +108,7 @@ mod resolve;
 use std::io::Write;
 use std::process::ExitCode;
 
-use cli::Command;
+use cli::{Command, Target};
 use compare::{Model, Verdict};
 use eval::{Flake, Iets, Source};
 use fleet::{Class, Fleet, Machine};
@@ -142,29 +142,50 @@ fn main() -> ExitCode {
     let result = match &args.command {
         Command::Help => Ok(Report::Help),
         Command::Version => Ok(Report::Version),
-        Command::Status { selectors, to } => {
-            Flake::open(&args.flake).and_then(|flake| status(&flake, &iets, selectors, to.as_ref()))
+        Command::Machines => Flake::open(&args.flake).and_then(|flake| {
+            let fleet = fleet(&iets, &flake.resolve(&Ref::WorkTree)?)?;
+            Ok(Report::Machines(output::Machines {
+                machines: fleet
+                    .machines
+                    .into_iter()
+                    .map(|(name, machine)| output::NamedMachine { name, machine })
+                    .collect(),
+            }))
+        }),
+        Command::Status { target, to } => {
+            Flake::open(&args.flake).and_then(|flake| status(&flake, &iets, target, to.as_ref()))
         }
-        Command::Show { host } => Flake::open(&args.flake).and_then(|flake| {
-            let machine = declared(&iets, &flake.resolve(&Ref::WorkTree)?, host)?;
-            let observation = machine::observe(host, &machine, iets.verbose)?;
+        Command::Show { target } => Flake::open(&args.flake).and_then(|flake| {
+            let fleet = fleet(&iets, &flake.resolve(&Ref::WorkTree)?)?;
+            let host = target.one(&fleet)?;
+            let observation = machine::observe(&host, &fleet.machines[&host], iets.verbose)?;
             Ok(Report::Show(ShowResult::new(&observation)))
         }),
-        Command::Diff { host, from, to } => {
-            Flake::open(&args.flake).and_then(|flake| diff(&flake, &iets, host, from, to))
-        }
+        Command::Diff { target, from, to } => Flake::open(&args.flake).and_then(|flake| {
+            let fleet = fleet(&iets, &flake.resolve(&Ref::WorkTree)?)?;
+            diff(&flake, &iets, &target.one(&fleet)?, from, to)
+        }),
         Command::Impact {
             selectors,
             from,
             to,
         } => Flake::open(&args.flake).and_then(|flake| impact(&flake, &iets, selectors, from, to)),
         Command::Plan {
-            host,
+            target,
             to,
             mode,
             output,
-        } => Flake::open(&args.flake)
-            .and_then(|flake| plan(&flake, &iets, host, to, *mode, output.as_deref())),
+        } => Flake::open(&args.flake).and_then(|flake| {
+            let fleet = fleet(&iets, &flake.resolve(&Ref::WorkTree)?)?;
+            plan(
+                &flake,
+                &iets,
+                &target.one(&fleet)?,
+                to,
+                *mode,
+                output.as_deref(),
+            )
+        }),
     };
     let (text, code) = match (&result, args.json) {
         (Ok(report), true) => (output::json(Ok(report)), report.exit_code()),
@@ -386,14 +407,9 @@ fn diff(flake: &Flake, iets: &Iets, host: &str, from: &Ref, to: &Ref) -> Result<
     Ok(Report::Diff(Box::new(result)))
 }
 
-fn status(
-    flake: &Flake,
-    iets: &Iets,
-    selectors: &[Selector],
-    to: Option<&Ref>,
-) -> Result<Report, Error> {
+fn status(flake: &Flake, iets: &Iets, target: &Target, to: Option<&Ref>) -> Result<Report, Error> {
     let fleet = fleet(iets, &flake.resolve(&Ref::WorkTree)?)?;
-    let names = fleet::select(&[&fleet], selectors)?;
+    let names = target.resolve(&[&fleet])?;
     let checkout = flake.checkout();
     let reference = checkout.and_then(position::reference);
     let side = to.map(|to| Side::new(flake, to)).transpose()?;

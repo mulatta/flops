@@ -17,18 +17,26 @@ pub struct Args {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub enum Target {
+    Here,
+    Hosts(Vec<Selector>),
+    All,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Help,
     Version,
+    Machines,
     Status {
-        selectors: Vec<Selector>,
+        target: Target,
         to: Option<Ref>,
     },
     Show {
-        host: String,
+        target: Target,
     },
     Diff {
-        host: String,
+        target: Target,
         from: Ref,
         to: Ref,
     },
@@ -38,7 +46,7 @@ pub enum Command {
         to: Ref,
     },
     Plan {
-        host: String,
+        target: Target,
         to: Ref,
         mode: Mode,
         output: Option<PathBuf>,
@@ -69,6 +77,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
     let mut parser = lexopt::Parser::from_iter(std::iter::once("flops".to_string()).chain(args));
     let mut flake = PathBuf::from(".");
     let (mut impure, mut json, mut verbose) = (false, false, false);
+    let mut all = false;
     let mut eval_batch = 6;
     let mut command: Option<String> = None;
     let mut positionals: Vec<String> = Vec::new();
@@ -83,6 +92,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
     while let Some(arg) = parser.next().map_err(usage)? {
         match arg {
             Long("flake") => flake = parser.value().map_err(usage)?.into(),
+            Long("all") => all = true,
             Long("json") => json = true,
             Long("impure") => impure = true,
             Long("eval-batch") => {
@@ -121,23 +131,34 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
             })
             .collect()
     };
+    if all && !matches!(command.as_deref(), Some("status" | "diff" | "plan")) {
+        return Err(Error::usage("--all applies to status, diff and plan"));
+    }
+    let target = || match (all, positionals.is_empty()) {
+        (true, false) => Err(Error::usage("choose either HOST or --all")),
+        (true, true) => Ok(Target::All),
+        (false, true) => Ok(Target::Here),
+        (false, false) => Ok(Target::Hosts(selectors()?)),
+    };
     let command = match command.as_deref() {
         None | Some("help") => Command::Help,
         Some("version") => Command::Version,
+        Some("machines") if positionals.is_empty() => Command::Machines,
+        Some("machines") => return Err(Error::usage("machines takes no HOST")),
         Some("diff") => match &positionals[..] {
-            [host] => Command::Diff {
-                host: host.clone(),
+            [] | [_] => Command::Diff {
+                target: target()?,
                 from: from.clone().unwrap_or(Ref::Current),
                 to: required()?,
             },
             _ => return Err(Error::usage("diff takes one HOST")),
         },
         Some("status") => Command::Status {
-            selectors: selectors()?,
+            target: target()?,
             to: to.clone(),
         },
         Some("show") => match &positionals[..] {
-            [host] => Command::Show { host: host.clone() },
+            [] | [_] => Command::Show { target: target()? },
             _ => return Err(Error::usage("show takes one HOST")),
         },
         Some("impact") => {
@@ -159,8 +180,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
             }
         }
         Some("plan") => match (&positionals[..], &modes[..]) {
-            ([host], [] | [_]) => Command::Plan {
-                host: host.clone(),
+            ([] | [_], [] | [_]) => Command::Plan {
+                target: target()?,
                 to: required()?,
                 mode: modes.first().copied().unwrap_or(Mode::Switch),
                 output,
@@ -196,6 +217,7 @@ mod tests {
         let lines = [
             "help",
             "version",
+            "machines",
             "status",
             "show web1",
             "diff web1 --to main",
@@ -244,14 +266,14 @@ mod tests {
         assert_eq!(
             args("status").unwrap().command,
             Command::Status {
-                selectors: vec![],
+                target: Target::Here,
                 to: None
             }
         );
         assert_eq!(
             args("status @server --to main").unwrap().command,
             Command::Status {
-                selectors: vec![Selector::Tag("server".into())],
+                target: Target::Hosts(vec![Selector::Tag("server".into())]),
                 to: Some(Ref::Rev("main".into())),
             }
         );
@@ -263,7 +285,7 @@ mod tests {
         assert_eq!(
             parsed.command,
             Command::Diff {
-                host: "web1".into(),
+                target: Target::Hosts(vec![Selector::Machine("web1".into())]),
                 from: Ref::Current,
                 to: Ref::Rev("HEAD".into()),
             }
@@ -275,7 +297,7 @@ mod tests {
         assert_eq!(
             args("plan web1 --to main").unwrap().command,
             Command::Plan {
-                host: "web1".into(),
+                target: Target::Hosts(vec![Selector::Machine("web1".into())]),
                 to: Ref::Rev("main".into()),
                 mode: Mode::Switch,
                 output: None,
@@ -286,7 +308,7 @@ mod tests {
                 .unwrap()
                 .command,
             Command::Plan {
-                host: "web1".into(),
+                target: Target::Hosts(vec![Selector::Machine("web1".into())]),
                 to: Ref::Generation(3),
                 mode: Mode::Boot,
                 output: Some("web1.plan".into()),
@@ -307,18 +329,19 @@ mod tests {
         for line in [
             "impact --to main",
             "impact --from main",
-            "diff --to main",
+            "diff --all web1 --to main",
             "diff a b --to main",
             "diff web1 --to gen:x",
             "impact @ --from a --to b",
             "frobnicate",
             "plan web1",
-            "plan --to main",
+            "plan web1 --all --to main",
             "plan a b --to main",
             "plan web1 --to main --boot --test",
             "plan web1 --to main -o",
             "apply web1.plan",
-            "show",
+            "show --all",
+            "status web1 --all",
             "show a b",
             "impact --from /nix/store/00000000000000000000000000000000-a --to main",
             "impact --from main --to current",

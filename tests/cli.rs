@@ -537,6 +537,7 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
         [
             ("help", vec![]),
             ("version", vec![]),
+            ("machines", vec!["evaluate-flake"]),
             (
                 "status",
                 vec!["evaluate-flake", "write-local-store", "observe-target"]
@@ -631,6 +632,10 @@ fn version_with_json_prints_the_version() {
     assert_eq!(value, json!({ "version": env!("CARGO_PKG_VERSION") }));
 }
 
+fn cells(row: &str) -> Vec<&str> {
+    row.trim_matches('│').split('│').map(str::trim).collect()
+}
+
 fn host(name: &str, class: &str) -> String {
     format!(
         r#"
@@ -684,7 +689,7 @@ fn status_prints_what_each_machine_reports() {
         ],
     );
 
-    let (code, value) = repo.json(&["status"]);
+    let (code, value) = repo.json(&["status", "--all"]);
     assert_eq!(code, 0, "{value}");
     let machines = &value["machines"];
     assert_eq!(machines[0]["name"], json!("laptop"));
@@ -707,13 +712,13 @@ fn status_prints_what_each_machine_reports() {
     );
     assert_eq!(machines[1]["differs"], json!(null));
 
-    let output = repo.flops(&["status"]);
+    let output = repo.flops(&["status", "--all"]);
     let text = String::from_utf8(output.stdout).unwrap();
     assert_eq!(
         text,
         "\
 ╭───┬─────────┬────────────────────────────┬──────────┬───────────────╮
-│   │ machine │ source                     │ boot     │ failed        │
+│   │ machine │ = source                   │ ~ boot   │ ~ failed      │
 ├───┼─────────┼────────────────────────────┼──────────┼───────────────┤
 │ ? │ laptop  │ unknown · darwin 26.11.abc │          │               │
 │ ✗ │ web1    │ unknown · nixos 27.05.1234 │ required │ nginx.service │
@@ -729,7 +734,7 @@ fn clicolor_force_colors_a_pipe_unless_no_color_is_set() {
     repo.reply("root@web1.test", &sections(&nixos(B, S, A, "")));
     let status = |env: &[(&str, &str)]| {
         let output = repo
-            .command(&["status"])
+            .command(&["status", "--all"])
             .env("NIX_STORE_DIR", &repo.store)
             .envs(env.iter().copied())
             .output()
@@ -764,7 +769,7 @@ fn status_places_each_machine_against_main() {
         .parse()
         .unwrap();
 
-    let (_, value) = repo.json(&["status"]);
+    let (_, value) = repo.json(&["status", "--all"]);
     let machines = &value["machines"];
     assert_eq!(
         machines[0]["position"],
@@ -793,7 +798,7 @@ fn status_json_carries_every_detail_for_agents() {
     web1.push(("boot-parts", "kernel\n".into()));
     repo.reply("root@web1.test", &sections(&web1));
 
-    let (_, value) = repo.json(&["status"]);
+    let (_, value) = repo.json(&["status", "--all"]);
     let result = &value;
     assert_eq!(result["version"], json!(1));
     assert!(result["observedAt"].as_i64().unwrap() > 1_700_000_000);
@@ -831,14 +836,11 @@ fn status_text_names_an_unreachable_machine_and_the_comparison() {
     )]);
     repo.reply("root@web1.test", &sections(&nixos(A, S, A, "")));
 
-    let output = repo.flops(&["status", "--to", &rev]);
+    let output = repo.flops(&["status", "--all", "--to", &rev]);
     let text = String::from_utf8(output.stdout).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 6, "{text}");
-    assert!(
-        lines[1].contains(&format!("\u{2502} to {} ", &rev[..12])),
-        "{text}"
-    );
+    assert!(lines[1].contains("= comparison"), "{text}");
     assert!(
         lines[3].starts_with("\u{2502} \u{2717} \u{2502} gone    \u{2502} unreachable: "),
         "{text}"
@@ -884,7 +886,7 @@ fn an_unreachable_machine_exits_75() {
     assert_eq!(value["error"]["code"], json!("unreachable"));
     assert_eq!(value["error"]["source"], json!("ssh"));
 
-    let (code, value) = repo.json(&["status"]);
+    let (code, value) = repo.json(&["status", "--all"]);
     assert_eq!(code, 75, "{value}");
     let machines = &value["machines"];
     assert_eq!(machines[0]["error"]["code"], json!("unreachable"));
@@ -936,13 +938,13 @@ fn diff_from_a_machine_resolves_its_source() {
     );
     assert!(lines[2].starts_with("= to "), "{text}");
 
-    let (code, value) = repo.json(&["status", "--to", &rev]);
+    let (code, value) = repo.json(&["status", "--all", "--to", &rev]);
     assert_eq!(code, 0, "{value}");
     assert_eq!(
         value["machines"][0]["differs"],
         json!({ "value": false, "evidence": "computed" })
     );
-    let (code, value) = repo.json(&["status", "--to", &changed]);
+    let (code, value) = repo.json(&["status", "--all", "--to", &changed]);
     assert_eq!(code, 1, "{value}");
     assert_eq!(
         value["machines"][0]["differs"],
@@ -971,7 +973,7 @@ fn a_source_that_evaluates_to_another_path_is_unresolved() {
         assert_eq!(code, 2, "{link}: {value}");
         assert_eq!(value["error"]["code"], json!("unresolved"), "{link}");
 
-        let (code, value) = repo.json(&["status", "--to", &rev]);
+        let (code, value) = repo.json(&["status", "--all", "--to", &rev]);
         assert_eq!(code, 2, "{value}");
         assert_eq!(
             value["machines"][0]["differs"],
@@ -1047,7 +1049,7 @@ fn a_failing_systemctl_is_an_error_not_an_empty_list() {
     repo.stub("readlink", &format!("#!/bin/sh\necho {A}\n"));
     repo.stub("systemctl", "#!/bin/sh\nexit 1\n");
     repo.stub("ss", "#!/bin/sh\n");
-    let (code, value) = repo.json(&["status"]);
+    let (code, value) = repo.json(&["status", "--all"]);
     assert_eq!(code, 2, "{value}");
     let machine = &value["machines"][0];
     assert_eq!(machine["error"]["code"], json!("tool-failed"));
@@ -1385,4 +1387,71 @@ fn an_observed_system_without_a_usable_revision_or_link_is_unresolved() {
         let message = value["error"]["message"].as_str().unwrap();
         assert!(message.contains(why), "{why}: {message}");
     }
+}
+
+#[test]
+fn machines_lists_the_fleet_without_contacting_hosts() {
+    let repo = Repo::new("machines");
+    repo.commit(&[(
+        "flake.nix",
+        &flake(&[host("web1", "nixos").replace(
+            "attrPath =",
+            r#"system = "x86_64-linux"; tags = [ "server" ]; attrPath ="#,
+        )]),
+    )]);
+    let (code, value) = repo.json(&["machines"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(
+        value,
+        json!({"machines": [{"name":"web1", "class":"nixos", "system":"x86_64-linux", "tags":["server"], "targetHost":"root@web1.test"}]})
+    );
+    let text = String::from_utf8(repo.flops(&["machines"]).stdout).unwrap();
+    assert!(
+        text.starts_with('╭') && text.trim_end().ends_with('╯'),
+        "{text}"
+    );
+    assert_eq!(
+        cells(text.lines().nth(1).unwrap()),
+        ["name", "class", "system", "tags", "targetHost"]
+    );
+    assert_eq!(text.lines().count(), 5);
+    assert!(text.lines().nth(3).unwrap().contains("root@web1.test"));
+    assert!(repo.recorded("ssh").is_empty());
+}
+
+#[test]
+fn omitted_host_selects_only_the_local_machine() {
+    let repo = Repo::new("local");
+    repo.stub("uname", "#!/bin/sh\necho web1\n");
+    repo.commit(&[(
+        "flake.nix",
+        &flake(&[host("web1", "nixos"), host("web2", "nixos")]),
+    )]);
+    repo.reply("root@web1.test", &sections(&nixos(A, S, A, "")));
+    let (code, value) = repo.json(&["status"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["machines"].as_array().unwrap().len(), 1);
+    assert_eq!(value["machines"][0]["name"], "web1");
+    repo.stub("uname", "#!/bin/sh\necho outside\n");
+    let (code, error) = repo.json(&["status"]);
+    assert_eq!(code, 2);
+    assert_eq!(error["error"]["code"], "usage");
+    for word in ["outside", "HOST", "--all"] {
+        assert!(error["error"]["message"].as_str().unwrap().contains(word));
+    }
+}
+
+#[test]
+fn help_prints_usage_and_version_prints_one_line() {
+    let repo = Repo::new("help-version-text");
+    let help = String::from_utf8(repo.flops(&["help"]).stdout).unwrap();
+    assert!(help.starts_with("usage: flops "), "{help}");
+    assert!(help.contains("\ncommands:\n"), "{help}");
+    assert!(help.contains("\noptions:\n"), "{help}");
+    assert!(!help.contains('│'), "{help}");
+    let version = repo.flops(&["version"]);
+    assert_eq!(
+        version.stdout,
+        concat!("flops ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+    );
 }

@@ -4,6 +4,8 @@ use std::fmt;
 
 use serde::Serialize;
 
+use Evidence::{Computed, Observed};
+
 use crate::compare::{Changes, Condition, FirewallChanges, ModelDiff, UnitChanges, Verdict};
 use crate::eval::Source as System;
 use crate::fleet::{Class, Machine};
@@ -379,7 +381,20 @@ pub struct PlanResult {
     pub model: Obtained<ModelDiff>,
 }
 
+#[derive(Serialize)]
+pub struct NamedMachine {
+    pub name: String,
+    #[serde(flatten)]
+    pub machine: Machine,
+}
+
+#[derive(Serialize)]
+pub struct Machines {
+    pub machines: Vec<NamedMachine>,
+}
+
 pub enum Report {
+    Machines(Machines),
     Help,
     Version,
     Status(StatusResult),
@@ -392,7 +407,7 @@ pub enum Report {
 impl Report {
     pub fn exit_code(&self) -> u8 {
         match self {
-            Report::Help | Report::Version => 0,
+            Report::Machines(_) | Report::Help | Report::Version => 0,
             Report::Status(status) => {
                 let codes = status.machines.iter().map(MachineStatus::exit_code);
                 codes.max().unwrap_or(0)
@@ -409,10 +424,28 @@ impl Report {
         match self {
             Report::Help => return crate::help::usage(),
             Report::Version => return format!("flops {}\n", env!("CARGO_PKG_VERSION")),
-            Report::Status(status) => {
-                out.clear();
-                status_text(status, style, &mut out)
+            Report::Machines(list) => {
+                let mut table = Table::new(
+                    &["name", "class", "system", "tags", "targetHost"]
+                        .map(|name| (name, Some(Computed))),
+                );
+                for entry in &list.machines {
+                    let machine = &entry.machine;
+                    table.row([
+                        entry.name.clone(),
+                        match machine.class {
+                            Class::Nixos => "nixos",
+                            Class::Darwin => "darwin",
+                        }
+                        .into(),
+                        machine.system.clone().unwrap_or_default(),
+                        machine.tags.join(", "),
+                        machine.target_host.clone().unwrap_or_default(),
+                    ]);
+                }
+                return table.render(style);
             }
+            Report::Status(status) => return status_text(status, style).render(style),
             Report::Show(show) => show_text(show, &mut out),
             Report::Diff(diff) => diff_text(diff, &mut out),
             Report::Impact(impact) => impact_text(impact, &mut out),
@@ -434,6 +467,7 @@ pub fn json(report: Result<&Report, &Error>) -> String {
     match report {
         Ok(Report::Help) => text(crate::help::HELP),
         Ok(Report::Version) => text(serde_json::json!({ "version": env!("CARGO_PKG_VERSION") })),
+        Ok(Report::Machines(machines)) => text(machines),
         Ok(Report::Status(status)) => text(status),
         Ok(Report::Show(show)) => text(show),
         Ok(Report::Diff(diff)) => text(diff),
@@ -562,15 +596,18 @@ fn source_cell(style: &Style, machine: &MachineStatus) -> (String, Tone) {
     }
 }
 
-fn status_text(status: &StatusResult, style: &Style, out: &mut Vec<String>) {
-    let mut header = vec!["", "machine", "source", "boot", "failed"]
-        .into_iter()
-        .map(|h| (h.to_string(), Tone::Bold))
-        .collect::<Vec<_>>();
-    if let Some(to) = &status.to {
-        header.push((format!("to {}", to.get(..12).unwrap_or(to)), Tone::Bold));
+fn status_text(status: &StatusResult, style: &Style) -> Table {
+    let mut headers = vec![
+        ("", None),
+        ("machine", None),
+        ("source", Some(Computed)),
+        ("boot", Some(Observed)),
+        ("failed", Some(Observed)),
+    ];
+    if status.to.is_some() {
+        headers.push(("comparison", Some(Computed)));
     }
-    let mut rows = vec![header];
+    let mut table = Table::new(&headers);
     for machine in &status.machines {
         let (mark, tone) = match machine.state {
             State::Ok => ("\u{25cf}", Tone::Green),
@@ -609,9 +646,45 @@ fn status_text(status: &StatusResult, style: &Style, out: &mut Vec<String>) {
             None if status.to.is_some() => row.push((String::new(), Tone::Plain)),
             None => {}
         }
-        rows.push(row);
+        table.rows.push(row);
     }
-    table(style, &rows, out);
+    table
+}
+
+struct Table {
+    rows: Vec<Vec<(String, Tone)>>,
+}
+
+impl Table {
+    fn new(columns: &[(&str, Option<Evidence>)]) -> Self {
+        let mut evidence = columns.iter().filter_map(|(_, evidence)| *evidence);
+        let mixed = evidence
+            .next()
+            .is_some_and(|first| evidence.any(|other| first != other));
+        let header = columns
+            .iter()
+            .map(|(name, evidence)| {
+                let title = match (mixed, evidence) {
+                    (true, Some(Computed)) => format!("= {name}"),
+                    (true, Some(Observed)) => format!("~ {name}"),
+                    _ => name.to_string(),
+                };
+                (title, Tone::Bold)
+            })
+            .collect();
+        Self { rows: vec![header] }
+    }
+
+    fn row<const N: usize>(&mut self, cells: [String; N]) {
+        self.rows
+            .push(cells.into_iter().map(|s| (s, Tone::Plain)).collect());
+    }
+
+    fn render(&self, style: &Style) -> String {
+        let mut lines = Vec::new();
+        table(style, &self.rows, &mut lines);
+        lines.join("\n") + "\n"
+    }
 }
 
 fn table(style: &Style, rows: &[Vec<(String, Tone)>], out: &mut Vec<String>) {
@@ -942,6 +1015,8 @@ mod tests {
     fn declared(class: Class) -> Machine {
         Machine {
             attr_path: vec![],
+            system: None,
+            tags: vec![],
             class,
             target_host: None,
         }
@@ -1023,7 +1098,7 @@ mod tests {
             text,
             "\
 ╭───┬─────────┬──────────────────────────────────┬──────────┬──────────────────╮
-│   │ machine │ source                           │ boot     │ failed           │
+│   │ machine │ = source                         │ ~ boot   │ ~ failed         │
 ├───┼─────────┼──────────────────────────────────┼──────────┼──────────────────┤
 │ ● │ web1    │ main                             │ ok       │                  │
 │ ● │ web2    │ main~3 3f9a1c2 2d                │ required │                  │

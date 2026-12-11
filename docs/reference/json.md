@@ -1,6 +1,6 @@
 # JSON output
 
-Status: the output of `help`, `version`, `status`, `show`, `diff`, `impact`,
+Status: the output of `help`, `version`, `machines`, `status`, `show`, `diff`, `impact`,
 and `plan`, and the plan file, are implemented. The rest is design.
 
 With `--json`, every command prints one JSON object on stdout. Logs go to
@@ -57,6 +57,7 @@ A value that flops could not obtain is `{ "value": null, "evidence": null,
 |---|---|
 | `help` | `format`, `usage`, `commands`, `effects`, `exitCodes`. See [help](#help). |
 | `version` | `version`: the version of flops |
+| `machines` | `machines`: one object per declared machine with `name`, `class`, `system`, `tags`, and `targetHost`. |
 | `status` | `machines`: one object per machine. See [status](#status). |
 | `show` | `current`, `booted`, `source`, `profile`, `generations`, `failedUnits`, `listeners`. See [show](#show). |
 | `diff` | `from`, `to`, `sameModuloSource`, `units`, `firewall`, `vhosts`, `stateDirs`. See [diff](#diff). |
@@ -252,7 +253,7 @@ table, so the two always list the same commands.
 
 | Effect | Meaning | Commands |
 |---|---|---|
-| `evaluate-flake` | Evaluates the checkout's flake with `iets` on this workstation. Import-from-derivation may build, and the `iets` cache under `XDG_CACHE_HOME` gets the flake inputs and the results. | `status`, `show`, `diff`, `impact`, `plan` |
+| `evaluate-flake` | Evaluates the checkout's flake with `iets` on this workstation. Import-from-derivation may build, and the `iets` cache under `XDG_CACHE_HOME` gets the flake inputs and the results. | `machines`, `status`, `show`, `diff`, `impact`, `plan` |
 | `write-local-store` | Adds paths to this workstation's Nix store: the `.drv` files of a batch evaluation (`--eval-batch`) with their inputs, and a target's flake source that `nix copy --from` copies from it | `status`, `diff`, `impact`, `plan` |
 | `observe-target` | Logs in to the target as its `targetHost` says, which may be as root, and reads its state. With a `null` `targetHost` it runs on this workstation as the current user. See [Reading a machine](cli.md#reading-a-machine). | `status`, `show`, `diff`, `plan` |
 | `run-target-code-as-root` | Puts the target system into the target's store and runs that system's code, `switch-to-configuration dry-activate`, as root. flops does not bound what that code writes. It requests no switch, no profile change, and no GC root. | `plan` |

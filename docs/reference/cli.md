@@ -1,6 +1,6 @@
 # CLI
 
-Status: `status`, `show`, `diff`, `impact`, and `plan` are implemented.
+Status: `machines`, `status`, `show`, `diff`, `impact`, and `plan` are implemented.
 `diff` and `plan` take every reference form, and `impact` takes git revisions
 and `wt`. `apply`, `rollback`, `verify`, and `log` are design.
 
@@ -21,7 +21,8 @@ machine's configuration at the machine's `attrPath`.
 | `--json` | off | Print JSON on stdout. The format is in [JSON output](json.md). |
 | `-v` | off | Print each `iets`, `ssh`, and `nix` command before it runs |
 
-`status` colors its table when standard output is a terminal. A non-empty
+`help` prints the usage, commands, and options. `version` prints `flops` and its version on one line.
+flops colors its tables when standard output is a terminal. A non-empty
 `NO_COLOR` turns color off. A `CLICOLOR_FORCE` that is not empty and not `0`
 turns color on when standard output is not a terminal, and `NO_COLOR` wins
 over it.
@@ -36,11 +37,12 @@ that CI builds from git.
 |---|---|---|
 | `help` | This list. With `--json`, the format version, the commands with the tags of their effects, and the exit codes, as in [help](json.md#help) | None |
 | `version` | The version of flops. With `--json`, `{"version": "…"}`. | None |
-| `status [SELECTOR…] [--to REF]` | A boxed table with one row per machine: a state mark, the machine, its source, whether a reboot is required, and its failed units. With `--to`, a last column says whether the machine is `same` as `REF`, `differs`, or is `unknown`. See [Status table](#status-table). | Read |
-| `show HOST` | The full state of one machine | Read |
-| `diff HOST [--from REF] --to REF` | The model difference between two systems: units, firewall, virtual hosts, state directories, and whether the systems are equal modulo source | Read, when either side is a machine value |
+| `machines` | List each machine’s name, class, system, tags, and targetHost. | None |
+| `status [HOST…] [--all] [--to REF]` | A boxed table with one row per machine: a state mark, the machine, its source, whether a reboot is required, and its failed units. With `--to`, a last column says whether the machine is `same` as `REF`, `differs`, or is `unknown`. See [Status table](#status-table). | Read |
+| `show [HOST]` | The full state of one machine | Read |
+| `diff [HOST] [--from REF] --to REF` | The model difference between two systems: units, firewall, virtual hosts, state directories, and whether the systems are equal modulo source | Read, when either side is a machine value |
 | `impact [SELECTOR…] --from REF --to REF` | The machines whose system changes, other than by source, and the machines that one side adds or removes | None. Both sides must be git revisions or `wt`. |
-| `plan HOST --to REF [--boot \| --test] [-o FILE]` | Predict restarts with a dry activation and write a plan bound to the machine's state | Runs the target's dry activation as root, and adds store paths |
+| `plan [HOST] --to REF [--boot \| --test] [-o FILE]` | Predict restarts with a dry activation and write a plan bound to the machine's state | Runs the target's dry activation as root, and adds store paths |
 | `apply PLAN` | Run the plan | Root |
 | `rollback HOST [--to gen:N] [--yes]` | Make a plan to the previous generation, or to generation N, and apply it after you confirm | Root |
 | `verify HOST [--deploy ID]` | Compare a deploy's prediction with what happened, and append the result to the ledger. Without `--deploy`, the last deploy. | Read, and write the ledger |
@@ -149,7 +151,7 @@ tag with a leading `@`.
 | `@all` | Every machine |
 
 A tag that the fleet does not declare and that is not built in is a usage
-error. `status` and `impact` without a selector select `@all`. `apply` and
+error. With no HOST, `status`, `show`, `diff`, and `plan` select the machine whose name matches the local hostname. An unknown hostname is a usage error. Use `status --all` for the fleet. HOST and `--all` together are a usage error. `impact` defaults to all machines. `apply` and
 `rollback` act on one machine, which the plan or the argument names.
 
 `impact` reads the fleet of each revision separately. A machine that only one
@@ -188,7 +190,7 @@ of the working tree's fleet.
 
 ```
 ╭───┬─────────┬──────────────────────────────────┬──────────┬──────────────────╮
-│   │ machine │ source                           │ boot     │ failed           │
+│   │ machine │ = source                         │ ~ boot   │ ~ failed         │
 ├───┼─────────┼──────────────────────────────────┼──────────┼──────────────────┤
 │ ● │ web1    │ main                             │ ok       │                  │
 │ ● │ web2    │ main~3 3f9a1c2 2d                │ required │                  │
@@ -230,8 +232,7 @@ evidence.
 
 ## Evidence in text output
 
-Text output other than `status` marks each value with its evidence. The first
-line of the output repeats this legend.
+Tables mark column headers when they contain both computed and observed values. In `status`, the source position is computed and the boot state and failed units are observed. Commands that print a legend mark individual values.
 
 | Mark | Evidence |
 |---|---|

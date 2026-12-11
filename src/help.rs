@@ -58,20 +58,26 @@ pub const COMMANDS: &[Entry] = &[
         effects: &[],
     },
     Entry {
+        name: "machines",
+        usage: "machines",
+        summary: "list the machines declared by the fleet",
+        effects: &[EvaluateFlake],
+    },
+    Entry {
         name: "status",
-        usage: "status [SELECTOR...] [--to REF]",
+        usage: "status [HOST...] [--all] [--to REF]",
         summary: "one line per machine, read over SSH",
         effects: &[EvaluateFlake, WriteLocalStore, ObserveTarget],
     },
     Entry {
         name: "show",
-        usage: "show HOST",
+        usage: "show [HOST]",
         summary: "the full state of one machine",
         effects: &[EvaluateFlake, ObserveTarget],
     },
     Entry {
         name: "diff",
-        usage: "diff HOST [--from REF] --to REF",
+        usage: "diff [HOST] [--from REF] --to REF",
         summary: "the model difference between two systems",
         effects: &[EvaluateFlake, WriteLocalStore, ObserveTarget],
     },
@@ -83,7 +89,7 @@ pub const COMMANDS: &[Entry] = &[
     },
     Entry {
         name: "plan",
-        usage: "plan HOST --to REF [--boot | --test] [-o FILE]",
+        usage: "plan [HOST] --to REF [--boot | --test] [-o FILE]",
         summary: "predict restarts by running the target's dry activation as root on the machine; keeps no GC root",
         effects: &[
             EvaluateFlake,
