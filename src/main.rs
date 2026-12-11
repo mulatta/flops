@@ -5,6 +5,7 @@ mod fleet;
 mod machine;
 mod output;
 mod plan;
+mod position;
 mod reference;
 mod resolve;
 
@@ -274,6 +275,8 @@ fn status(
 ) -> Result<Report, Error> {
     let fleet = fleet(iets, &flake.resolve(&Ref::WorkTree)?)?;
     let names = fleet::select(&[&fleet], selectors)?;
+    let checkout = flake.checkout();
+    let reference = checkout.and_then(position::reference);
     let side = to.map(|to| Side::new(flake, to)).transpose()?;
     let verbose = iets.verbose;
     let observations: Vec<(&String, Result<Observation, Error>)> = std::thread::scope(|scope| {
@@ -312,7 +315,13 @@ fn status(
                 (Some(_), Err(error)) => Some(Obtained::unknown(&error.code)),
                 (None, _) => None,
             };
-            MachineStatus::new(name, observation.as_ref(), differs)
+            MachineStatus::new(name, observation.as_ref(), differs, |observation| {
+                position::position(
+                    checkout,
+                    reference.as_deref(),
+                    observation.current.revision.as_deref(),
+                )
+            })
         })
         .collect();
     Ok(Report::Status(StatusResult {

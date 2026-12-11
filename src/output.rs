@@ -7,6 +7,7 @@ use crate::compare::{Changes, Condition, FirewallChanges, ModelDiff, UnitChanges
 use crate::eval::Source as System;
 use crate::machine::{Generation, Listener, Observation};
 use crate::plan::{Bindings, Mode, Prediction};
+use crate::position::Position;
 
 pub const LEGEND: &str = "= computed  ~ observed  ! proven";
 
@@ -212,6 +213,7 @@ pub struct MachineStatus {
     pub source: Obtained<Option<String>>,
     pub differs: Option<Obtained<bool>>,
     pub failed_units: Obtained<Vec<String>>,
+    pub position: Obtained<Position>,
 }
 
 impl MachineStatus {
@@ -219,6 +221,7 @@ impl MachineStatus {
         name: &str,
         observation: Result<&Observation, &Error>,
         differs: Option<Obtained<bool>>,
+        position: impl FnOnce(&Observation) -> Position,
     ) -> Self {
         match observation {
             Ok(observation) => MachineStatus {
@@ -230,6 +233,7 @@ impl MachineStatus {
                 source: Obtained::Known(observed(observation.current.source.clone())),
                 differs,
                 failed_units: nixos(observation, |n| n.failed_units.clone()),
+                position: Obtained::Known(computed(position(observation))),
             },
             Err(error) => MachineStatus {
                 name: name.to_string(),
@@ -240,6 +244,7 @@ impl MachineStatus {
                 source: Obtained::unknown(&error.code),
                 differs,
                 failed_units: Obtained::unknown(&error.code),
+                position: Obtained::unknown(&error.code),
             },
         }
     }

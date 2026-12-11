@@ -81,6 +81,10 @@ fn stdout(output: Output) -> String {
 }
 
 impl Flake {
+    pub fn checkout(&self) -> Option<&Path> {
+        self.git.then_some(self.root.as_path())
+    }
+
     pub fn open(path: &Path) -> Result<Flake, Error> {
         let output = git(path, &["rev-parse", "--show-toplevel", "--show-prefix"])?;
         if output.status.success() {

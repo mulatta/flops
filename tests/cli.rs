@@ -425,6 +425,42 @@ fn status_prints_what_each_machine_reports() {
 }
 
 #[test]
+fn status_places_each_machine_against_main() {
+    let repo = Repo::new("status-position");
+    let old = repo.commit(&[(
+        "flake.nix",
+        &flake(&[host("web1", "nixos"), host("web2", "nixos")]),
+    )]);
+    repo.commit(&[("README", "x")]);
+    repo.git(&["branch", "-M", "main"]);
+    let mut web1 = nixos(B, S, A, "");
+    web1.push(("current-revision", format!("{old}\n")));
+    repo.reply("root@web1.test", &sections(&web1));
+    repo.reply("root@web2.test", &sections(&nixos(B, S, A, "")));
+
+    let committed: i64 = repo
+        .git(&["log", "-1", "--format=%ct", &old])
+        .trim()
+        .parse()
+        .unwrap();
+
+    let (_, value) = repo.json(&["status"]);
+    let machines = &value["result"]["machines"];
+    assert_eq!(
+        machines[0]["position"],
+        json!({
+            "value": { "ref": "main", "rev": old, "dirty": false, "committed": committed, "place": "onRef", "behind": 1 },
+            "evidence": "computed"
+        })
+    );
+    assert_eq!(machines[1]["position"]["value"]["place"], json!("unknown"));
+    assert_eq!(
+        machines[1]["position"]["value"]["reason"],
+        json!("no-revision")
+    );
+}
+
+#[test]
 fn show_lists_generations_and_listeners() {
     let repo = Repo::new("show");
     repo.commit(&[("flake.nix", &flake(&[host("web1", "nixos")]))]);
