@@ -6,27 +6,6 @@ use crate::output::Error;
 use crate::plan::Mode;
 use crate::reference::{Ref, Selector};
 
-pub const USAGE: &str = "\
-usage: flops [--flake PATH] [--impure] [--eval-batch N] [--json] [-v] COMMAND [ARGS]
-
-commands:
-  status [SELECTOR...] [--to REF]       one line per machine, read over SSH
-  show HOST                             the full state of one machine
-  diff HOST [--from REF] --to REF       the model difference between two systems
-  impact [SELECTOR...] --from REF --to REF
-                                        the machines whose system changes
-  plan HOST --to REF [--boot | --test] [-o FILE]
-                                        predict restarts and bind a plan to the machine
-
-options:
-  --flake PATH  the flake that declares the fleet (default: .)
-  --impure      evaluate without pure mode, for inputs outside the flake
-  --eval-batch N
-                evaluate N machines per iets process (default: 6; 0: one per value)
-  --json        print JSON on stdout
-  -v            print each iets, ssh, and nix command before it runs
-";
-
 #[derive(Debug, PartialEq, Eq)]
 pub struct Args {
     pub flake: PathBuf,
@@ -66,51 +45,22 @@ pub enum Command {
     },
 }
 
-impl Command {
-    pub fn name(&self) -> &'static str {
-        match self {
-            Command::Help => "help",
-            Command::Version => "version",
-            Command::Status { .. } => "status",
-            Command::Show { .. } => "show",
-            Command::Diff { .. } => "diff",
-            Command::Impact { .. } => "impact",
-            Command::Plan { .. } => "plan",
-        }
-    }
-}
-
 const PLANNED: &[&str] = &["apply", "rollback", "verify", "log"];
 
 #[derive(Debug)]
 pub struct Rejected {
     pub json: bool,
-    pub command: String,
     pub error: Error,
 }
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, Rejected> {
     let args: Vec<String> = args.into_iter().collect();
-    parse_args(args.clone()).map_err(|error| {
-        let mut words = args.iter().take_while(|a| *a != "--");
-        let (mut json, mut command) = (false, None);
-        while let Some(word) = words.next() {
-            match word.as_str() {
-                "--json" => json = true,
-                "--flake" | "--from" | "--to" | "-o" | "--eval-batch" => {
-                    words.next();
-                }
-                w if !w.starts_with('-') => {
-                    command.get_or_insert_with(|| w.to_string());
-                }
-                _ => {}
-            }
-        }
-        Rejected {
-            json,
-            command: command.unwrap_or_default(),
-            error,
-        }
+    parse_args(args.clone()).map_err(|error| Rejected {
+        json: args
+            .iter()
+            .take_while(|a| *a != "--")
+            .any(|a| a == "--json"),
+        error,
     })
 }
 
@@ -242,6 +192,25 @@ mod tests {
     }
 
     #[test]
+    fn every_command_the_parser_takes_is_in_the_help() {
+        let lines = [
+            "help",
+            "version",
+            "status",
+            "show web1",
+            "diff web1 --to main",
+            "impact --from main --to wt",
+            "plan web1 --to main",
+        ];
+        for line in lines {
+            assert!(args(line).is_ok(), "{line}");
+        }
+        let names: Vec<&str> = lines.map(|line| line.split(' ').next().unwrap()).to_vec();
+        let listed: Vec<&str> = crate::help::COMMANDS.iter().map(|c| c.name).collect();
+        assert_eq!(names, listed);
+    }
+
+    #[test]
     fn impact_takes_selectors_and_both_references() {
         let parsed = args("--json impact web1 @server --from main --to wt").unwrap();
         assert!(parsed.json);
@@ -267,7 +236,7 @@ mod tests {
         assert_eq!(error.code, "usage");
         assert!(error.message.contains("--eval-batch"), "{}", error.message);
         let rejected = args("--json --eval-batch x impact --from a --to b").unwrap_err();
-        assert_eq!((rejected.json, rejected.command.as_str()), (true, "impact"));
+        assert!(rejected.json);
     }
 
     #[test]
@@ -369,19 +338,15 @@ mod tests {
     }
 
     #[test]
-    fn a_rejected_command_line_keeps_json_and_the_command() {
+    fn a_rejected_command_line_keeps_json() {
         let rejected = args("--json diff web1").unwrap_err();
         assert_eq!(
-            (
-                rejected.json,
-                rejected.command.as_str(),
-                rejected.error.code.as_str()
-            ),
-            (true, "diff", "usage")
+            (rejected.json, rejected.error.code.as_str()),
+            (true, "usage")
         );
-        let rejected = args("--json plan -o web1.plan web1 --boot --test --to main").unwrap_err();
-        assert_eq!((rejected.json, rejected.command.as_str()), (true, "plan"));
-        let rejected = args("--flake diff --to main --bogus").unwrap_err();
-        assert_eq!((rejected.json, rejected.command.as_str()), (false, ""));
+        let rejected = args("plan -o web1.plan web1 --json --boot --test --to main").unwrap_err();
+        assert!(rejected.json);
+        let rejected = args("diff --to main --bogus -- --json").unwrap_err();
+        assert!(!rejected.json);
     }
 }

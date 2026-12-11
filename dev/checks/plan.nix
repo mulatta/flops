@@ -99,7 +99,7 @@ pkgs.testers.runNixOSTest {
       started = time.monotonic()
       reply = deployer.succeed("${flopsBin} --flake /root/fleet --json plan target --to wt -o /root/target.plan")
       print(f"flops plan took {time.monotonic() - started:.2f} s")
-      plan = json.loads(reply)["result"]
+      plan = json.loads(reply)
       assert plan == json.loads(deployer.succeed("cat /root/target.plan")), plan
 
       predict = plan["predict"]["value"]
@@ -121,7 +121,7 @@ pkgs.testers.runNixOSTest {
 
       target.succeed("nix-store --check-validity ${changed}")
       target.succeed("nix-store --delete ${changed}")
-      again = json.loads(deployer.succeed("${flopsBin} --flake /root/fleet --json plan target --to wt"))["result"]
+      again = json.loads(deployer.succeed("${flopsBin} --flake /root/fleet --json plan target --to wt"))
       assert again["bound"] == plan["bound"], again["bound"]
       target.succeed("nix-store --delete ${changed}")
     '';

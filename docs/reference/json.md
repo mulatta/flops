@@ -1,28 +1,17 @@
 # JSON output
 
-Status: the output of `status`, `show`, `diff`, `impact`, and `plan`, and the
-plan file, are implemented. The rest is design.
+Status: the output of `help`, `version`, `status`, `show`, `diff`, `impact`,
+and `plan`, and the plan file, are implemented. The rest is design.
 
 With `--json`, every command prints one JSON object on stdout. Logs go to
 stderr.
 
-## Envelope
-
-```json
-{
-  "flops": 1,
-  "command": "diff",
-  "result": {},
-  "error": null
-}
-```
-
-| Field | Type | Meaning |
-|---|---|---|
-| `flops` | integer | The format version. A reader refuses a version newer than it knows. |
-| `command` | string | The command name. After a bad command line, the first word that is not an option, or `""` when there is none. |
-| `result` | object or null | The command's result. `null` when `error` is set. |
-| `error` | object or null | See [Errors](#errors) |
+On success the object is the command's result, as [Results](#results)
+lists it. On failure it is `{"error": ERROR}` with an [error](#errors), and
+the exit code is the one in [Exit status](cli.md#exit-status). A bad command
+line with `--json` also prints an error object. The version of this format
+is `format` in the result of [help](#help), and a reader refuses a version
+newer than it knows.
 
 ## System references
 
@@ -64,8 +53,10 @@ A value that flops could not obtain is `{ "value": null, "evidence": null,
 
 ## Results
 
-| Command | `result` fields |
+| Command | Fields of the result |
 |---|---|
+| `help` | `format`, `usage`, `commands`, `effects`, `exitCodes`. See [help](#help). |
+| `version` | `version`: the version of flops |
 | `status` | `machines`: one object per machine. See [status](#status). |
 | `show` | `current`, `booted`, `source`, `profile`, `generations`, `failedUnits`, `listeners`. See [show](#show). |
 | `diff` | `from`, `to`, `sameModuloSource`, `units`, `firewall`, `vhosts`, `stateDirs`. See [diff](#diff). |
@@ -223,6 +214,52 @@ A machine is in `changed` when its two systems are not equal modulo source.
 `units` has an entry for each changed machine, in the shape of `units` in
 `diff`.
 
+### `help`
+
+`flops help --json` describes the commands, so a program can tell what a
+command touches before it runs it. The human usage text comes from the same
+table, so the two always list the same commands.
+
+```json
+{
+  "format": 1,
+  "usage": "flops [--flake PATH] [--impure] [--eval-batch N] [--json] [-v] COMMAND [ARGS]",
+  "commands": [
+    {
+      "name": "impact",
+      "usage": "impact [SELECTOR...] --from REF --to REF",
+      "summary": "the machines whose system changes",
+      "effects": ["evaluate-flake", "write-local-store"]
+    }
+  ],
+  "effects": [
+    { "name": "evaluate-flake", "meaning": "evaluates the checkout's flake with iets on this workstation; …" }
+  ],
+  "exitCodes": [
+    { "code": 1, "meaning": "different: status, diff, or impact found a difference. It is not a failure, and the result is filled." }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `format` | The version of the JSON output of every command. A reader refuses a version newer than it knows. |
+| `usage` | The synopsis. A command's `usage` takes the place of `COMMAND [ARGS]`. |
+| `commands` | One object per implemented command, in the order of the usage text |
+| `commands[].effects` | The effects that the command may have, from the closed set below. The list is an upper bound over every option and reference the command takes; a run can do less, as `status` without `--to` adds nothing to the local store. A command with an empty list only prints. |
+| `effects` | Every effect with its meaning, in the order of the table below |
+| `exitCodes` | Every exit code with its meaning, as in [Exit status](cli.md#exit-status) |
+
+| Effect | Meaning | Commands |
+|---|---|---|
+| `evaluate-flake` | Evaluates the checkout's flake with `iets` on this workstation. Import-from-derivation may build, and the `iets` cache under `XDG_CACHE_HOME` gets the flake inputs and the results. | `status`, `show`, `diff`, `impact`, `plan` |
+| `write-local-store` | Adds paths to this workstation's Nix store: the `.drv` files of a batch evaluation (`--eval-batch`) with their inputs, and a target's flake source that `nix copy --from` copies from it | `status`, `diff`, `impact`, `plan` |
+| `observe-target` | Logs in to the target as its `targetHost` says, which may be as root, and reads its state. With a `null` `targetHost` it runs on this workstation as the current user. See [Reading a machine](cli.md#reading-a-machine). | `status`, `show`, `diff`, `plan` |
+| `run-target-code-as-root` | Puts the target system into the target's store and runs that system's code, `switch-to-configuration dry-activate`, as root. flops does not bound what that code writes. It requests no switch, no profile change, and no GC root. | `plan` |
+
+A new kind of effect gets a new tag. A program that meets a tag it does not
+know asks before it runs the command.
+
 ### `verify`
 
 `verify` reports `result` as `"match"`, `"mismatch"`, or `"unknown"`. It is
@@ -269,6 +306,7 @@ A machine is in `changed` when its two systems are not equal modulo source.
 
 | Field | Meaning |
 |---|---|
+| `flops` | The version of the plan file format. A reader refuses a version newer than it knows. |
 | `mode` | `"switch"`, `"boot"`, or `"test"` |
 | `from` | The machine's `current` when the plan was made. `generation` is the newest profile generation with that path. |
 | `to` | A [system reference](#system-references) |

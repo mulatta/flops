@@ -2,6 +2,7 @@ mod cli;
 mod compare;
 mod eval;
 mod fleet;
+mod help;
 
 fn fleet(iets: &Iets, source: &Source) -> Result<Fleet, Error> {
     iets.eval(&source.installable(&["flops".into(), "data".into()]))
@@ -125,10 +126,10 @@ fn main() -> ExitCode {
         Err(rejected) => {
             let error = rejected.error;
             if rejected.json {
-                let text = output::json(&rejected.command, Err(&error));
+                let text = output::json(Err(&error));
                 let _ = std::io::stdout().write_all(text.as_bytes());
             } else {
-                eprint!("flops: {error}\n\n{}", cli::USAGE);
+                eprint!("flops: {error}\n\n{}", help::usage());
             }
             return ExitCode::from(error.exit_code());
         }
@@ -141,14 +142,8 @@ fn main() -> ExitCode {
         drvs: Default::default(),
     };
     let result = match &args.command {
-        Command::Help => {
-            print!("{}", cli::USAGE);
-            return ExitCode::SUCCESS;
-        }
-        Command::Version => {
-            println!("flops {}", env!("CARGO_PKG_VERSION"));
-            return ExitCode::SUCCESS;
-        }
+        Command::Help => Ok(Report::Help),
+        Command::Version => Ok(Report::Version),
         Command::Status { selectors, to } => {
             Flake::open(&args.flake).and_then(|flake| status(&flake, &iets, selectors, to.as_ref()))
         }
@@ -174,15 +169,9 @@ fn main() -> ExitCode {
             .and_then(|flake| plan(&flake, &iets, host, to, *mode, output.as_deref())),
     };
     let (text, code) = match (&result, args.json) {
-        (Ok(report), true) => (
-            output::json(args.command.name(), Ok(report)),
-            report.exit_code(),
-        ),
+        (Ok(report), true) => (output::json(Ok(report)), report.exit_code()),
         (Ok(report), false) => (report.text(&style()), report.exit_code()),
-        (Err(error), true) => (
-            output::json(args.command.name(), Err(error)),
-            error.exit_code(),
-        ),
+        (Err(error), true) => (output::json(Err(error)), error.exit_code()),
         (Err(error), false) => {
             eprintln!("flops: {error}");
             return ExitCode::from(error.exit_code());

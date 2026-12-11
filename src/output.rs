@@ -380,6 +380,8 @@ pub struct PlanResult {
 }
 
 pub enum Report {
+    Help,
+    Version,
     Status(StatusResult),
     Show(ShowResult),
     Diff(Box<DiffResult>),
@@ -390,6 +392,7 @@ pub enum Report {
 impl Report {
     pub fn exit_code(&self) -> u8 {
         match self {
+            Report::Help | Report::Version => 0,
             Report::Status(status) => {
                 let codes = status.machines.iter().map(MachineStatus::exit_code);
                 codes.max().unwrap_or(0)
@@ -404,6 +407,8 @@ impl Report {
     pub fn text(&self, style: &Style) -> String {
         let mut out = vec![LEGEND.to_string()];
         match self {
+            Report::Help => return crate::help::usage(),
+            Report::Version => return format!("flops {}\n", env!("CARGO_PKG_VERSION")),
             Report::Status(status) => {
                 out.clear();
                 status_text(status, style, &mut out)
@@ -418,32 +423,24 @@ impl Report {
 }
 
 #[derive(Serialize)]
-struct Envelope<'a, T> {
-    flops: u8,
-    command: &'a str,
-    result: Option<T>,
-    error: Option<&'a Error>,
+struct Failure<'a> {
+    error: &'a Error,
 }
 
-pub fn json(command: &str, report: Result<&Report, &Error>) -> String {
-    fn envelope<T: Serialize>(command: &str, result: Option<T>, error: Option<&Error>) -> String {
-        let envelope = Envelope {
-            flops: 1,
-            command,
-            result,
-            error,
-        };
-        serde_json::to_string(&envelope).expect("the result serializes")
+pub fn json(report: Result<&Report, &Error>) -> String {
+    fn text<T: Serialize>(value: T) -> String {
+        serde_json::to_string(&value).expect("the result serializes") + "\n"
     }
-    let text = match report {
-        Ok(Report::Status(status)) => envelope(command, Some(status), None),
-        Ok(Report::Show(show)) => envelope(command, Some(show), None),
-        Ok(Report::Diff(diff)) => envelope(command, Some(diff), None),
-        Ok(Report::Impact(impact)) => envelope(command, Some(impact), None),
-        Ok(Report::Plan(plan)) => envelope(command, Some(plan), None),
-        Err(error) => envelope::<()>(command, None, Some(error)),
-    };
-    text + "\n"
+    match report {
+        Ok(Report::Help) => text(crate::help::HELP),
+        Ok(Report::Version) => text(serde_json::json!({ "version": env!("CARGO_PKG_VERSION") })),
+        Ok(Report::Status(status)) => text(status),
+        Ok(Report::Show(show)) => text(show),
+        Ok(Report::Diff(diff)) => text(diff),
+        Ok(Report::Impact(impact)) => text(impact),
+        Ok(Report::Plan(plan)) => text(plan),
+        Err(error) => text(Failure { error }),
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
