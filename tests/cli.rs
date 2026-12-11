@@ -103,16 +103,22 @@ impl Repo {
     }
 
     fn flops(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_flops"))
+        self.command(args)
+            .env("NIX_STORE_DIR", &self.store)
+            .output()
+            .unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_flops"));
+        command
             .arg("--flake")
             .arg(&self.dir)
             .args(args)
             .env("XDG_CACHE_HOME", &self.cache)
             .env("PATH", self.path())
-            .env("NIX_STORE_DIR", &self.store)
-            .current_dir(Path::new("/"))
-            .output()
-            .unwrap()
+            .current_dir(Path::new("/"));
+        command
     }
 
     fn path(&self) -> std::ffi::OsString {
@@ -328,6 +334,143 @@ fn an_evaluation_error_keeps_the_code_of_iets() {
     assert_eq!(code, 2);
     assert_eq!(value["error"]["code"], json!("missing-attr"));
     assert_eq!(value["error"]["source"], json!("iets"));
+}
+
+fn broken(name: &str) -> String {
+    format!(
+        r#"
+        machines.{name} = {{ class = "nixos"; targetHost = "root@{name}.test"; attrPath = [ "nixosConfigurations" "{name}" ]; }};
+        configurations.{name} = {{ config.system.build.toplevel = throw "{name} does not evaluate"; config.flops.model = {{ class = "nixos"; units = {{ }}; }}; }};"#
+    )
+}
+
+fn runs(stderr: &[u8], command: &str) -> Vec<String> {
+    let prefix = format!("+ iets {command} ");
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .filter(|line| line.starts_with(&prefix))
+        .map(String::from)
+        .collect()
+}
+
+fn batched_and_alone(run: impl Fn(&[&str]) -> Output, args: &[&str]) -> (Output, Output) {
+    let batched = run(&[&["--json", "-v", "--eval-batch", "1"], args].concat());
+    let alone = run(&[&["--json", "-v", "--eval-batch", "0"], args].concat());
+    assert_eq!(
+        (
+            batched.status.code(),
+            String::from_utf8_lossy(&batched.stdout)
+        ),
+        (alone.status.code(), String::from_utf8_lossy(&alone.stdout)),
+    );
+    assert_eq!(runs(&alone.stderr, "eval-jobs"), Vec::<String>::new());
+    (batched, alone)
+}
+
+fn two_revisions(repo: &Repo, last: &[String]) -> (String, String) {
+    let first = repo.commit(&[(
+        "flake.nix",
+        &flake(&[
+            machine("web1", "web1", &[("nginx.service", "a")]),
+            machine("web2", "web2", &[]),
+            machine("web3", "web3", &[]),
+        ]),
+    )]);
+    let last = repo.commit(&[("flake.nix", &flake(last))]);
+    (first, last)
+}
+
+#[test]
+fn a_batch_that_fails_falls_back_to_one_process_per_value() {
+    let repo = Repo::new("batch");
+    let (first, last) = two_revisions(
+        &repo,
+        &[
+            machine("web1", "web1", &[("nginx.service", "b")]),
+            machine("web2", "web2", &[]),
+            machine("web3", "web3", &[]),
+        ],
+    );
+    let (batched, _) = batched_and_alone(
+        |args| repo.flops(args),
+        &["impact", "--from", &first, "--to", &last],
+    );
+    assert_eq!(runs(&batched.stderr, "eval-jobs").len(), 1);
+    let value: Value = serde_json::from_slice(&batched.stdout).unwrap();
+    assert_eq!(value["result"]["changed"]["value"], json!(["web1"]));
+}
+
+#[test]
+fn a_machine_that_does_not_evaluate_fails_alike_with_and_without_a_batch() {
+    let repo = Repo::new("batch-error");
+    let (first, last) = two_revisions(
+        &repo,
+        &[
+            machine("web1", "web1", &[("nginx.service", "b")]),
+            broken("web2"),
+            machine("web3", "web3", &[]),
+        ],
+    );
+    let (batched, _) = batched_and_alone(
+        |args| repo.flops(args),
+        &["impact", "--from", &first, "--to", &last],
+    );
+    let value: Value = serde_json::from_slice(&batched.stdout).unwrap();
+    assert_eq!(value["error"]["source"], json!("iets"), "{value}");
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("web2 does not evaluate"),
+        "{value}"
+    );
+}
+
+#[test]
+#[ignore = "needs a nix daemon; writes .drv files to the store"]
+fn a_batch_in_the_store_gives_the_impact_of_one_process_per_value() {
+    let repo = Repo::new("batch-store");
+    let run = |args: &[&str]| repo.command(args).output().unwrap();
+    let (first, last) = two_revisions(
+        &repo,
+        &[
+            machine("web1", "web1", &[("nginx.service", "b")]),
+            machine("web2", "web2", &[]),
+            machine("web3", "web3", &[]),
+        ],
+    );
+    let (batched, _) = batched_and_alone(run, &["impact", "--from", &first, "--to", &last]);
+    let value: Value = serde_json::from_slice(&batched.stdout).unwrap();
+    assert_eq!(
+        value["result"]["changed"]["value"],
+        json!(["web1"]),
+        "{value}"
+    );
+    assert_eq!(runs(&batched.stderr, "eval-jobs").len(), 6);
+    let diffs = runs(&batched.stderr, "diff");
+    assert_eq!(diffs.len(), 3, "{diffs:?}");
+    for line in diffs {
+        let words: Vec<&str> = line.split_whitespace().rev().take(2).collect();
+        assert!(words.iter().all(|w| w.ends_with(".drv")), "{line}");
+    }
+
+    let (_, last) = two_revisions(
+        &repo,
+        &[
+            machine("web1", "web1", &[("nginx.service", "b")]),
+            broken("web2"),
+            machine("web3", "web3", &[]),
+        ],
+    );
+    let (batched, _) = batched_and_alone(run, &["impact", "--from", &first, "--to", &last]);
+    let value: Value = serde_json::from_slice(&batched.stdout).unwrap();
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("web2 does not evaluate"),
+        "{value}"
+    );
 }
 
 #[test]

@@ -5,7 +5,7 @@ Status: `status`, `show`, `diff`, `impact`, and `plan` are implemented.
 and `wt`. `apply`, `rollback`, `verify`, and `log` are design.
 
 ```
-flops [--flake PATH] [--impure] [--json] [--color WHEN] [-v] COMMAND [ARGS]
+flops [--flake PATH] [--impure] [--eval-batch N] [--json] [--color WHEN] [-v] COMMAND [ARGS]
 ```
 
 The CLI reads the fleet from `flops.data` in the flake. It evaluates a
@@ -16,7 +16,8 @@ machine's configuration at the machine's `attrPath`.
 | Option | Default | Effect |
 |---|---|---|
 | `--flake PATH` | `.` | The local flake that declares the fleet. iets evaluates local flakes only. |
-| `--impure` | off | Pass `--impure` to every `iets eval` and `iets diff`. Pure mode refuses a `path:` or `git+file:` input outside the flake, such as a local checkout of flops. An impure evaluation can read the environment, so its result holds for this workstation only. |
+| `--impure` | off | Pass `--impure` to every `iets eval`, `iets eval-jobs`, and `iets diff`. Pure mode refuses a `path:` or `git+file:` input outside the flake, such as a local checkout of flops. An impure evaluation can read the environment, so its result holds for this workstation only. |
+| `--eval-batch N` | `6` | Evaluate the systems of up to N machines of one revision in one `iets eval-jobs` process, for `impact` and for `status --to` a git revision or `wt`. `0` evaluates each value in its own `iets` process. A batch writes the `.drv` files it evaluates to the local store through the daemon, and the comparisons then read them. When a batch fails, the rest of the command evaluates one value per process. |
 | `--json` | off | Print JSON on stdout. The format is in [JSON output](json.md). |
 | `--color WHEN` | `auto` | Color the `status` table. `auto` colors when standard output is a terminal and `NO_COLOR` is unset or empty. `always` and `never` override that. |
 | `-v` | off | Print each `iets`, `ssh`, and `nix` command before it runs |

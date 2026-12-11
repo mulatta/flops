@@ -136,7 +136,9 @@ fn main() -> ExitCode {
     let iets = Iets {
         impure: args.impure,
         verbose: args.verbose,
+        batch: std::cell::Cell::new(args.eval_batch),
         evaluated: Default::default(),
+        drvs: Default::default(),
     };
     let result = match &args.command {
         Command::Help => {
@@ -414,6 +416,20 @@ fn status(
             .map(|(name, read)| (name, read.join().expect("a read does not panic")))
             .collect()
     });
+    if let Some(Side::Tree(source)) = &side
+        && observations
+            .iter()
+            .any(|(_, observation)| observation.is_ok())
+        && let Ok(to) = crate::fleet(iets, source)
+    {
+        let paths: Vec<&[String]> = observations
+            .iter()
+            .filter(|(_, observation)| observation.is_ok())
+            .filter_map(|(name, _)| to.machines.get(*name))
+            .map(|machine| machine.attr_path.as_slice())
+            .collect();
+        iets.batch(source, &paths, false);
+    }
     let machines = observations
         .into_iter()
         .map(|(name, observation)| {
@@ -490,6 +506,13 @@ fn impact(
     let (from, to) = (flake.resolve(from)?, flake.resolve(to)?);
     let (old, new) = (fleet(iets, &from)?, fleet(iets, &to)?);
     let selected = fleet::select(&[&old, &new], selectors)?;
+    let (a, b): (Vec<&[String]>, Vec<&[String]>) = selected
+        .iter()
+        .filter_map(|name| old.machines.get(name).zip(new.machines.get(name)))
+        .map(|(a, b)| (a.attr_path.as_slice(), b.attr_path.as_slice()))
+        .unzip();
+    iets.batch(&from, &a, true);
+    iets.batch(&to, &b, true);
     let result = compare::impact(&old, &new, &selected, |_, a, b| {
         let drv = iets.diff(&toplevel(&from, a), &toplevel(&to, b))?;
         match compare::verdict(&drv) {
