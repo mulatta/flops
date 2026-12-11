@@ -248,13 +248,18 @@ machine.
 |---|---|
 | 0 | Equal, nothing wrong, or the deploy was confirmed |
 | 1 | Different, the verification found a mismatch, or the deploy rolled back or failed |
-| 2 | Usage error, evaluation error, or an unsupported platform |
+| 2 | Usage error, evaluation error, an unsupported platform, or output that flops could not write to standard output |
 | 3 | `apply` refused the plan: a binding changed, or another deploy holds the machine. `plan` refused to write a plan because `current` changed while it ran. |
 | 75 | A network or SSH failure. A retry may succeed. |
 
 Exit code 1 from `status`, `diff`, and `impact` reports a difference, not a
 failure, and with `--json` the result is filled as with exit code 0. The usage
 text says so in one line, and `flops help --json` lists every code.
+
+When flops cannot write standard output, as with a closed pipe or a full
+disk, it prints the error `tool-failed` on standard error and exits 2,
+whatever the command found, so a caller does not take a cut-off result for
+a whole one.
 
 When `switch-to-configuration` exits with 100, the init system changed and the
 machine needs a reboot. `apply` reports it and still exits 0 after

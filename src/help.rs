@@ -111,7 +111,7 @@ const EXIT_CODES: &[Exit] = &[
     },
     Exit {
         code: 2,
-        meaning: "a usage error, an evaluation error, an unsupported platform, or a status --to comparison without an answer",
+        meaning: "a usage error, an evaluation error, an unsupported platform, a status --to comparison without an answer, or output that flops could not write to stdout",
     },
     Exit {
         code: 3,

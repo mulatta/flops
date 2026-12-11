@@ -340,7 +340,7 @@ differs from the plan.
 | Code from flops | Meaning |
 |---|---|
 | `usage` | A bad command line, an unknown machine or tag, or a reference that names no commit |
-| `tool-failed` | `git` or `iets` could not run, failed without an error record, or printed output that flops cannot read |
+| `tool-failed` | `git` or `iets` could not run, failed without an error record, or printed output that flops cannot read. flops also exits 2 with this error on standard error when it cannot write standard output. |
 | `unresolved` | An observed path names no clean commit that the checkout has and has no source link, or its commit or source evaluates to another path. The message says which. |
 | `unreachable` | `ssh` could not connect or log in to the machine. Its `source` is `"ssh"`, and the exit code is 75. |
 | `unsupported-platform` | The command does not support the machine's class |

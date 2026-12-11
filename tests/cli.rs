@@ -599,6 +599,22 @@ fn the_usage_says_in_one_line_that_exit_1_is_a_difference_with_a_result() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn a_stdout_that_cannot_be_written_exits_2() {
+    let repo = Repo::new("full");
+    for args in [&["help"][..], &["--json", "help"], &["--json", "version"]] {
+        let full = std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let output = repo.command(args).stdout(full).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains("stdout"), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
 fn a_bad_command_line_with_json_prints_only_the_error() {
     let repo = Repo::new("usage");
     let (code, value) = repo.json(&["diff", "web1"]);

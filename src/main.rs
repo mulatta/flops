@@ -126,11 +126,9 @@ fn main() -> ExitCode {
         Err(rejected) => {
             let error = rejected.error;
             if rejected.json {
-                let text = output::json(Err(&error));
-                let _ = std::io::stdout().write_all(text.as_bytes());
-            } else {
-                eprint!("flops: {error}\n\n{}", help::usage());
+                return print(&output::json(Err(&error)), error.exit_code());
             }
+            eprint!("flops: {error}\n\n{}", help::usage());
             return ExitCode::from(error.exit_code());
         }
     };
@@ -177,8 +175,22 @@ fn main() -> ExitCode {
             return ExitCode::from(error.exit_code());
         }
     };
-    let _ = std::io::stdout().write_all(text.as_bytes());
-    ExitCode::from(code)
+    print(&text, code)
+}
+
+fn print(text: &str, code: u8) -> ExitCode {
+    let mut stdout = std::io::stdout().lock();
+    match stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Ok(()) => ExitCode::from(code),
+        Err(e) => {
+            let error = Error::flops("tool-failed", format!("cannot write stdout: {e}"));
+            eprintln!("flops: {error}");
+            ExitCode::from(error.exit_code())
+        }
+    }
 }
 
 fn style() -> output::Style {
