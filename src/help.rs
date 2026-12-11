@@ -83,15 +83,9 @@ pub const COMMANDS: &[Entry] = &[
     },
     Entry {
         name: "diff",
-        usage: "diff [HOST] [--all] [--from REF] --to REF",
-        summary: "the model difference between two systems",
+        usage: "diff [HOST...] [--all] [--from REF] --to REF",
+        summary: "compare systems for each selected machine; --from compares local references without SSH",
         effects: &[EvaluateFlake, WriteLocalStore, ObserveTarget],
-    },
-    Entry {
-        name: "impact",
-        usage: "impact [SELECTOR...] --from REF --to REF",
-        summary: "the machines whose system changes",
-        effects: &[EvaluateFlake, WriteLocalStore],
     },
     Entry {
         name: "plan",
@@ -119,7 +113,7 @@ const EXIT_CODES: &[Exit] = &[
     },
     Exit {
         code: 1,
-        meaning: "different: status, diff, or impact found a difference. It is not a failure, and the result is filled.",
+        meaning: "different: status or diff found a difference. It is not a failure, and the result is filled.",
     },
     Exit {
         code: 2,
@@ -139,7 +133,7 @@ const SYNOPSIS: &str =
     "flops [--flake PATH] [--impure] [--eval-batch N] [--json] [-v] COMMAND [ARGS]";
 
 const EXIT: &str =
-    "exit 1 from status, diff, or impact means different, not failed; --json still has the result";
+    "exit 1 from status or diff means different, not failed; --json still has the result";
 
 const OPTIONS: &str = "\
 options:

@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use Evidence::{Computed, Observed};
 
-use crate::compare::{Changes, Condition, FirewallChanges, ModelDiff, UnitChanges, Verdict};
+use crate::compare::{Changes, Condition, FirewallChanges, ModelDiff, UnitChanges};
 use crate::eval::Source as System;
 use crate::fleet::{Class, Machine};
 use crate::machine::{Generation, Link, Listener, Observation};
@@ -166,51 +166,33 @@ pub struct SystemRef {
     pub evidence: Evidence,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize)]
 pub struct DiffResult {
-    pub from: SystemRef,
-    pub to: SystemRef,
-    pub same_modulo_source: Evidenced<bool>,
-    pub units: Evidenced<UnitChanges>,
-    pub firewall: Evidenced<FirewallChanges>,
-    pub vhosts: Evidenced<Changes>,
-    pub state_dirs: Evidenced<Changes>,
-    #[serde(skip)]
-    pub verdict: Verdict,
+    pub machines: Vec<MachineDiff>,
 }
 
-impl DiffResult {
-    pub fn new(from: SystemRef, to: SystemRef, verdict: Verdict, model: ModelDiff) -> Self {
-        DiffResult {
-            from,
-            to,
-            same_modulo_source: computed(verdict.same_modulo_source()),
-            units: computed(model.units),
-            firewall: computed(model.firewall),
-            vhosts: computed(model.vhosts),
-            state_dirs: computed(model.state_dirs),
-            verdict,
-        }
-    }
+#[derive(Serialize)]
+pub struct MachineDiff {
+    pub name: String,
+    #[serde(flatten)]
+    pub difference: Difference,
 }
 
-#[derive(Debug, Serialize)]
-pub struct ImpactResult {
-    pub from: Revision,
-    pub to: Revision,
-    pub changed: Evidenced<Vec<String>>,
-    pub added: Evidenced<Vec<String>>,
-    pub removed: Evidenced<Vec<String>>,
-    pub units: Evidenced<BTreeMap<String, UnitChanges>>,
-}
-
-impl ImpactResult {
-    fn differs(&self) -> bool {
-        !(self.changed.value.is_empty()
-            && self.added.value.is_empty()
-            && self.removed.value.is_empty())
-    }
+#[derive(Serialize)]
+#[serde(tag = "change", rename_all = "lowercase")]
+pub enum Difference {
+    Added,
+    Removed,
+    Same {
+        from: SystemRef,
+        to: SystemRef,
+    },
+    Changed {
+        from: SystemRef,
+        to: SystemRef,
+        reasons: Evidenced<Vec<Condition>>,
+        model: Box<Evidenced<ModelDiff>>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -450,18 +432,6 @@ pub struct Machines {
 }
 
 #[derive(Serialize)]
-pub struct NamedDiff {
-    pub name: String,
-    #[serde(flatten)]
-    pub result: DiffResult,
-}
-
-#[derive(Serialize)]
-pub struct FleetDiff {
-    pub machines: Vec<NamedDiff>,
-}
-
-#[derive(Serialize)]
 pub struct FleetPlan {
     pub flops: u8,
     pub mode: Mode,
@@ -502,7 +472,6 @@ impl From<PlanResult> for MachinePlan {
 }
 
 pub enum Report {
-    FleetDiff(FleetDiff),
     FleetPlan(FleetPlan),
     Machines(Machines),
     Help,
@@ -510,8 +479,7 @@ pub enum Report {
     Status(StatusResult),
     Show(ShowResult),
     Generations(Generations),
-    Diff(Box<DiffResult>),
-    Impact(ImpactResult),
+    Diff(DiffResult),
     Plan(Box<PlanResult>),
 }
 
@@ -524,12 +492,10 @@ impl Report {
                 codes.max().unwrap_or(0)
             }
             Report::Show(_) | Report::Generations(_) => 0,
-            Report::Diff(diff) => u8::from(!diff.same_modulo_source.value),
-            Report::Impact(impact) => u8::from(impact.differs()),
-            Report::FleetDiff(diff) => u8::from(
+            Report::Diff(diff) => u8::from(
                 diff.machines
                     .iter()
-                    .any(|m| !m.result.same_modulo_source.value),
+                    .any(|m| !matches!(m.difference, Difference::Same { .. })),
             ),
             Report::Plan(_) | Report::FleetPlan(_) => 0,
         }
@@ -563,26 +529,8 @@ impl Report {
             }
             Report::Status(status) => return status_text(status, style).render(style),
             Report::Show(show) => return show_text(show).render(style),
-            Report::FleetDiff(diff) => {
-                let observed = diff.machines.iter().any(|m| {
-                    m.result.from.evidence == Observed || m.result.to.evidence == Observed
-                });
-                let system = if observed { Observed } else { Computed };
-                let mut table =
-                    Table::new(&[("machine", Some(system)), ("comparison", Some(Computed))]);
-                for machine in &diff.machines {
-                    table.row([
-                        machine.name.clone(),
-                        if machine.result.same_modulo_source.value {
-                            "same"
-                        } else {
-                            "differs"
-                        }
-                        .into(),
-                    ]);
-                }
-                return table.render(style);
-            }
+            Report::Generations(history) => return history.table().render(style),
+            Report::Diff(diff) => return diff_text(diff).render(style),
             Report::FleetPlan(plan) => {
                 let mut table = Table::new(&[
                     ("machine", None),
@@ -604,9 +552,6 @@ impl Report {
                 }
                 return table.render(style);
             }
-            Report::Generations(history) => return history.table().render(style),
-            Report::Diff(diff) => diff_text(diff, &mut out),
-            Report::Impact(impact) => impact_text(impact, &mut out),
             Report::Plan(plan) => plan_text(plan, &mut out),
         }
         out.join("\n") + "\n"
@@ -630,8 +575,6 @@ pub fn json(report: Result<&Report, &Error>) -> String {
         Ok(Report::Generations(history)) => text(history),
         Ok(Report::Show(show)) => text(show),
         Ok(Report::Diff(diff)) => text(diff),
-        Ok(Report::Impact(impact)) => text(impact),
-        Ok(Report::FleetDiff(diff)) => text(diff),
         Ok(Report::FleetPlan(plan)) => text(plan),
         Ok(Report::Plan(plan)) => text(plan),
         Err(error) => text(Failure { error }),
@@ -967,34 +910,80 @@ fn reason(condition: &Condition) -> &'static str {
     }
 }
 
-fn diff_text(diff: &DiffResult, out: &mut Vec<String>) {
-    for (side, system) in [("from", &diff.from), ("to", &diff.to)] {
-        let (mark, generation) = match (&system.evidence, system.generation) {
-            (Evidence::Computed, _) => ("=", String::new()),
-            (Evidence::Observed, Some(n)) => ("~", format!(" generation {n}")),
-            (Evidence::Observed, None) => ("~", String::new()),
+fn diff_text(diff: &DiffResult) -> Table {
+    let observed = diff
+        .machines
+        .iter()
+        .any(|machine| match &machine.difference {
+            Difference::Same { from, to } | Difference::Changed { from, to, .. } => {
+                from.evidence == Observed || to.evidence == Observed
+            }
+            Difference::Added | Difference::Removed => false,
+        });
+    let system = if observed { Observed } else { Computed };
+    let mut table = Table::new(&[
+        ("machine", Some(system)),
+        ("kind", Some(Computed)),
+        ("change", Some(Computed)),
+        ("item", Some(Computed)),
+    ]);
+    for machine in &diff.machines {
+        let mut row = |kind: &str, change: &str, item: &str| {
+            table.row([
+                machine.name.clone(),
+                kind.into(),
+                change.into(),
+                item.into(),
+            ]);
         };
-        out.push(format!(
-            "{mark} {side} {}{generation} {}",
-            revision(&system.revision),
-            system.out
-        ));
-    }
-    out.push(match &diff.verdict {
-        Verdict::Equal => "= same modulo source: yes, the same derivation".to_string(),
-        Verdict::EqualModuloSource => "= same modulo source: yes".to_string(),
-        Verdict::Different(failed) => {
-            let reasons: Vec<&str> = failed.iter().map(reason).collect();
-            format!("= same modulo source: no, {}", reasons.join("; "))
+        match &machine.difference {
+            Difference::Added => row("machine", "added", ""),
+            Difference::Removed => row("machine", "removed", ""),
+            Difference::Same { .. } => row("system", "same", ""),
+            Difference::Changed { reasons, model, .. } => {
+                row(
+                    "system",
+                    "changed",
+                    &reasons
+                        .value
+                        .iter()
+                        .map(reason)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                );
+                let model = &model.value;
+                let firewall = &model.firewall;
+                if firewall.enable.from != firewall.enable.to {
+                    row(
+                        "firewall",
+                        if firewall.enable.to {
+                            "enabled"
+                        } else {
+                            "disabled"
+                        },
+                        "",
+                    );
+                }
+                for (kind, change, items) in [
+                    ("unit", "changed", &model.units.changed),
+                    ("unit", "added", &model.units.added),
+                    ("unit", "removed", &model.units.removed),
+                    ("firewall", "opens", &firewall.opens),
+                    ("firewall", "closes", &firewall.closes),
+                    ("firewall", "unmodeled", &firewall.unmodeled),
+                    ("vhost", "added", &model.vhosts.added),
+                    ("vhost", "removed", &model.vhosts.removed),
+                    ("state directory", "added", &model.state_dirs.added),
+                    ("state directory", "removed", &model.state_dirs.removed),
+                ] {
+                    for item in items {
+                        row(kind, change, item);
+                    }
+                }
+            }
         }
-    });
-    model_text(
-        &diff.units.value,
-        &diff.firewall.value,
-        &diff.vhosts.value,
-        &diff.state_dirs.value,
-        out,
-    );
+    }
+    table
 }
 
 fn model_text(
@@ -1038,47 +1027,6 @@ fn model_text(
         "state directories",
         &[("added", &dirs.added), ("removed", &dirs.removed)],
     );
-}
-
-fn impact_text(impact: &ImpactResult, out: &mut Vec<String>) {
-    out.push(format!(
-        "= from {} to {}",
-        revision(&impact.from),
-        revision(&impact.to)
-    ));
-    for name in &impact.changed.value {
-        let units = &impact.units.value[name];
-        let parts: Vec<String> = [
-            ("changed", &units.changed),
-            ("added", &units.added),
-            ("removed", &units.removed),
-        ]
-        .into_iter()
-        .filter(|(_, items)| !items.is_empty())
-        .map(|(verb, items)| format!("units {verb} {}", items.join(", ")))
-        .collect();
-        out.push(match parts.is_empty() {
-            true => format!("= changed {name}, no unit changed"),
-            false => format!("= changed {name}: {}", parts.join("; ")),
-        });
-    }
-    out.extend(
-        impact
-            .added
-            .value
-            .iter()
-            .map(|name| format!("= added {name}")),
-    );
-    out.extend(
-        impact
-            .removed
-            .value
-            .iter()
-            .map(|name| format!("= removed {name}")),
-    );
-    if !impact.differs() {
-        out.push("= no machine changes".to_string());
-    }
 }
 
 fn plan_text(plan: &PlanResult, out: &mut Vec<String>) {

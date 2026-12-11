@@ -117,11 +117,11 @@ use eval::{Flake, Iets, Source};
 use fleet::{Class, Fleet, Machine};
 use machine::Observation;
 use output::{
-    Current, DiffResult, Error, Evidence, ImpactResult, MachineStatus, Obtained, PlanResult,
-    Report, Revision, ShowResult, StatusResult, SystemRef, computed, observed,
+    Current, DiffResult, Difference, Error, Evidence, MachineDiff, MachineStatus, Obtained,
+    PlanResult, Report, Revision, ShowResult, StatusResult, SystemRef, computed, observed,
 };
 use plan::Mode;
-use reference::{Ref, Selector};
+use reference::Ref;
 
 fn main() -> ExitCode {
     let args = match cli::parse(std::env::args().skip(1)) {
@@ -170,32 +170,9 @@ fn main() -> ExitCode {
                     _ => Report::Show(ShowResult::new(&observation)),
                 })
             }),
-        Command::Diff { target, from, to } => Flake::open(&args.flake).and_then(|flake| {
-            let fleet = fleet(&iets, &flake.resolve(&Ref::WorkTree)?)?;
-            let from = Side::new(&flake, from)?;
-            let to = Side::new(&flake, to)?;
-            if matches!(target, Target::All) {
-                let mut machines = Vec::new();
-                for name in target.resolve(&[&fleet])? {
-                    let result = diff(&flake, &iets, &name, &from, &to)?;
-                    machines.push(output::NamedDiff { name, result });
-                }
-                Ok(Report::FleetDiff(output::FleetDiff { machines }))
-            } else {
-                Ok(Report::Diff(Box::new(diff(
-                    &flake,
-                    &iets,
-                    &target.one(&fleet)?,
-                    &from,
-                    &to,
-                )?)))
-            }
-        }),
-        Command::Impact {
-            selectors,
-            from,
-            to,
-        } => Flake::open(&args.flake).and_then(|flake| impact(&flake, &iets, selectors, from, to)),
+        Command::Diff { target, from, to } => {
+            Flake::open(&args.flake).and_then(|flake| diff(&flake, &iets, target, from, to))
+        }
         Command::Plan {
             target,
             to,
@@ -310,18 +287,6 @@ struct Host {
     observation: Option<Observation>,
 }
 
-fn read(flake: &Flake, iets: &Iets, host: &str, observe: bool) -> Result<Host, Error> {
-    let machine = declared(iets, &flake.resolve(&Ref::WorkTree)?, host)?;
-    let observation = match observe {
-        true => Some(machine::observe(host, &machine, iets.verbose)?),
-        false => None,
-    };
-    Ok(Host {
-        machine,
-        observation,
-    })
-}
-
 enum Side {
     Tree(Source),
     Path(Ref),
@@ -425,35 +390,82 @@ impl From<(&System, &str)> for SystemRef {
 fn diff(
     flake: &Flake,
     iets: &Iets,
-    host: &str,
-    from: &Side,
-    to: &Side,
-) -> Result<DiffResult, Error> {
-    let local = match (from, to) {
-        (Side::Tree(_), Side::Tree(_)) => None,
-        _ => Some(read(
-            flake,
-            iets,
-            host,
-            from.on_machine() || to.on_machine(),
-        )?),
-    };
-    let from = system(flake, iets, host, from, local.as_ref())?;
-    let to = system(flake, iets, host, to, local.as_ref())?;
+    target: &Target,
+    from: &Ref,
+    to: &Ref,
+) -> Result<Report, Error> {
+    let from = Side::new(flake, from)?;
+    let to = Side::new(flake, to)?;
+    let mut machines = Vec::new();
+    if let (Side::Tree(a), Side::Tree(b)) = (&from, &to) {
+        let (old, new) = (fleet(iets, a)?, fleet(iets, b)?);
+        let names = target.resolve(&[&old, &new])?;
+        let (left, right): (Vec<_>, Vec<_>) = names
+            .iter()
+            .filter_map(|name| old.machines.get(name).zip(new.machines.get(name)))
+            .map(|(a, b)| (a.attr_path.as_slice(), b.attr_path.as_slice()))
+            .unzip();
+        iets.batch(a, &left, true);
+        iets.batch(b, &right, true);
+        for name in names {
+            let difference = match (
+                old.machines.contains_key(&name),
+                new.machines.contains_key(&name),
+            ) {
+                (false, true) => Difference::Added,
+                (true, false) => Difference::Removed,
+                _ => compare_systems(
+                    iets,
+                    system(flake, iets, &name, &from, None)?,
+                    system(flake, iets, &name, &to, None)?,
+                )?,
+            };
+            machines.push(MachineDiff { name, difference });
+        }
+    } else {
+        let fleet = fleet(iets, &flake.resolve(&Ref::WorkTree)?)?;
+        for name in target.resolve(&[&fleet])? {
+            let machine = &fleet.machines[&name];
+            let observation = (from.on_machine() || to.on_machine())
+                .then(|| machine::observe(&name, machine, iets.verbose))
+                .transpose()?;
+            let local = Host {
+                machine: machine.clone(),
+                observation,
+            };
+            let to = system(flake, iets, &name, &to, Some(&local))?;
+            let from = system(flake, iets, &name, &from, Some(&local))?;
+            let difference = compare_systems(iets, from, to)?;
+            machines.push(MachineDiff { name, difference });
+        }
+    }
+    Ok(Report::Diff(DiffResult { machines }))
+}
+
+fn compare_systems(iets: &Iets, from: System, to: System) -> Result<Difference, Error> {
     let drv = iets.diff(
         &toplevel(&from.source, &from.machine),
         &toplevel(&to.source, &to.machine),
     )?;
-    let result = DiffResult::new(
+    let (start, end) = (
         SystemRef::from((&from, drv.a.as_str())),
         SystemRef::from((&to, drv.b.as_str())),
-        compare::verdict(&drv),
-        compare::model(
-            &model(iets, &from.source, &from.machine)?,
-            &model(iets, &to.source, &to.machine)?,
-        ),
     );
-    Ok(result)
+    Ok(match compare::verdict(&drv) {
+        Verdict::Different(reasons) => Difference::Changed {
+            from: start,
+            to: end,
+            reasons: computed(reasons),
+            model: Box::new(computed(compare::model(
+                &model(iets, &from.source, &from.machine)?,
+                &model(iets, &to.source, &to.machine)?,
+            ))),
+        },
+        _ => Difference::Same {
+            from: start,
+            to: end,
+        },
+    })
 }
 
 fn status(flake: &Flake, iets: &Iets, target: &Target, to: Option<&Ref>) -> Result<Report, Error> {
@@ -557,41 +569,4 @@ fn differs(
         &toplevel(&to.source, &to.machine),
     )?;
     Ok(!compare::verdict(&drv).same_modulo_source())
-}
-
-fn impact(
-    flake: &Flake,
-    iets: &Iets,
-    selectors: &[Selector],
-    from: &Ref,
-    to: &Ref,
-) -> Result<Report, Error> {
-    let (from, to) = (flake.resolve(from)?, flake.resolve(to)?);
-    let (old, new) = (fleet(iets, &from)?, fleet(iets, &to)?);
-    let selected = fleet::select(&[&old, &new], selectors)?;
-    let (a, b): (Vec<&[String]>, Vec<&[String]>) = selected
-        .iter()
-        .filter_map(|name| old.machines.get(name).zip(new.machines.get(name)))
-        .map(|(a, b)| (a.attr_path.as_slice(), b.attr_path.as_slice()))
-        .unzip();
-    iets.batch(&from, &a, true);
-    iets.batch(&to, &b, true);
-    let result = compare::impact(&old, &new, &selected, |_, a, b| {
-        let drv = iets.diff(&toplevel(&from, a), &toplevel(&to, b))?;
-        match compare::verdict(&drv) {
-            Verdict::Different(_) => Ok(Some(compare::units(
-                &model(iets, &from, a)?,
-                &model(iets, &to, b)?,
-            ))),
-            _ => Ok(None),
-        }
-    })?;
-    Ok(Report::Impact(ImpactResult {
-        from: Revision::from(&from),
-        to: Revision::from(&to),
-        changed: computed(result.changed.keys().cloned().collect()),
-        added: computed(result.added),
-        removed: computed(result.removed),
-        units: computed(result.changed),
-    }))
 }

@@ -1,8 +1,8 @@
 # flops design
 
 Status: design. The machine module's revision, source link, and `inputs.json`, the
-fleet with its services, the model, and the CLI's `status`, `show`, `diff`,
-`impact`, and `plan` are implemented.
+fleet with its services, the model, and the CLI's `machines`, `status`, `show`,
+`generations`, `diff`, and `plan` are implemented.
 
 This document explains why flops works the way it does. The exact options,
 commands, and formats are in the [reference](reference/).

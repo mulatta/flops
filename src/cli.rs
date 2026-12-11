@@ -43,11 +43,6 @@ pub enum Command {
         from: Ref,
         to: Ref,
     },
-    Impact {
-        selectors: Vec<Selector>,
-        from: Ref,
-        to: Ref,
-    },
     Plan {
         target: Target,
         to: Ref,
@@ -148,14 +143,23 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
         Some("version") => Command::Version,
         Some("machines") if positionals.is_empty() => Command::Machines,
         Some("machines") => return Err(Error::usage("machines takes no HOST")),
-        Some("diff") => match &positionals[..] {
-            [] | [_] => Command::Diff {
+        Some("diff") => {
+            let to = required()?;
+            if let Some(start) = &from {
+                for reference in [start, &to] {
+                    if matches!(reference, Ref::Current | Ref::Booted | Ref::Generation(_)) {
+                        return Err(Error::usage(format!(
+                            "diff with --from requires local references; '{reference}' needs a machine"
+                        )));
+                    }
+                }
+            }
+            Command::Diff {
                 target: target()?,
-                from: from.clone().unwrap_or(Ref::Current),
-                to: required()?,
-            },
-            _ => return Err(Error::usage("diff takes one HOST")),
-        },
+                from: from.unwrap_or(Ref::Current),
+                to,
+            }
+        }
         Some("status") => Command::Status {
             target: target()?,
             to: to.clone(),
@@ -166,24 +170,6 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
             [] | [_] => Command::Show { target: target()? },
             _ => return Err(Error::usage("show takes one HOST")),
         },
-        Some("impact") => {
-            let from = from
-                .clone()
-                .ok_or_else(|| Error::usage("--from is required"))?;
-            let to = required()?;
-            for reference in [&from, &to] {
-                if !matches!(reference, Ref::Rev(_) | Ref::WorkTree) {
-                    return Err(Error::usage(format!(
-                        "impact compares git revisions and wt, and '{reference}' is neither"
-                    )));
-                }
-            }
-            Command::Impact {
-                selectors: selectors()?,
-                from,
-                to,
-            }
-        }
         Some("plan") => match (&positionals[..], &modes[..]) {
             ([] | [_], [] | [_]) => Command::Plan {
                 target: target()?,
@@ -227,7 +213,6 @@ mod tests {
             "show web1",
             "generations web1",
             "diff web1 --to main",
-            "impact --from main --to wt",
             "plan web1 --to main",
         ];
         for line in lines {
@@ -239,16 +224,16 @@ mod tests {
     }
 
     #[test]
-    fn impact_takes_selectors_and_both_references() {
-        let parsed = args("--json impact web1 @server --from main --to wt").unwrap();
+    fn diff_takes_selectors_and_both_references() {
+        let parsed = args("--json diff web1 @server --from main --to wt").unwrap();
         assert!(parsed.json);
         assert_eq!(
             parsed.command,
-            Command::Impact {
-                selectors: vec![
+            Command::Diff {
+                target: Target::Hosts(vec![
                     Selector::Machine("web1".into()),
                     Selector::Tag("server".into())
-                ],
+                ]),
                 from: Ref::Rev("main".into()),
                 to: Ref::WorkTree,
             }
@@ -263,7 +248,7 @@ mod tests {
         let error = args("--eval-batch x status").unwrap_err().error;
         assert_eq!(error.code, "usage");
         assert!(error.message.contains("--eval-batch"), "{}", error.message);
-        let rejected = args("--json --eval-batch x impact --from a --to b").unwrap_err();
+        let rejected = args("--json --eval-batch x diff --from a --to b").unwrap_err();
         assert!(rejected.json);
     }
 
@@ -333,12 +318,10 @@ mod tests {
     #[test]
     fn missing_or_malformed_arguments_are_usage_errors() {
         for line in [
-            "impact --to main",
-            "impact --from main",
+            "diff --from main",
             "diff --all web1 --to main",
-            "diff a b --to main",
             "diff web1 --to gen:x",
-            "impact @ --from a --to b",
+            "diff @ --from a --to b",
             "frobnicate",
             "plan web1",
             "plan web1 --all --to main",
@@ -349,8 +332,8 @@ mod tests {
             "show --all",
             "status web1 --all",
             "show a b",
-            "impact --from /nix/store/00000000000000000000000000000000-a --to main",
-            "impact --from main --to current",
+            "diff --from booted --to main",
+            "diff --from main --to current",
             "status @",
             "--bogus",
             "--color always status",

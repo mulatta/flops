@@ -1,8 +1,7 @@
 # CLI
 
-Status: `machines`, `status`, `show`, `generations`, `diff`, `impact`, and `plan` are implemented.
-`diff` and `plan` take every reference form, and `impact` takes git revisions
-and `wt`. `apply`, `rollback`, `verify`, and `log` are design.
+Status: `machines`, `status`, `show`, `generations`, `diff`, and `plan` are implemented.
+`apply`, `rollback`, `verify`, and `log` are design.
 
 ```
 flops [--flake PATH] [--impure] [--eval-batch N] [--json] [-v] COMMAND [ARGS]
@@ -17,7 +16,7 @@ machine's configuration at the machine's `attrPath`.
 |---|---|---|
 | `--flake PATH` | `.` | The local flake that declares the fleet. iets evaluates local flakes only. |
 | `--impure` | off | Pass `--impure` to every `iets eval`, `iets eval-jobs`, and `iets diff`. Pure mode refuses a `path:` or `git+file:` input outside the flake, such as a local checkout of flops. An impure evaluation can read the environment, so its result holds for this workstation only. |
-| `--eval-batch N` | `6` | Evaluate the systems of up to N machines of one revision in one `iets eval-jobs` process, for `impact` and for `status --to` a git revision or `wt`. `0` evaluates each value in its own `iets` process. A batch writes the `.drv` files it evaluates to the local store through the daemon, and the comparisons then read them. When a batch fails, the rest of the command evaluates one value per process. |
+| `--eval-batch N` | `6` | Evaluate the systems of up to N machines of one revision in one `iets eval-jobs` process, for revision comparisons with `diff` and for `status --to` a git revision or `wt`. `0` evaluates each value in its own `iets` process. A batch writes the `.drv` files it evaluates to the local store through the daemon, and the comparisons then read them. When a batch fails, the rest of the command evaluates one value per process. |
 | `--json` | off | Print JSON on stdout. The format is in [JSON output](json.md). |
 | `-v` | off | Print each `iets`, `ssh`, and `nix` command before it runs |
 
@@ -41,16 +40,15 @@ that CI builds from git.
 | `status [HOST…] [--all] [--to REF]` | A boxed table with one row per machine: a state mark, the machine, its source, whether a reboot is required, and its failed units. With `--to`, a last column says whether the machine is `same` as `REF`, `differs`, or is `unknown`. See [Status table](#status-table). | Read |
 | `show [HOST]` | The current and booted systems, source, and profile, followed by one row per failed unit and listening socket. Only the first row of each list carries its field name. | Read |
 | `generations [HOST]` | One row per generation. The newest generation with the current or booted path carries the corresponding mark. | Read |
-| `diff [HOST] [--all] [--from REF] --to REF` | The model difference between two systems: units, firewall, virtual hosts, state directories, and whether the systems are equal modulo source | Read, when either side is a machine value |
-| `impact [SELECTOR…] --from REF --to REF` | The machines whose system changes, other than by source, and the machines that one side adds or removes | None. Both sides must be git revisions or `wt`. |
+| `diff [HOST…] [--all] [--from REF] --to REF` | One row per system or model change. An unchanged machine has one `same` row. | Read without `--from` |
 | `plan [HOST] [--all] --to REF [--boot \| --test] [-o FILE]` | Predict restarts with a dry activation and write a plan bound to the machine's state | Runs the target's dry activation as root, and adds store paths |
 | `apply PLAN` | Run the plan | Root |
 | `rollback HOST [--to gen:N] [--yes]` | Make a plan to the previous generation, or to generation N, and apply it after you confirm | Root |
 | `verify HOST [--deploy ID]` | Compare a deploy's prediction with what happened, and append the result to the ledger. Without `--deploy`, the last deploy. | Read, and write the ledger |
 | `log HOST [-n N]` | Print the ledger, newest first | Read |
 
-`diff` without `--from` compares from `current`. No other option has an
-implicit system as its default.
+`diff` without `--from` compares from the observed `current` system of each selected machine.
+With `--from`, both references must be local: git revisions, `wt`, or local store paths. This comparison uses no SSH.
 
 `plan` runs the target system's `switch-to-configuration dry-activate` as
 root on the machine. That is code of the target: it takes the switch lock in
@@ -136,7 +134,7 @@ reports that the machine does not differ without resolving its source, and
 | Command | NixOS | nix-darwin |
 |---|---|---|
 | `status`, `show`, `generations` | Complete | Current path, profile generations, and source only |
-| `diff`, `impact` | Complete | Complete, with an empty model except `class` |
+| `diff` | Complete | Complete, with an empty model except `class` |
 | `log` | Complete | Complete |
 | `plan`, `apply`, `rollback`, `verify` | Complete | Refused with exit code 2 |
 
@@ -152,10 +150,10 @@ tag with a leading `@`.
 | `@all` | Every machine |
 
 A tag that the fleet does not declare and that is not built in is a usage
-error. With no HOST, `status`, `show`, `generations`, `diff`, and `plan` select the machine whose name matches the local hostname. An unknown hostname is a usage error. Use `--all` with `status`, `diff`, or `plan` for the fleet. HOST and `--all` together are a usage error. `impact` defaults to all machines. `apply` and
+error. With no HOST, `status`, `show`, `generations`, `diff`, and `plan` select the machine whose name matches the local hostname. An unknown hostname is a usage error. Use `--all` with `status`, `diff`, or `plan` for the fleet. HOST and `--all` together are a usage error. `apply` and
 `rollback` act on one machine, which the plan or the argument names.
 
-`impact` reads the fleet of each revision separately. A machine that only one
+When both references are revisions or `wt`, `diff` reads the fleet of each revision separately. A machine that only one
 revision declares is reported as added or removed. A machine name or a tag is
 known when either revision declares it. A machine that both revisions declare
 is compared at the `attrPath` that each revision records, so a machine whose
@@ -233,7 +231,7 @@ evidence.
 
 ## Evidence in text output
 
-Tables mark column headers when they contain both computed and observed values. In `status`, the source position is computed and the boot state and failed units are observed. Store paths use the system label or store name and the first seven hash characters. JSON retains the full paths.
+Tables mark column headers when they contain both computed and observed values. In `status`, the source position is computed and the boot state and failed units are observed. In `diff`, `~ machine` identifies the observed system used for the comparison. The changes are computed. Store paths use the system label or store name and the first seven hash characters. JSON retains the full paths.
 
 | Mark | Evidence |
 |---|---|
@@ -254,8 +252,7 @@ machine.
 | 3 | `apply` refused the plan: a binding changed, or another deploy holds the machine. `plan` refused to write a plan because `current` changed while it ran. |
 | 75 | A network or SSH failure. A retry may succeed. |
 
-Exit code 1 from `status`, `diff`, and `impact` reports a difference, not a
-failure, and with `--json` the result is filled as with exit code 0. The usage
+Exit code 1 from `status` and `diff` reports a difference, and with `--json` the result is filled as with exit code 0. The usage
 text says so in one line, and `flops help --json` lists every code.
 
 When flops cannot write standard output, as with a closed pipe or a full

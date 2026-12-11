@@ -197,8 +197,8 @@ fn flake(machines: &[String]) -> String {
 }
 
 #[test]
-fn impact_compares_each_machine_of_two_revisions() {
-    let repo = Repo::new("impact");
+fn diff_compares_the_union_of_two_fleets() {
+    let repo = Repo::new("fleets");
     let first = repo.commit(&[
         ("README.md", "one\n"),
         (
@@ -220,27 +220,36 @@ fn impact_compares_each_machine_of_two_revisions() {
         ]),
     )]);
 
-    let (code, value) = repo.json(&["impact", "--from", &first, "--to", &docs]);
+    let (code, value) = repo.json(&["diff", "--all", "--from", &first, "--to", &docs]);
     assert_eq!(code, 0, "{value}");
-    assert_eq!(value["changed"]["value"], json!([]));
-    assert_eq!(value["added"]["value"], json!([]));
-    assert_eq!(value["removed"]["value"], json!([]));
-
-    let (code, value) = repo.json(&["impact", "--from", &docs, "--to", &last]);
+    assert!(
+        value["machines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["change"] == "same")
+    );
+    let (code, value) = repo.json(&["diff", "--all", "--from", &docs, "--to", &last]);
     assert_eq!(code, 1, "{value}");
-    let result = &value;
-    assert_eq!(result["from"]["rev"], json!(docs));
-    assert_eq!(result["to"]["rev"], json!(last));
+    let machines = value["machines"].as_array().unwrap();
+    let changes: Vec<_> = machines
+        .iter()
+        .map(|m| (m["name"].as_str().unwrap(), m["change"].as_str().unwrap()))
+        .collect();
     assert_eq!(
-        result["changed"],
-        json!({ "value": ["web1"], "evidence": "computed" })
+        changes,
+        [
+            ("moved", "same"),
+            ("new", "added"),
+            ("old", "removed"),
+            ("web1", "changed")
+        ]
     );
-    assert_eq!(result["added"]["value"], json!(["new"]));
-    assert_eq!(result["removed"]["value"], json!(["old"]));
     assert_eq!(
-        result["units"]["value"]["web1"],
-        json!({ "added": [], "removed": [], "changed": ["nginx.service"] })
+        machines[3]["model"]["value"]["units"]["changed"],
+        json!(["nginx.service"])
     );
+    assert!(repo.recorded("ssh").is_empty());
 }
 
 #[test]
@@ -257,7 +266,7 @@ fn impure_lets_the_fleet_read_a_path_outside_the_flake() {
     );
     let rev = repo.commit(&[("flake.nix", &text)]);
 
-    let (code, value) = repo.json(&["impact", "--from", &rev, "--to", &rev]);
+    let (code, value) = repo.json(&["diff", "--all", "--from", &rev, "--to", &rev]);
     assert_eq!(code, 2, "{value}");
     assert!(
         value["error"]["message"]
@@ -267,23 +276,30 @@ fn impure_lets_the_fleet_read_a_path_outside_the_flake() {
         "{value}"
     );
 
-    let (code, value) = repo.json(&["--impure", "impact", "--from", &rev, "--to", &rev]);
+    let (code, value) = repo.json(&["--impure", "diff", "--all", "--from", &rev, "--to", &rev]);
     assert_eq!(code, 0, "{value}");
 }
 
 #[test]
-fn impact_text_marks_each_line_as_computed() {
+fn diff_text_has_one_row_per_change() {
     let repo = Repo::new("text");
     let first = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
     let last = repo.commit(&[(
         "flake.nix",
         &flake(&[machine("web1", "web1", &[("nginx.service", "a")])]),
     )]);
-    let output = repo.flops(&["impact", "--from", &first, "--to", &last]);
+    let output = repo.flops(&["diff", "--all", "--from", &first, "--to", &last]);
     let text = String::from_utf8(output.stdout).unwrap();
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], "= computed  ~ observed  ! proven");
-    assert_eq!(lines[2], "= changed web1: units added nginx.service");
+    assert!(lines[0].starts_with('╭') && lines.last().unwrap().ends_with('╯'));
+    assert_eq!(cells(lines[1]), ["machine", "kind", "change", "item"]);
+    assert_eq!(lines.len(), 6);
+    let cells: Vec<_> = lines[4]
+        .trim_matches('│')
+        .split('│')
+        .map(str::trim)
+        .collect();
+    assert_eq!(cells, ["web1", "unit", "added", "nginx.service"]);
     assert_eq!(output.status.code(), Some(1));
 }
 
@@ -302,11 +318,11 @@ fn diff_reports_the_model_difference_of_one_machine() {
 
     let (code, value) = repo.json(&["diff", "web1", "--from", &first, "--to", &docs]);
     assert_eq!(code, 0, "{value}");
-    assert_eq!(value["sameModuloSource"]["value"], json!(true));
+    assert_eq!(value["machines"][0]["change"], "same");
 
     let (code, value) = repo.json(&["diff", "web1", "--from", &docs, "--to", "wt"]);
     assert_eq!(code, 1, "{value}");
-    let result = &value;
+    let result = &value["machines"][0];
     assert_eq!(result["to"]["dirty"], json!(true));
     assert_eq!(result["to"]["rev"], json!(null));
     assert!(
@@ -315,14 +331,17 @@ fn diff_reports_the_model_difference_of_one_machine() {
             .unwrap()
             .starts_with(repo.store.to_str().unwrap())
     );
-    assert_eq!(result["units"]["value"]["changed"], json!(["a.service"]));
+    assert_eq!(
+        result["model"]["value"]["units"]["changed"],
+        json!(["a.service"])
+    );
 }
 
 #[test]
 fn an_unknown_tag_exits_two() {
     let repo = Repo::new("tag");
     let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
-    let (code, value) = repo.json(&["impact", "@typo", "--from", &rev, "--to", &rev]);
+    let (code, value) = repo.json(&["diff", "@typo", "--from", &rev, "--to", &rev]);
     assert_eq!(code, 2);
     assert_eq!(value["error"]["code"], json!("usage"));
     assert_eq!(keys(&value), ["error"]);
@@ -341,7 +360,7 @@ fn keys(value: &Value) -> Vec<&str> {
 fn an_evaluation_error_keeps_the_code_of_iets() {
     let repo = Repo::new("eval");
     let rev = repo.commit(&[("flake.nix", "{ outputs = _: { }; }\n")]);
-    let (code, value) = repo.json(&["impact", "--from", &rev, "--to", &rev]);
+    let (code, value) = repo.json(&["diff", "--all", "--from", &rev, "--to", &rev]);
     assert_eq!(code, 2);
     assert_eq!(value["error"]["code"], json!("missing-attr"));
     assert_eq!(value["error"]["source"], json!("iets"));
@@ -404,11 +423,11 @@ fn a_batch_that_fails_falls_back_to_one_process_per_value() {
     );
     let (batched, _) = batched_and_alone(
         |args| repo.flops(args),
-        &["impact", "--from", &first, "--to", &last],
+        &["diff", "--all", "--from", &first, "--to", &last],
     );
     assert_eq!(runs(&batched.stderr, "eval-jobs").len(), 1);
     let value: Value = serde_json::from_slice(&batched.stdout).unwrap();
-    assert_eq!(value["changed"]["value"], json!(["web1"]));
+    assert_eq!(value["machines"][0]["change"], "changed");
 }
 
 #[test]
@@ -424,7 +443,7 @@ fn a_machine_that_does_not_evaluate_fails_alike_with_and_without_a_batch() {
     );
     let (batched, _) = batched_and_alone(
         |args| repo.flops(args),
-        &["impact", "--from", &first, "--to", &last],
+        &["diff", "--all", "--from", &first, "--to", &last],
     );
     let value: Value = serde_json::from_slice(&batched.stdout).unwrap();
     assert_eq!(value["error"]["source"], json!("iets"), "{value}");
@@ -439,7 +458,7 @@ fn a_machine_that_does_not_evaluate_fails_alike_with_and_without_a_batch() {
 
 #[test]
 #[ignore = "needs a nix daemon; writes .drv files to the store"]
-fn a_batch_in_the_store_gives_the_impact_of_one_process_per_value() {
+fn a_batch_in_the_store_gives_the_diff_of_one_process_per_value() {
     let repo = Repo::new("batch-store");
     let run = |args: &[&str]| repo.command(args).output().unwrap();
     let (first, last) = two_revisions(
@@ -450,9 +469,9 @@ fn a_batch_in_the_store_gives_the_impact_of_one_process_per_value() {
             machine("web3", "web3", &[]),
         ],
     );
-    let (batched, _) = batched_and_alone(run, &["impact", "--from", &first, "--to", &last]);
+    let (batched, _) = batched_and_alone(run, &["diff", "--all", "--from", &first, "--to", &last]);
     let value: Value = serde_json::from_slice(&batched.stdout).unwrap();
-    assert_eq!(value["changed"]["value"], json!(["web1"]), "{value}");
+    assert_eq!(value["machines"][0]["change"], "changed", "{value}");
     assert_eq!(runs(&batched.stderr, "eval-jobs").len(), 6);
     let diffs = runs(&batched.stderr, "diff");
     assert_eq!(diffs.len(), 3, "{diffs:?}");
@@ -469,7 +488,7 @@ fn a_batch_in_the_store_gives_the_impact_of_one_process_per_value() {
             machine("web3", "web3", &[]),
         ],
     );
-    let (batched, _) = batched_and_alone(run, &["impact", "--from", &first, "--to", &last]);
+    let (batched, _) = batched_and_alone(run, &["diff", "--all", "--from", &first, "--to", &last]);
     let value: Value = serde_json::from_slice(&batched.stdout).unwrap();
     assert!(
         value["error"]["message"]
@@ -548,7 +567,6 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
                 "diff",
                 vec!["evaluate-flake", "write-local-store", "observe-target"]
             ),
-            ("impact", vec!["evaluate-flake", "write-local-store"]),
             (
                 "plan",
                 vec![
@@ -587,7 +605,6 @@ fn the_usage_says_in_one_line_that_exit_1_is_a_difference_with_a_result() {
     for word in [
         "status",
         "diff",
-        "impact",
         "different",
         "not failed",
         "--json",
@@ -955,39 +972,45 @@ fn diff_from_a_machine_resolves_its_source() {
         &flake(&[machine("web1", "web1", &[("a.service", "2")])]),
     )]);
     let (_, value) = repo.json(&["diff", "web1", "--from", &rev, "--to", &rev]);
-    let out = value["to"]["out"].as_str().unwrap().to_string();
+    let out = value["machines"][0]["to"]["out"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let source = repo.source('1', &text);
     repo.reply("root@web1.test", &sections(&nixos(&out, &source, A, "")));
 
     let (code, value) = repo.json(&["diff", "web1", "--to", &rev]);
     assert_eq!(code, 0, "{value}");
-    let from = &value["from"];
+    let from = &value["machines"][0]["from"];
     assert_eq!(from["ref"], json!("current"));
     assert_eq!(from["out"], json!(out));
     assert_eq!(from["generation"], json!(2));
     assert_eq!(from["evidence"], json!("observed"));
     assert!(from["drv"].as_str().unwrap().ends_with(".drv"), "{value}");
-    assert_eq!(value["sameModuloSource"]["value"], json!(true));
+    assert_eq!(value["machines"][0]["change"], "same");
 
-    let (code, value) = repo.json(&["diff", "web1", "--from", "gen:2", "--to", &rev]);
+    let (code, value) = repo.json(&["diff", "web1", "--to", "gen:2"]);
     assert_eq!(code, 0, "{value}");
-    assert_eq!(value["from"]["generation"], json!(2));
+    assert_eq!(value["machines"][0]["to"]["generation"], json!(2));
 
-    let (code, value) = repo.json(&["diff", "web1", "--from", "gen:9", "--to", &rev]);
+    let (code, value) = repo.json(&["diff", "web1", "--to", "gen:9"]);
     assert_eq!((code, &value["error"]["code"]), (2, &json!("usage")));
 
-    let (code, value) = repo.json(&["diff", "web1", "--from", "booted", "--to", &rev]);
+    let (code, value) = repo.json(&["diff", "web1", "--to", "booted"]);
     assert_eq!((code, &value["error"]["code"]), (2, &json!("unresolved")));
 
     let output = repo.flops(&["diff", "web1", "--to", &rev]);
     let text = String::from_utf8(output.stdout).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
-        lines[1],
-        format!("~ from current generation 2 {out}"),
+        cells(lines[1]),
+        ["~ machine", "= kind", "= change", "= item"]
+    );
+    assert_eq!(lines.len(), 5, "{text}");
+    assert!(
+        lines[3].contains("same") && lines[3].contains("web1"),
         "{text}"
     );
-    assert!(lines[2].starts_with("= to "), "{text}");
 
     let (code, value) = repo.json(&["status", "--all", "--to", &rev]);
     assert_eq!(code, 0, "{value}");
@@ -1054,7 +1077,7 @@ fn a_remote_source_missing_here_is_copied_with_batch_ssh_options() {
 #[test]
 fn darwin_has_no_booted_system_failed_units_or_listeners() {
     let repo = Repo::new("darwin");
-    let rev = repo.commit(&[("flake.nix", &flake(&[host("laptop", "darwin")]))]);
+    repo.commit(&[("flake.nix", &flake(&[host("laptop", "darwin")]))]);
     repo.reply(
         "root@laptop.test",
         &[
@@ -1064,7 +1087,7 @@ fn darwin_has_no_booted_system_failed_units_or_listeners() {
             ("generations", &format!("7 {A} \n")),
         ],
     );
-    let (code, value) = repo.json(&["diff", "laptop", "--from", "booted", "--to", &rev]);
+    let (code, value) = repo.json(&["diff", "laptop", "--to", "booted"]);
     assert_eq!(code, 2, "{value}");
     assert_eq!(value["error"]["code"], json!("unsupported-platform"));
 
@@ -1115,24 +1138,24 @@ fn a_store_path_resolves_through_its_flake_link_as_computed() {
     let text = flake(&[machine("web1", "web1", &[])]);
     let rev = repo.commit(&[("flake.nix", &text)]);
     let (_, value) = repo.json(&["diff", "web1", "--from", &rev, "--to", &rev]);
-    let out = value["to"]["out"].as_str().unwrap().to_string();
+    let out = value["machines"][0]["to"]["out"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let source = repo.source('1', &text);
     std::fs::create_dir_all(Path::new(&out).join("flops")).unwrap();
     std::os::unix::fs::symlink(&source, Path::new(&out).join("flops/source")).unwrap();
 
     let (code, value) = repo.json(&["diff", "web1", "--from", &out, "--to", &rev]);
     assert_eq!(code, 0, "{value}");
-    let from = &value["from"];
+    let from = &value["machines"][0]["from"];
     assert_eq!(from["ref"], json!(out));
     assert_eq!(from["evidence"], json!("computed"));
     assert_eq!(repo.recorded("ssh"), "");
 
     let output = repo.flops(&["diff", "web1", "--from", &out, "--to", &rev]);
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        text.lines().nth(1).unwrap().starts_with("= from "),
-        "{text}"
-    );
+    assert!(text.lines().nth(3).unwrap().contains("same"), "{text}");
 }
 
 #[test]
@@ -1159,7 +1182,7 @@ fn a_source_without_a_fleet_resolves_at_the_attribute_path_of_the_working_tree()
 
     let (code, value) = repo.json(&["diff", "web1", "--to", "HEAD"]);
     assert_eq!(code, 0, "{value}");
-    assert_eq!(value["from"]["out"], json!(out));
+    assert_eq!(value["machines"][0]["from"]["out"], json!(out));
 
     std::fs::create_dir_all(Path::new(&out).join("flops")).unwrap();
     std::os::unix::fs::symlink(&source, Path::new(&out).join("flops/source")).unwrap();
@@ -1190,7 +1213,10 @@ impl Repo {
 
     fn out(&self, rev: &str) -> String {
         let (_, value) = self.json(&["diff", "web1", "--from", rev, "--to", rev]);
-        value["to"]["out"].as_str().unwrap().to_string()
+        value["machines"][0]["to"]["out"]
+            .as_str()
+            .unwrap()
+            .to_string()
     }
 }
 
@@ -1408,15 +1434,18 @@ fn an_observed_system_resolves_through_its_revision_without_a_source_link() {
     let text = flake(&[machine("web1", "web1", &[])]);
     let rev = repo.commit(&[("flake.nix", &text)]);
     let (_, value) = repo.json(&["diff", "web1", "--from", &rev, "--to", &rev]);
-    let out = value["to"]["out"].as_str().unwrap().to_string();
+    let out = value["machines"][0]["to"]["out"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let mut web1 = nixos(&out, "", A, "");
     web1.push(("current-revision", format!("{rev}\n")));
     repo.reply("root@web1.test", &sections(&web1));
 
     let (code, value) = repo.json(&["diff", "web1", "--to", "HEAD"]);
     assert_eq!(code, 0, "{value}");
-    assert_eq!(value["from"]["out"], json!(out));
-    assert_eq!(value["from"]["rev"], json!(rev));
+    assert_eq!(value["machines"][0]["from"]["out"], json!(out));
+    assert_eq!(value["machines"][0]["from"]["rev"], json!(rev));
     assert_eq!(repo.recorded("nix"), "");
 }
 

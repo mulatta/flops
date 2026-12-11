@@ -2,9 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::fleet::{Fleet, Machine};
-use crate::output::Error;
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrvDiff {
@@ -25,7 +22,8 @@ pub struct Change {
     pub b: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Condition {
     InputDerivations,
     SourceSwap,
@@ -309,39 +307,6 @@ fn changes(from: &[String], to: &[String]) -> Changes {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct Impact<T> {
-    pub changed: BTreeMap<String, T>,
-    pub added: Vec<String>,
-    pub removed: Vec<String>,
-}
-
-pub fn impact<T>(
-    from: &Fleet,
-    to: &Fleet,
-    selected: &BTreeSet<String>,
-    mut compare: impl FnMut(&str, &Machine, &Machine) -> Result<Option<T>, Error>,
-) -> Result<Impact<T>, Error> {
-    let mut result = Impact {
-        changed: BTreeMap::new(),
-        added: Vec::new(),
-        removed: Vec::new(),
-    };
-    for name in selected {
-        match (from.machines.get(name), to.machines.get(name)) {
-            (Some(a), Some(b)) => {
-                if let Some(change) = compare(name, a, b)? {
-                    result.changed.insert(name.clone(), change);
-                }
-            }
-            (None, Some(_)) => result.added.push(name.clone()),
-            (Some(_), None) => result.removed.push(name.clone()),
-            (None, None) => {}
-        }
-    }
-    Ok(result)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,73 +466,5 @@ mod tests {
         let diff = model(&darwin, &darwin);
         assert_eq!(diff.units, UnitChanges::default());
         assert!(diff.firewall.opens.is_empty() && diff.firewall.closes.is_empty());
-    }
-
-    fn fleet(machines: &[(&str, &str)]) -> Fleet {
-        let machines = machines
-            .iter()
-            .map(|(name, attr)| {
-                let path = serde_json::json!(["nixosConfigurations", attr]);
-                (
-                    name.to_string(),
-                    serde_json::json!({ "attrPath": path, "class": "nixos" }),
-                )
-            })
-            .collect::<serde_json::Map<_, _>>();
-        serde_json::from_value(serde_json::json!({ "machines": machines, "tags": {} })).unwrap()
-    }
-
-    #[test]
-    fn impact_reports_added_removed_and_moved_machines() {
-        let from = fleet(&[("web1", "web1"), ("old", "old"), ("moved", "moved")]);
-        let to = fleet(&[("web1", "web1"), ("new", "new"), ("moved", "elsewhere")]);
-        let selected = ["web1", "old", "new", "moved"].map(String::from).into();
-        let mut compared = Vec::new();
-        let result = impact(&from, &to, &selected, |name, a, b| {
-            compared.push((
-                name.to_string(),
-                a.attr_path[1].clone(),
-                b.attr_path[1].clone(),
-            ));
-            Ok((name == "moved").then_some(()))
-        })
-        .unwrap();
-        assert_eq!(
-            result,
-            Impact {
-                changed: [("moved".to_string(), ())].into(),
-                added: vec!["new".to_string()],
-                removed: vec!["old".to_string()],
-            }
-        );
-        compared.sort();
-        assert_eq!(
-            compared,
-            [("moved", "moved", "elsewhere"), ("web1", "web1", "web1")].map(|(n, a, b)| (
-                n.to_string(),
-                a.to_string(),
-                b.to_string()
-            ))
-        );
-    }
-
-    #[test]
-    fn impact_skips_machines_outside_the_selection() {
-        let from = fleet(&[("web1", "web1"), ("old", "old")]);
-        let to = fleet(&[("web1", "web1"), ("new", "new")]);
-        let selected = ["web1"].map(String::from).into();
-        let result = impact(&from, &to, &selected, |_, _, _| Ok(Some(()))).unwrap();
-        assert_eq!(result.changed.keys().collect::<Vec<_>>(), ["web1"]);
-        assert!(result.added.is_empty() && result.removed.is_empty());
-    }
-
-    #[test]
-    fn impact_stops_at_the_first_error() {
-        let fleet = fleet(&[("web1", "web1")]);
-        let selected = ["web1"].map(String::from).into();
-        let error = impact::<()>(&fleet, &fleet, &selected, |_, _, _| {
-            Err(Error::usage("boom"))
-        });
-        assert_eq!(error.unwrap_err().message, "boom");
     }
 }
