@@ -292,11 +292,11 @@ impl MachineStatus {
             .known()
             .is_some_and(|units| !units.is_empty());
         let position = self.position.known();
-        let off = position.is_some_and(|p| p.dirty || p.place == Place::NotOnRef);
+        let off = position.is_some_and(|p| p.place == Place::NotOnRef);
         let unplaced = position
             .is_none_or(|p| matches!(p.place, Place::NotInCheckout | Place::Unknown { .. }));
-        let behind =
-            position.is_some_and(|p| matches!(p.place, Place::OnRef { behind } if behind > 0));
+        let behind = position
+            .is_some_and(|p| p.dirty || matches!(p.place, Place::OnRef { behind } if behind > 0));
         let differs = matches!(&self.differs, Some(Obtained::Known(d)) if d.value);
         let reboot = self.boot_required.known() == Some(&true);
         self.state = match () {
@@ -529,14 +529,10 @@ fn source_cell(style: &Style, machine: &MachineStatus) -> (String, Tone) {
     let dirty = if position.dirty { "+dirty" } else { "" };
     match &position.place {
         Place::OnRef { behind: 0 } if !position.dirty => (reference.to_string(), Tone::Green),
-        Place::OnRef { behind: 0 } => (commit(vec![format!("{reference}{dirty}")]), Tone::Red),
+        Place::OnRef { behind: 0 } => (commit(vec![format!("{reference}{dirty}")]), Tone::Yellow),
         Place::OnRef { behind } => (
             commit(vec![format!("{reference}~{behind}{dirty}")]),
-            if position.dirty {
-                Tone::Red
-            } else {
-                Tone::Yellow
-            },
+            Tone::Yellow,
         ),
         Place::NotOnRef => (
             commit(vec![format!("not on {reference}{dirty}")]),
@@ -1069,5 +1065,37 @@ mod tests {
             at(None, Place::NotInCheckout),
         );
         assert_eq!(unplaced.state, State::Unknown);
+    }
+
+    #[test]
+    fn a_dirty_tree_on_main_is_pending_and_off_main_is_a_problem() {
+        let rev = "3f9a1c2".repeat(6);
+        let dirty = |place| Position {
+            dirty: true,
+            ..at(Some(&rev), place)
+        };
+        let style = Style {
+            color: false,
+            now: NOW,
+        };
+        let on_main = machine(
+            "a",
+            &nixos("a", Some(&rev), &[], &[]),
+            dirty(Place::OnRef { behind: 0 }),
+        );
+        assert_eq!(on_main.state, State::Pending);
+        assert_eq!(source_cell(&style, &on_main).1, Tone::Yellow);
+        let behind = machine(
+            "b",
+            &nixos("b", Some(&rev), &[], &[]),
+            dirty(Place::OnRef { behind: 2 }),
+        );
+        assert_eq!(source_cell(&style, &behind).1, Tone::Yellow);
+        let off = machine(
+            "c",
+            &nixos("c", Some(&rev), &[], &[]),
+            dirty(Place::NotOnRef),
+        );
+        assert_eq!(off.state, State::Problem);
     }
 }

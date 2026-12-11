@@ -207,8 +207,8 @@ the others.
 | Mark | Color | State |
 |---|---|---|
 | `●` | green | Nothing to do |
-| `●` | yellow | Behind the branch, a reboot required, or different from `--to` |
-| `✗` | red | Failed units, not on the branch, built from a dirty tree, or unreachable |
+| `●` | yellow | Behind the branch, built from a dirty tree on the branch, a reboot required, or different from `--to` |
+| `✗` | red | Failed units, not on the branch, or unreachable |
 | `?` | grey | The place of the commit is unknown |
 
 The table has no legend and no summary. `--json` carries every value with its

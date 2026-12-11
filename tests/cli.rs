@@ -492,7 +492,7 @@ fn status_json_carries_every_detail_for_agents() {
     assert_eq!(web1["class"], json!("nixos"));
     assert_eq!(web1["targetHost"], json!("root@web1.test"));
     assert_eq!(web1["reachable"], json!(true));
-    assert_eq!(web1["state"], json!("problem"));
+    assert_eq!(web1["state"], json!("pending"));
     assert_eq!(web1["current"]["evidence"], json!("observed"));
     assert_eq!(web1["current"]["value"]["out"], json!(B));
     assert_eq!(web1["current"]["value"]["source"], json!(S));
