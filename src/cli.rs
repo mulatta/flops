@@ -7,7 +7,7 @@ use crate::plan::Mode;
 use crate::reference::{Ref, Selector};
 
 pub const USAGE: &str = "\
-usage: flops [--flake PATH] [--impure] [--eval-batch N] [--json] [--color WHEN] [-v] COMMAND [ARGS]
+usage: flops [--flake PATH] [--impure] [--eval-batch N] [--json] [-v] COMMAND [ARGS]
 
 commands:
   status [SELECTOR...] [--to REF]       one line per machine, read over SSH
@@ -24,20 +24,11 @@ options:
   --eval-batch N
                 evaluate N machines per iets process (default: 6; 0: one per value)
   --json        print JSON on stdout
-  --color WHEN  color the table: auto (a terminal without NO_COLOR), always, or never
   -v            print each iets, ssh, and nix command before it runs
 ";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Color {
-    Auto,
-    Always,
-    Never,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub struct Args {
-    pub color: Color,
     pub flake: PathBuf,
     pub impure: bool,
     pub eval_batch: usize,
@@ -106,7 +97,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, Rejected> {
         while let Some(word) = words.next() {
             match word.as_str() {
                 "--json" => json = true,
-                "--flake" | "--from" | "--to" | "-o" | "--color" | "--eval-batch" => {
+                "--flake" | "--from" | "--to" | "-o" | "--eval-batch" => {
                     words.next();
                 }
                 w if !w.starts_with('-') => {
@@ -127,7 +118,6 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
     let usage = |e: lexopt::Error| Error::usage(e.to_string());
     let mut parser = lexopt::Parser::from_iter(std::iter::once("flops".to_string()).chain(args));
     let mut flake = PathBuf::from(".");
-    let mut color = Color::Auto;
     let (mut impure, mut json, mut verbose) = (false, false, false);
     let mut eval_batch = 6;
     let mut command: Option<String> = None;
@@ -144,24 +134,6 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
         match arg {
             Long("flake") => flake = parser.value().map_err(usage)?.into(),
             Long("json") => json = true,
-            Long("color") => {
-                color = match parser
-                    .value()
-                    .map_err(usage)?
-                    .string()
-                    .map_err(usage)?
-                    .as_str()
-                {
-                    "auto" => Color::Auto,
-                    "always" => Color::Always,
-                    "never" => Color::Never,
-                    other => {
-                        return Err(Error::usage(format!(
-                            "--color takes auto, always, or never, not '{other}'"
-                        )));
-                    }
-                }
-            }
             Long("impure") => impure = true,
             Long("eval-batch") => {
                 let text = parser.value().map_err(usage)?.string().map_err(usage)?;
@@ -252,7 +224,6 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
         Some(name) => return Err(Error::usage(format!("unknown command '{name}'"))),
     };
     Ok(Args {
-        color,
         flake,
         impure,
         eval_batch,
@@ -284,17 +255,6 @@ mod tests {
                 from: Ref::Rev("main".into()),
                 to: Ref::WorkTree,
             }
-        );
-    }
-
-    #[test]
-    fn color_defaults_to_auto_and_takes_a_choice() {
-        assert_eq!(args("status").unwrap().color, Color::Auto);
-        assert_eq!(args("--color always status").unwrap().color, Color::Always);
-        assert_eq!(args("--color never status").unwrap().color, Color::Never);
-        assert_eq!(
-            args("--color sometimes status").unwrap_err().error.code,
-            "usage"
         );
     }
 
@@ -395,6 +355,9 @@ mod tests {
             "impact --from main --to current",
             "status @",
             "--bogus",
+            "--color always status",
+            "--color=never status",
+            "status --color auto",
         ] {
             let error = args(line).unwrap_err().error;
             assert_eq!(

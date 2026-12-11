@@ -117,6 +117,8 @@ impl Repo {
             .args(args)
             .env("XDG_CACHE_HOME", &self.cache)
             .env("PATH", self.path())
+            .env_remove("NO_COLOR")
+            .env_remove("CLICOLOR_FORCE")
             .current_dir(Path::new("/"));
         command
     }
@@ -572,6 +574,28 @@ fn status_prints_what_each_machine_reports() {
 ╰───┴─────────┴────────────────────────────┴──────────┴───────────────╯
 "
     );
+}
+
+#[test]
+fn clicolor_force_colors_a_pipe_unless_no_color_is_set() {
+    let repo = Repo::new("status-color");
+    repo.commit(&[("flake.nix", &flake(&[host("web1", "nixos")]))]);
+    repo.reply("root@web1.test", &sections(&nixos(B, S, A, "")));
+    let status = |env: &[(&str, &str)]| {
+        let output = repo
+            .command(&["status"])
+            .env("NIX_STORE_DIR", &repo.store)
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(status(&[]).starts_with('╭'));
+    assert!(status(&[("CLICOLOR_FORCE", "1")]).starts_with("\x1b[2m╭"));
+    assert!(status(&[("CLICOLOR_FORCE", "0")]).starts_with('╭'));
+    assert!(status(&[("CLICOLOR_FORCE", "")]).starts_with('╭'));
+    assert!(status(&[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")]).starts_with('╭'));
+    assert!(status(&[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "")]).starts_with("\x1b[2m╭"));
 }
 
 #[test]

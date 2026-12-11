@@ -178,7 +178,7 @@ fn main() -> ExitCode {
             output::json(args.command.name(), Ok(report)),
             report.exit_code(),
         ),
-        (Ok(report), false) => (report.text(&style(args.color)), report.exit_code()),
+        (Ok(report), false) => (report.text(&style()), report.exit_code()),
         (Err(error), true) => (
             output::json(args.command.name(), Err(error)),
             error.exit_code(),
@@ -192,17 +192,14 @@ fn main() -> ExitCode {
     ExitCode::from(code)
 }
 
-fn style(color: cli::Color) -> output::Style {
+fn style() -> output::Style {
     use std::io::IsTerminal;
-    let color = match color {
-        cli::Color::Always => true,
-        cli::Color::Never => false,
-        cli::Color::Auto => {
-            std::io::stdout().is_terminal()
-                && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
-        }
-    };
-    output::Style { color, now: now() }
+    output::Style {
+        color: output::colored(std::io::stdout().is_terminal(), |name| {
+            std::env::var_os(name)
+        }),
+        now: now(),
+    }
 }
 
 fn now() -> i64 {

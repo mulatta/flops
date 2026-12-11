@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt;
 
 use serde::Serialize;
@@ -449,6 +450,15 @@ pub fn json(command: &str, report: Result<&Report, &Error>) -> String {
 pub struct Style {
     pub color: bool,
     pub now: i64,
+}
+
+pub fn colored(terminal: bool, var: impl Fn(&str) -> Option<OsString>) -> bool {
+    let set = |name| var(name).filter(|value| !value.is_empty());
+    match (set("NO_COLOR"), set("CLICOLOR_FORCE")) {
+        (Some(_), _) => false,
+        (None, Some(force)) if force != "0" => true,
+        _ => terminal,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1049,6 +1059,26 @@ mod tests {
         );
         assert!(lines[6].contains("\x1b[90m?\x1b[0m"), "{}", lines[6]);
         assert!(lines[0].starts_with("\x1b[2m╭"), "{}", lines[0]);
+    }
+
+    #[test]
+    fn no_color_turns_off_a_terminal_and_clicolor_force_turns_on_a_pipe() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                let found = pairs.iter().find(|(key, _)| *key == name);
+                found.map(|(_, value)| OsString::from(value))
+            }
+        };
+        assert!(colored(true, env(&[])));
+        assert!(colored(true, env(&[("NO_COLOR", "")])));
+        assert!(!colored(true, env(&[("NO_COLOR", "1")])));
+        assert!(!colored(false, env(&[])));
+        assert!(colored(false, env(&[("CLICOLOR_FORCE", "1")])));
+        assert!(!colored(false, env(&[("CLICOLOR_FORCE", "0")])));
+        assert!(!colored(
+            true,
+            env(&[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")])
+        ));
     }
 
     #[test]
