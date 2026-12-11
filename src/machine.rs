@@ -30,6 +30,7 @@ pub struct Listener {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Nixos {
     pub booted: Link,
+    pub boot_parts: Option<Vec<String>>,
     pub failed_units: Vec<String>,
     pub listeners: Vec<Listener>,
 }
@@ -58,7 +59,11 @@ done
 
 const NIXOS: &str = r#"s booted; readlink /run/booted-system
 s booted-source; readlink /run/booted-system/flake
-s booted-record; cat /run/booted-system/flops/source.json 2>/dev/null
+s booted-revision; cat /run/booted-system/flops/revision 2>/dev/null
+s boot-parts
+for p in kernel initrd kernel-modules; do
+  [ "$(readlink /run/booted-system/$p)" = "$(readlink /run/current-system/$p)" ] || echo "$p"
+done
 s failed; systemctl --failed --no-legend --plain || exit 1
 s listeners; ss -tlnH || exit 1
 "#;
@@ -179,6 +184,10 @@ pub fn parse(class: Class, text: &str) -> Result<Observation, String> {
         Class::Darwin => None,
         Class::Nixos => Some(Nixos {
             booted: link("booted")?,
+            boot_parts: sections
+                .get("boot-parts")
+                .ok()
+                .map(|text| text.lines().map(String::from).collect()),
             failed_units: failed_units(section("failed")?),
             listeners: listeners(section("listeners")?)?,
         }),
@@ -390,6 +399,26 @@ mod tests {
         let observation = parse(Class::Nixos, &text).unwrap();
         assert_eq!(observation.current.revision.as_deref(), Some(R));
         assert_eq!(observation.nixos.unwrap().booted.revision, None);
+    }
+
+    #[test]
+    fn the_boot_parts_that_differ_from_the_booted_system_are_listed() {
+        let text = reply(&[
+            ("current", &format!("{B}\n")),
+            ("current-source", ""),
+            ("booted", &format!("{A}\n")),
+            ("booted-source", ""),
+            ("boot-parts", "kernel\ninitrd\n"),
+            ("profile", ""),
+            ("generations", ""),
+            ("failed", ""),
+            ("listeners", ""),
+        ]);
+        let nixos = parse(Class::Nixos, &text).unwrap().nixos.unwrap();
+        assert_eq!(
+            nixos.boot_parts,
+            Some(vec!["kernel".into(), "initrd".into()])
+        );
     }
 
     #[test]
