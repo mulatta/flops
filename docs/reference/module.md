@@ -125,6 +125,33 @@ NixOS adds a script that flushes the NAT chains to
 On nix-darwin in v0, `units`, `vhosts`, and `stateDirs` are empty, and
 `firewall` has `enable = false` and empty lists.
 
+## The `fleet` argument
+
+Every configuration that the fleet generates, and every configuration that
+imports `flops.externalModules.<machine>`, receives the module argument
+`fleet`. A configuration that imports only `nixosModules.default` or
+`darwinModules.default` does not receive it.
+
+```nix
+{ fleet, ... }:
+{
+	networking.hosts.${fleet.machines.web1.facts.address} = [ "web1" ];
+}
+```
+
+| Attribute | Content |
+|---|---|
+| `machine` | The name of this machine in the fleet |
+| `machines.<name>.class` | `"nixos"` or `"darwin"` |
+| `machines.<name>.system` | The platform string |
+| `machines.<name>.tags` | The declared tags that the machine lists, without built-in tags |
+| `machines.<name>.facts` | The fields that fleet modules add to the machine. See [Machine facts](fleet.md#machine-facts). |
+
+`machines` has every machine of the fleet, including this machine and the
+external machines. flops computes `fleet` from the fleet declaration only.
+Reading another machine's facts does not evaluate that machine's
+configuration.
+
 ## Platform differences
 
 | | NixOS | nix-darwin |

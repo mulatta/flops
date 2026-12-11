@@ -34,6 +34,21 @@ let
       };
     };
 
+  core = lib.attrNames (
+    (lib.evalModules {
+      specialArgs = { inherit inputs; };
+      modules = [ ./options.nix ];
+    }).options.machines.type.getSubOptions
+      [ ]
+  );
+
+  factsOf = machine: removeAttrs machine core;
+
+  machines = lib.mapAttrs (_: machine: {
+    inherit (machine) class system tags;
+    facts = factsOf machine;
+  }) fleet.machines;
+
   tags = import ./membership.nix { inherit lib; } fleet;
 
   services = import ./services.nix { inherit lib; } { inherit fleet tags; };
@@ -59,10 +74,16 @@ let
       internal = true;
       description = "The fleet machine whose module this configuration imports.";
     };
-    config.flops = {
-      flake = self;
-      machine = name;
-      revision = inputs.self.rev or inputs.self.dirtyRev or null;
+    config = {
+      _module.args.fleet = {
+        machine = name;
+        inherit machines;
+      };
+      flops = {
+        flake = self;
+        machine = name;
+        revision = inputs.self.rev or inputs.self.dirtyRev or null;
+      };
     };
   };
 
@@ -108,6 +129,7 @@ in
               attrPath
               confirmTimeout
               ;
+            facts = factsOf machine;
           }) fleet.machines;
           inherit tags;
         }
