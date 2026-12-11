@@ -412,6 +412,7 @@ and a deploy from a dirty tree names no commit that anyone can reproduce.
 | deploy-rs | Rollback when the new generation is not confirmed. Checks that a library gives to the flake. Several profiles per machine, later, for Home Manager. | Its rollback implementation. |
 | colmena | Tags and `@tag` selection. Refusing a deploy that names no machine. Separate goals for switch, boot, and test. Ad hoc queries across the fleet, later. | Evaluating every machine in one process. |
 | flakelet | Building an artifact separately from activating it. Holding an artifact that failed, so that a retry does not restart a working service. Health probes as units. Exit code 75 for network failures. | Per-service deploys. flakelet support is planned. |
+| Terraform | One saved plan covers several machines. Apply runs only that plan. | A state file, `init`, the detailed exit codes, and the `+ ~ -` change marks. flops uses `~` for observed values. |
 
 None of these tools records where a running system came from, and none
 compares a prediction with what happened. Those two features are why flops
