@@ -436,8 +436,8 @@ fn show_lists_generations_and_listeners() {
     assert_eq!(
         result["generations"]["value"],
         json!([
-            { "number": 1, "out": A, "source": null },
-            { "number": 2, "out": B, "source": S }
+            { "number": 1, "out": A, "source": null, "revision": null },
+            { "number": 2, "out": B, "source": S, "revision": null }
         ])
     );
     assert_eq!(
@@ -528,7 +528,7 @@ fn diff_from_a_machine_resolves_its_source() {
     let ssh = repo.recorded("ssh");
     assert!(
         ssh.lines().all(|line| line
-            == "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s"),
+            == "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s"),
         "{ssh}"
     );
     assert_eq!(repo.recorded("nix"), "");
@@ -569,7 +569,7 @@ fn a_remote_source_missing_here_is_copied_with_batch_ssh_options() {
     assert_eq!(
         repo.recorded("nix"),
         format!(
-            "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 | --extra-experimental-features nix-command copy --from ssh-ng://root@web1.test -- {missing}\n"
+            "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 | --extra-experimental-features nix-command copy --from ssh-ng://root@web1.test -- {missing}\n"
         )
     );
 }
@@ -800,8 +800,8 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
     assert_eq!(
         ssh.lines().collect::<Vec<_>>(),
         [
-            "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s",
-            "-v -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s",
+            "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s",
+            "-v -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s",
         ],
         "{ssh}"
     );
@@ -875,7 +875,7 @@ fn plan_copies_a_target_that_the_local_store_has() {
     assert_eq!(
         repo.recorded("nix"),
         format!(
-            "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 | --extra-experimental-features nix-command copy --to ssh-ng://root@web1.test --no-check-sigs -- {out}\n"
+            "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 | --extra-experimental-features nix-command copy --to ssh-ng://root@web1.test --no-check-sigs -- {out}\n"
         )
     );
 }

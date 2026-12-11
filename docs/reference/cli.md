@@ -85,7 +85,7 @@ flops reads a machine with one `ssh` call and sends the commands on standard
 input:
 
 ```
-ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- TARGETHOST sh -s
+ssh -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- TARGETHOST sh -s
 ```
 
 A machine whose `targetHost` is `null` runs `sh -s` locally. The commands are

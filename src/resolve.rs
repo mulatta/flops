@@ -69,6 +69,9 @@ pub fn in_store(path: &str) -> Result<Observed, Error> {
         link: Link {
             out: path.to_string_lossy().into_owned(),
             source,
+            revision: std::fs::read_to_string(path.join("flops/revision"))
+                .ok()
+                .and_then(|text| crate::machine::revision(&text)),
         },
         generation: None,
         evidence: Evidence::Computed,
@@ -118,6 +121,7 @@ mod tests {
             link: Link {
                 out: out.into(),
                 source: None,
+                revision: None,
             },
         }
     }
@@ -128,6 +132,7 @@ mod tests {
             current: Link {
                 out: A.into(),
                 source: None,
+                revision: None,
             },
             profile: Some(3),
             generations: vec![generation(1, A), generation(2, A), generation(3, B)],
