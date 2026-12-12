@@ -28,4 +28,12 @@
     tlc -config ${../../docs/spec/apply.cfg} apply
     touch "$out"
   '';
+
+  spec-apply-quint = pkgs.runCommand "spec-apply-quint" { nativeBuildInputs = [ pkgs.quint ]; } ''
+    export HOME=$TMPDIR
+    echo '{"workers":1}' > tlc.json
+    quint verify ${../../docs/spec/apply.qnt} --main apply --backend tlc \
+      --tlc-config tlc.json --invariant safety --temporal progress
+    touch "$out"
+  '';
 }

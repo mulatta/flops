@@ -4,6 +4,7 @@
   makeBinaryWrapper,
   git,
   iets,
+  quint,
   versionCheckHook,
 }:
 rustPlatform.buildRustPackage {
@@ -15,6 +16,7 @@ rustPlatform.buildRustPackage {
     fileset = lib.fileset.unions [
       ../Cargo.toml
       ../Cargo.lock
+      ../docs/spec/apply.qnt
       ../src
       ../tests
     ];
@@ -30,6 +32,7 @@ rustPlatform.buildRustPackage {
   nativeCheckInputs = [
     git
     iets
+    quint
   ];
 
   postInstall = ''
