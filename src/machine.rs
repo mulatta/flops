@@ -26,8 +26,6 @@ pub struct Generation {
 pub struct Nixos {
     pub booted: Link,
     pub boot_parts: Option<Vec<String>>,
-    pub failed_units: Vec<String>,
-    pub listeners: Vec<Listener>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +34,8 @@ pub struct Observation {
     pub profile: Option<u32>,
     pub generations: Vec<Generation>,
     pub nixos: Option<Nixos>,
+    pub failed_units: Vec<String>,
+    pub listeners: Vec<Listener>,
 }
 
 impl Observation {
@@ -74,6 +74,18 @@ s uid; id -u || exit 1
 s listeners; ss -tulnpH || exit 1
 "#;
 
+const DARWIN: &str = r#"s failed; launchctl list || exit 1
+s listeners
+sockets() {
+  errors=$(lsof -nP +c 0 "$@" 2>&1 >&3)
+  status=$?
+  [ -z "$errors" ] || printf '%s\n' "$errors" >&2
+  [ "$status" -eq 0 ] || { [ "$status" -eq 1 ] && [ -z "$errors" ]; }
+}
+sockets -iTCP -sTCP:LISTEN 3>&1 || exit 1
+sockets -iUDP 3>&1 || exit 1
+"#;
+
 pub fn readlink(text: &str) -> Option<String> {
     let target = text.trim();
     (!target.is_empty()).then(|| target.to_string())
@@ -93,6 +105,17 @@ pub fn failed_units(text: &str) -> Vec<String> {
     text.lines()
         .filter_map(|line| line.split_whitespace().next())
         .map(String::from)
+        .collect()
+}
+
+fn failed_jobs(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let status: i32 = fields.nth(1)?.parse().ok()?;
+            let label = fields.next()?;
+            (status != 0 && label.starts_with("org.nixos.")).then(|| label.to_string())
+        })
         .collect()
 }
 
@@ -167,29 +190,37 @@ pub fn parse(class: Class, text: &str) -> Result<Observation, String> {
                 .and_then(revision),
         })
     };
-    let nixos = match class {
-        Class::Darwin => None,
-        Class::Nixos => Some(Nixos {
-            booted: link("booted")?,
-            boot_parts: sections
-                .get("boot-parts")
-                .ok()
-                .map(|text| text.lines().map(String::from).collect()),
-            failed_units: failed_units(section("failed")?),
-            listeners: listener::ss(
+    let (nixos, failed_units, listeners) = match class {
+        Class::Darwin => (
+            None,
+            failed_jobs(section("failed")?),
+            listener::lsof(section("listeners")?)?,
+        ),
+        Class::Nixos => (
+            Some(Nixos {
+                booted: link("booted")?,
+                boot_parts: sections
+                    .get("boot-parts")
+                    .ok()
+                    .map(|text| text.lines().map(String::from).collect()),
+            }),
+            failed_units(section("failed")?),
+            listener::ss(
                 section("listeners")?,
                 section("uid")?
                     .trim()
                     .parse()
                     .map_err(|_| "invalid remote uid")?,
             )?,
-        }),
+        ),
     };
     Ok(Observation {
         current: link("current")?,
         profile: profile(section("profile")?),
         generations: generations(section("generations")?)?,
         nixos,
+        failed_units,
+        listeners,
     })
 }
 
@@ -206,10 +237,10 @@ const SSH_OPTIONS: [&str; 8] = [
 
 pub fn observe(name: &str, machine: &Machine, verbose: bool) -> Result<Observation, Error> {
     let script = match machine.class {
-        Class::Nixos => format!("{SCRIPT}{NIXOS}"),
-        Class::Darwin => SCRIPT.to_string(),
+        Class::Nixos => NIXOS,
+        Class::Darwin => DARWIN,
     };
-    let reply = session(name, machine, &[], &script, verbose)?;
+    let reply = session(name, machine, &[], &format!("{SCRIPT}{script}"), verbose)?;
     parse(machine.class, &reply.stdout)
         .map_err(|e| Error::flops("tool-failed", format!("{name}: {e}")))
 }
@@ -535,8 +566,8 @@ tcp LISTEN 0 16 *:8443 *:*
         assert_eq!(observation.generations.len(), 2);
         let nixos = observation.nixos.unwrap();
         assert_eq!(nixos.booted, link(A, None));
-        assert_eq!(nixos.failed_units, ["nginx.service"]);
-        assert_eq!(nixos.listeners[0].port, 22);
+        assert_eq!(observation.failed_units, ["nginx.service"]);
+        assert_eq!(observation.listeners[0].port, 22);
     }
 
     #[test]
@@ -546,6 +577,8 @@ tcp LISTEN 0 16 *:8443 *:*
             ("current-source", ""),
             ("profile", "system-3-link\n"),
             ("generations", &format!("3 {B} \n")),
+            ("failed", ""),
+            ("listeners", ""),
         ]);
         let observation = parse(Class::Darwin, &text).unwrap();
         assert_eq!(observation.current, link(B, None));

@@ -154,6 +154,8 @@ mod tests {
             profile: Some(3),
             generations: vec![generation(1, A), generation(2, A), generation(3, B)],
             nixos: None,
+            failed_units: vec![],
+            listeners: vec![],
         };
         let observed = on_machine("web1", &observation, &Ref::Current).unwrap();
         assert_eq!(observed.generation, Some(2));

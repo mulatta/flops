@@ -711,6 +711,8 @@ fn status_prints_what_each_machine_reports() {
             ("current-source", ""),
             ("profile", "system-7-link\n"),
             ("generations", &format!("7 {d} \n")),
+            ("failed", ""),
+            ("listeners", ""),
         ],
     );
 
@@ -727,7 +729,7 @@ fn status_prints_what_each_machine_reports() {
         machines[0]["booted"]["reason"],
         json!("unsupported-platform")
     );
-    assert_eq!(machines[0]["failedUnits"]["value"], json!(null));
+    assert_eq!(machines[0]["failedUnits"]["value"], json!([]));
     assert_eq!(machines[1]["name"], json!("web1"));
     assert_eq!(machines[1]["booted"]["value"]["out"], json!(A));
     assert_eq!(machines[1]["current"]["value"]["source"], json!(S));
@@ -1110,7 +1112,7 @@ fn a_remote_source_missing_here_is_copied_with_batch_ssh_options() {
 }
 
 #[test]
-fn darwin_has_no_booted_system_failed_units_or_listeners() {
+fn darwin_reports_failed_jobs_and_bound_sockets() {
     let repo = Repo::new("darwin");
     repo.commit(&[("flake.nix", &flake(&[host("laptop", "darwin")]))]);
     repo.reply(
@@ -1120,6 +1122,8 @@ fn darwin_has_no_booted_system_failed_units_or_listeners() {
             ("current-source", ""),
             ("profile", "system-7-link\n"),
             ("generations", &format!("7 {A} \n")),
+            ("failed", "PID Status Label\n- 0 org.nixos.healthy\n- -9 org.nixos.worker\n- 1 com.example.job\n"),
+            ("listeners", "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nlaunchd 1 root 20u IPv6 0x0 0t0 TCP *:22 (LISTEN)\nworker 2 user 3u IPv4 0x0 0t0 UDP 127.0.0.1:42\nworker 2 user 4u IPv4 0x0 0t0 UDP *:*\nworker 2 user 5u IPv4 0x0 0t0 UDP 127.0.0.1:43->127.0.0.1:44\n"),
         ],
     );
     let (code, value) = repo.json(&["diff", "laptop", "--to", "booted"]);
@@ -1133,19 +1137,19 @@ fn darwin_has_no_booted_system_failed_units_or_listeners() {
         repo.json(&["generations", "laptop"]).1["generations"]["value"][0]["booted"],
         Value::Null
     );
-    for field in ["booted", "failedUnits", "listeners"] {
-        assert_eq!(
-            result[field]["reason"],
-            json!("unsupported-platform"),
-            "{field}"
-        );
-    }
-
-    let output = repo.flops(&["show", "laptop"]);
-    let text = String::from_utf8(output.stdout).unwrap();
-    let lines: Vec<&str> = text.lines().collect();
-    assert!(lines[0].starts_with('╭'));
-    assert!(text.contains("unsupported-platform"));
+    assert_eq!(result["booted"]["reason"], json!("unsupported-platform"));
+    assert_eq!(result["failedUnits"]["value"], json!(["org.nixos.worker"]));
+    assert_eq!(
+        result["listeners"]["value"],
+        json!([
+            {"protocol": "tcp", "address": "*", "port": 22, "owners": {"evidence": "observed", "value": [{"name":"launchd", "pid":1}]}},
+            {"protocol": "udp", "address": "127.0.0.1", "port": 42, "owners": {"evidence": "observed", "value": [{"name":"worker", "pid":2}]}}
+        ])
+    );
+    let (code, status) = repo.json(&["status", "laptop"]);
+    assert_eq!(code, 0);
+    assert_eq!(status["machines"][0]["state"], "problem");
+    assert_eq!(status["machines"][0]["failedUnits"], result["failedUnits"]);
 }
 
 #[test]

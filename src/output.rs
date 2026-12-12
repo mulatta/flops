@@ -244,7 +244,7 @@ impl MachineStatus {
                 booted: nixos(observation, |n| n.booted.clone()),
                 profile: Obtained::Known(observed(observation.profile)),
                 differs,
-                failed_units: nixos(observation, |n| n.failed_units.clone()),
+                failed_units: Obtained::Known(observed(observation.failed_units.clone())),
                 position: Obtained::Known(computed(position(observation))),
                 boot_required: nixos(observation, |n| boot_required(observation, n)),
                 state: State::Unknown,
@@ -338,8 +338,8 @@ impl ShowResult {
             booted: nixos(observation, |n| n.booted.out.clone()),
             source: observed(observation.current.source.clone()),
             profile: observed(observation.profile),
-            failed_units: nixos(observation, |n| n.failed_units.clone()),
-            listeners: nixos(observation, |n| n.listeners.clone()),
+            failed_units: Obtained::Known(observed(observation.failed_units.clone())),
+            listeners: Obtained::Known(observed(observation.listeners.clone())),
         }
     }
 }
@@ -947,9 +947,9 @@ mod tests {
             nixos: Some(Nixos {
                 booted: current.clone(),
                 boot_parts: Some(boot.iter().map(|p| p.to_string()).collect()),
-                failed_units: failed.iter().map(|u| u.to_string()).collect(),
-                listeners: vec![],
             }),
+            failed_units: failed.iter().map(|u| u.to_string()).collect(),
+            listeners: vec![],
             current,
             profile: None,
             generations: vec![],
@@ -994,6 +994,8 @@ mod tests {
             profile: None,
             generations: vec![],
             nixos: None,
+            failed_units: vec![],
+            listeners: vec![],
         };
         let gone = Error::unreachable(
             "root@gone.test: ssh: connect to host gone.test port 22: Operation timed out",

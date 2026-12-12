@@ -74,3 +74,37 @@ pub fn ss(text: &str, uid: u32) -> Result<Vec<Listener>, String> {
         })
         .collect()
 }
+
+pub fn lsof(text: &str) -> Result<Vec<Listener>, String> {
+    let mut listeners = Vec::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let invalid = || format!("unexpected lsof line '{line}'");
+        let mut fields = line.split_whitespace();
+        let name = fields.next().ok_or_else(invalid)?;
+        let pid = fields.next().ok_or_else(invalid)?;
+        if (name, pid) == ("COMMAND", "PID") {
+            continue;
+        }
+        let protocol = match fields.nth(5) {
+            Some("TCP") => Protocol::Tcp,
+            Some("UDP") => Protocol::Udp,
+            _ => return Err(invalid()),
+        };
+        let local = fields.next().ok_or_else(invalid)?;
+        if protocol == Protocol::Udp && (local.contains("->") || local.ends_with(":*")) {
+            continue;
+        }
+        let (address, port) = endpoint(local).ok_or_else(invalid)?;
+        let owner = Owner {
+            name: name.into(),
+            pid: pid.parse().map_err(|_| invalid())?,
+        };
+        listeners.push(Listener {
+            protocol,
+            address,
+            port,
+            owners: Obtained::Known(observed(vec![owner])),
+        });
+    }
+    Ok(listeners)
+}
