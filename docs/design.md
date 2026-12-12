@@ -336,11 +336,11 @@ Two observations led to this design:
   units. A prediction is therefore observed, and it is valid only for the
   machine state that it was made against.
 
-Making a plan runs `switch-to-configuration dry-activate`, which needs root on
-the machine and runs the dry-activation scripts of the target system. A plan
-is therefore not a privilege boundary. It is a review step for people and
-agents who already hold the right to deploy: the plan shows what would happen,
-and only an approved plan runs.
+SSH access to the `targetHost` account sets the privilege boundary. flops adds
+none. Every read runs with that account's rights, including root's. The
+effect tags distinguish commands that only read the target from commands
+that change it. `plan` runs the target ref's dry-activation scripts as root
+on the machine. Give it only a ref you would deploy.
 
 ## Apply confirms before it commits
 

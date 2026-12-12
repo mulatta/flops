@@ -38,7 +38,7 @@ that CI builds from git.
 | `version` | The version of flops. With `--json`, `{"version": "…"}`. | None |
 | `machines` | List each machine's name, class, system, tags, and targetHost. | None |
 | `status [HOST…] [--all] [--to REF]` | A boxed table with one row per machine: a state mark, the machine, its source, whether a reboot is required, and its failed units. With `--to`, a last column says whether the machine is `same` as `REF`, `differs`, or is `unknown`. See [Status table](#status-table). | Read |
-| `show [HOST]` | The current and booted systems, source, and profile, followed by one row per failed unit and listening socket. Only the first row of each list carries its field name. | Read |
+| `show [HOST]` | The active system, profile, failed services, and listening ports. See [Show table](#show-table). | Read |
 | `generations [HOST]` | One row per generation. The newest generation with the current or booted path carries the corresponding mark. | Read |
 | `diff [HOST…] [--all] [--from REF] --to REF` | One row per system or model change. An unchanged machine has one `same` row. | Read without `--from` |
 | `plan [HOST…] [--all] --to REF [--boot \| --test] [-o FILE]` | One row per predicted unit action. Save the selected machines together with `-o FILE`. | Runs the target's dry activation as root, and adds store paths |
@@ -98,14 +98,22 @@ input:
 ssh -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- TARGETHOST sh -s
 ```
 
-A machine whose `targetHost` is `null` runs `sh -s` locally. The commands are
-`readlink` of `/run/current-system`, `/run/booted-system`, the system profile,
-each profile generation, and the `flops/source` link inside each of those paths,
-`cat` of `flops/revision` in the same paths, a comparison of the `kernel`,
-`initrd`, and `kernel-modules` links of the booted and current systems, then
-`systemctl --failed --no-legend --plain` and `ss -tlnH`. A darwin machine runs
-only the commands for the current system, the profile, and the generations. `status` reads the selected machines in parallel.
-A machine whose `systemctl` or `ss` fails reports the error `tool-failed`.
+A machine whose `targetHost` is `null` runs `sh -s` locally. On both
+platforms, flops reads the current system, the system profile and its
+generations, and each system's `flops/source` and `flops/revision`.
+`status` reads the selected machines in parallel.
+
+On NixOS, flops also reads the booted system and compares its `kernel`,
+`initrd`, and `kernel-modules` links with the current system's links.
+It reads failed units with `systemctl --failed --no-legend --plain` and
+listening ports with `ss -tulnpH`. It reads the account's UID with `id -u`
+and interface addresses with `ip -o address show`.
+
+On nix-darwin, flops reads jobs with `launchctl list`. It reports labels
+starting with `org.nixos.` whose last exit status is nonzero. It reads TCP
+listeners and bound, unconnected UDP sockets with `lsof`, and interface
+addresses with `ifconfig`. A failed service or socket query gives the error
+`tool-failed`.
 
 flops runs `ssh` and `nix` from `PATH`, so your SSH configuration applies.
 flops resolves a machine's `flops/source` link only when it points into the Nix store,
@@ -127,7 +135,7 @@ reports that the machine does not differ without resolving its source, and
 
 | Command | NixOS | nix-darwin |
 |---|---|---|
-| `status`, `show`, `generations` | Complete | Current path, profile generations, and source only |
+| `status`, `show`, `generations` | Complete | Current system, profile generations, failed jobs, and listening ports |
 | `diff` | Complete | Complete, with an empty model except `class` |
 | `log` | Complete | Complete |
 | `plan`, `apply`, `rollback`, `verify` | Complete | Refused with exit code 2 |
@@ -181,6 +189,27 @@ is unknown and the command reports the error `unresolved`. flops evaluates
 the machine at the `attrPath` that the source's fleet records. When the source
 has no `flops.data` or does not declare the machine, flops uses the `attrPath`
 of the working tree's fleet.
+
+## Show table
+
+`current` gives the system label and short store hash. When the system records
+a build revision, the row includes `rev` and the short commit, with `-dirty`
+for an uncommitted build. NixOS shows `booted` when its store path differs
+from `current`. The `profile` row gives the generation number when known.
+Each failed unit or job gets a row.
+
+A `port` row such as `tcp/443  all  nginx` gives the protocol, port, bind
+scope, and first owning process. A wildcard bind has scope `all`. A scoped
+address shows its interface. For other addresses, flops shows the interface
+when exactly one interface has that address, or the address itself otherwise.
+IPv4 and IPv6 sockets with the same protocol, port, and scope share a row.
+When several processes own the port, `+N` counts the others. An empty owner
+means the account saw no process for that socket.
+
+Ports appear in protocol and numeric port order. Only the first `port` or
+`failed` row carries its field name. The last row, such as `local  9 ports`,
+counts protocol and port pairs bound only to loopback. Use `--json` for
+individual sockets, including loopback addresses and every reported owner.
 
 ## Status table
 

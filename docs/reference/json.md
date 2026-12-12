@@ -59,7 +59,7 @@ A value that flops could not obtain is `{ "value": null, "evidence": null,
 | `version` | `version`: the version of flops |
 | `machines` | `machines`: one object per declared machine with `name`, `class`, `system`, `tags`, and `targetHost`. |
 | `status` | `machines`: one object per machine. See [status](#status). |
-| `show` | `current`, `booted`, `source`, `profile`, `failedUnits`, `listeners`. See [show](#show). |
+| `show` | `current`, `booted`, `source`, `revision`, `profile`, `failedUnits`, `listeners`. See [show](#show). |
 | `generations` | `generations`: the observed system profile generations. See [generations](#generations). |
 | `diff` | `machines`: one comparison per selected machine. See [diff](#diff). |
 | `plan` | The plan object, see [Plan file](#plan-file) |
@@ -123,22 +123,45 @@ use. The [status table](cli.md#status-table) shows a part of it.
 | `current`, `booted` | The targets of `/run/current-system` and `/run/booted-system`: `out` is the system, `source` the target of its `flake` link, and `revision` the content of its [`flops/revision`](files.md#revision). `source` and `revision` are `null` when the system has none. |
 | `profile` | The generation that the system profile points at, or `null` when the machine has no system profile |
 | `generations` | Every system profile generation with its `out`, `source`, and `revision` |
-| `failedUnits` | The units that `systemctl --failed` lists |
+| `failedUnits` | Failed systemd units on NixOS, or `org.nixos.` launchd labels with a nonzero status on nix-darwin |
 | `bootParts` | The parts among `kernel`, `initrd`, and `kernel-modules` that differ between the booted and current systems |
 | `bootRequired` | `true` when `bootParts` is not empty |
 | `position` | Where the commit in `current.revision` sits against `ref`. `place` is `onRef` with `behind`, `notOnRef`, `notInCheckout`, or `unknown` with a `reason`: `no-revision`, `not-a-git-checkout`, `no-reference`, or `git-failed`. For a dirty tree, `rev` is the commit under it and `dirty` is `true`. `committed` is the commit time in seconds since the epoch, read from the checkout, or `null` when the checkout lacks the commit. |
 | `differs` | `null` without `--to`. With `--to`, `true` when `current` and `REF` are not equal modulo source, and `false` without resolving the source when `current` is the out path of `REF`. The reason is `unresolved` when `current` or `REF` could not be resolved through its revision or source link. |
 
-On a darwin machine, `booted`, `failedUnits`, `bootParts`, and `bootRequired`
+On a darwin machine, `booted`, `bootParts`, and `bootRequired`
 have the reason `unsupported-platform`.
 
 ### `show`
 
 `profile` and `failedUnits` mean what they mean in [status](#status).
-`current` and `booted` are paths here, and `source` is the target of the
-`flops/source` link in `current`. The observed `listeners` list holds the local address
-and port of each listening TCP socket. On Darwin, `booted`, `failedUnits`,
-and `listeners` have the reason `unsupported-platform`.
+`current` and `booted` are store paths. On nix-darwin, `booted` has the
+reason `unsupported-platform`. The current system supplies `source` through
+its `flops/source` link and `revision` through its `flops/revision` file.
+Each has an observed value of `null` when absent.
+
+`listeners.value` contains one entry per socket record, including loopback
+addresses, repeated ports, and separate IPv4 and IPv6 records. For example:
+
+```json
+{
+  "protocol": "tcp",
+  "address": "192.0.2.1",
+  "interface": "net0",
+  "port": 443,
+  "owners": {
+    "value": [{ "name": "web", "pid": 7 }],
+    "evidence": "observed"
+  }
+}
+```
+
+`protocol` is `tcp` or `udp`. `address` preserves the spelling in the socket
+listing, including any interface suffix. The optional `interface` names the
+bound interface when known. Each owner has a command name and numeric PID.
+An observed empty array means the listing named no owner. When a non-root
+Linux account sees a socket without process information, `owners` is
+`{"value": null, "evidence": null, "reason": "needs-root"}`.
 
 ### `generations`
 
