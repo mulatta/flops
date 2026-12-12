@@ -8,76 +8,76 @@ See [Service module](../reference/service.md) for the option definitions.
 ## Receive targets on the server
 
 1. Create `services/monitoring/default.nix`. Declare the fields of one
-	scrape target in `interfaces.scrape-target.type`.
+   scrape target in `interfaces.scrape-target.type`.
 
-	```nix
-	{
-		_class = "flops.service";
+   ```nix
+   {
+     _class = "flops.service";
 
-		manifest = {
-			name = "monitoring";
-			description = "Collect metrics from every agent on one server.";
-			constraints.roles.server = {
-				min = 1;
-				max = 1;
-			};
-		};
+     manifest = {
+       name = "monitoring";
+       description = "Collect metrics from every agent on one server.";
+       constraints.roles.server = {
+         min = 1;
+         max = 1;
+       };
+     };
 
-		interfaces.scrape-target.type =
-			{ lib, ... }:
-			{
-				options.port = lib.mkOption { type = lib.types.port; };
-			};
+     interfaces.scrape-target.type =
+       { lib, ... }:
+       {
+         options.port = lib.mkOption { type = lib.types.port; };
+       };
 
-		roles.server = {
-			description = "Scrape every agent.";
-			interface =
-				{ lib, ... }:
-				{
-					options.retention = lib.mkOption {
-						type = lib.types.str;
-						default = "30d";
-					};
-				};
-			perInstance =
-				{ interfaces, settings, ... }:
-				{
-					nixosModule = import ./server.nix {
-						agents = builtins.attrValues interfaces.scrape-target;
-						inherit (settings) retention;
-					};
-				};
-		};
-	}
-	```
+     roles.server = {
+       description = "Scrape every agent.";
+       interface =
+         { lib, ... }:
+         {
+           options.retention = lib.mkOption {
+             type = lib.types.str;
+             default = "30d";
+           };
+         };
+       perInstance =
+         { interfaces, settings, ... }:
+         {
+           nixosModule = import ./server.nix {
+             agents = builtins.attrValues interfaces.scrape-target;
+             inherit (settings) retention;
+           };
+         };
+     };
+   }
+   ```
 
-	`_class = "flops.service"` is required. Without it, evaluation fails.
+   `_class = "flops.service"` is required. Without it, evaluation fails.
 
 2. Create `services/monitoring/server.nix`. Use `from.machine` and
-	`value.port` from each target.
+   `value.port` from each target.
 
-	```nix
-	{ agents, retention }:
-	{ inventory, ... }:
-	let
-		inherit (inventory.networks.metrics) domain;
-		target = agent: "${agent.from.machine}.${domain}:${toString agent.value.port}";
-	in
-	{
-		services.prometheus = {
-			enable = true;
-			retentionTime = retention;
-			scrapeConfigs = [
-				{
-					job_name = "node";
-					static_configs = [
-						{ targets = map target agents; }
-					];
-				}
-			];
-		};
-	}
-	```
+   ```nix
+   { agents, retention }:
+   { inventory, ... }:
+   let
+     inherit (inventory.networks.metrics) domain;
+     target = agent: "${agent.from.machine}.${domain}:${toString agent.value.port}";
+   in
+   {
+     services.prometheus = {
+       enable = true;
+       retentionTime = retention;
+       scrapeConfigs = [
+         {
+           job_name = "node";
+           static_configs = [
+             { targets = map target agents; }
+           ];
+         }
+       ];
+     };
+   }
+   ```
 
 ## Publish a target from each agent
 
@@ -87,39 +87,39 @@ machine name so that two agents send distinct targets.
 
 ```nix
 {
-	_class = "flops.service";
-	manifest.name = "agent";
+  _class = "flops.service";
+  manifest.name = "agent";
 
-	roles.agent = {
-		interface =
-			{ lib, ... }:
-			{
-				options.port = lib.mkOption {
-					type = lib.types.port;
-					default = 9100;
-				};
-			};
-		exports =
-			{ machine, settings, ... }:
-			{
-				scrape-target.${machine.name}.value.port = settings.port;
-			};
-		perInstance =
-			{ settings, ... }:
-			{
-				nixosModule =
-					{ inventory, ... }:
-					{
-						services.prometheus.exporters.node = {
-							enable = true;
-							inherit (settings) port;
-						};
-						networking.firewall.interfaces.${inventory.networks.metrics.interface}.allowedTCPPorts = [
-							settings.port
-						];
-					};
-			};
-	};
+  roles.agent = {
+    interface =
+      { lib, ... }:
+      {
+        options.port = lib.mkOption {
+          type = lib.types.port;
+          default = 9100;
+        };
+      };
+    exports =
+      { machine, settings, ... }:
+      {
+        scrape-target.${machine.name}.value.port = settings.port;
+      };
+    perInstance =
+      { settings, ... }:
+      {
+        nixosModule =
+          { inventory, ... }:
+          {
+            services.prometheus.exporters.node = {
+              enable = true;
+              inherit (settings) port;
+            };
+            networking.firewall.interfaces.${inventory.networks.metrics.interface}.allowedTCPPorts = [
+              settings.port
+            ];
+          };
+      };
+  };
 }
 ```
 
@@ -139,36 +139,36 @@ to the corresponding module.
 
 ```nix
 {
-	tags.server = "Runs services that other machines use.";
+  tags.server = "Runs services that other machines use.";
 
-	machines.web1 = {
-		system = "x86_64-linux";
-		tags = [ "server" ];
-		modules = [ ./machines/web1 ];
-	};
+  machines.web1 = {
+    system = "x86_64-linux";
+    tags = [ "server" ];
+    modules = [ ./machines/web1 ];
+  };
 
-	machines.web2 = {
-		system = "x86_64-linux";
-		modules = [ ./machines/web2 ];
-	};
+  machines.web2 = {
+    system = "x86_64-linux";
+    modules = [ ./machines/web2 ];
+  };
 
-	networks.metrics = {
-		interface = "wg0";
-		domain = "metrics.example";
-		members.web1.ipv4 = "192.0.2.1";
-		members.web2.ipv4 = "192.0.2.2";
-	};
+  networks.metrics = {
+    interface = "wg0";
+    domain = "metrics.example";
+    members.web1.ipv4 = "192.0.2.1";
+    members.web2.ipv4 = "192.0.2.2";
+  };
 
-	instances.monitoring = {
-		service = ./services/monitoring;
-		roles.server.machines.web1.settings.retention = "90d";
-	};
+  instances.monitoring = {
+    service = ./services/monitoring;
+    roles.server.machines.web1.settings.retention = "90d";
+  };
 
-	instances.nodes = {
-		service = ./services/agent;
-		roles.agent.tags = [ "nixos" ];
-		roles.agent.machines.web2.settings.port = 9200;
-	};
+  instances.nodes = {
+    service = ./services/agent;
+    roles.agent.tags = [ "nixos" ];
+    roles.agent.machines.web2.settings.port = 9200;
+  };
 }
 ```
 
@@ -184,7 +184,7 @@ To leave a machine out of a role that selects by tag, add it to `exclude`:
 
 ```nix
 {
-	instances.nodes.roles.agent.exclude = [ "web2" ];
+  instances.nodes.roles.agent.exclude = [ "web2" ];
 }
 ```
 
@@ -196,10 +196,10 @@ and override the role's value for each option they set:
 
 ```nix
 {
-	instances.monitoring.roles.server = {
-		settings.retention = "30d";
-		machines.web1.settings.retention = "90d";
-	};
+  instances.monitoring.roles.server = {
+    settings.retention = "30d";
+    machines.web1.settings.retention = "90d";
+  };
 }
 ```
 

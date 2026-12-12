@@ -9,47 +9,47 @@ A service module has `_class = "flops.service"`.
 
 ```nix
 {
-	_class = "flops.service";
+  _class = "flops.service";
 
-	manifest = {
-		name = "monitoring";
-		description = "Collect metrics from every agent on one server.";
-		constraints.roles.server = {
-			min = 1;
-			max = 1;
-		};
-	};
+  manifest = {
+    name = "monitoring";
+    description = "Collect metrics from every agent on one server.";
+    constraints.roles.server = {
+      min = 1;
+      max = 1;
+    };
+  };
 
-	roles.server = {
-		description = "Scrape every agent.";
-		interface =
-			{ lib, ... }:
-			{
-				options.retention = lib.mkOption {
-					type = lib.types.str;
-					default = "30d";
-				};
-			};
-		perInstance =
-			{ roles, settings, ... }:
-			{
-				nixosModule = import ./server.nix {
-					agents = builtins.attrNames roles.agent.machines;
-					inherit (settings) retention;
-				};
-			};
-	};
+  roles.server = {
+    description = "Scrape every agent.";
+    interface =
+      { lib, ... }:
+      {
+        options.retention = lib.mkOption {
+          type = lib.types.str;
+          default = "30d";
+        };
+      };
+    perInstance =
+      { roles, settings, ... }:
+      {
+        nixosModule = import ./server.nix {
+          agents = builtins.attrNames roles.agent.machines;
+          inherit (settings) retention;
+        };
+      };
+  };
 
-	roles.agent = {
-		description = "Expose metrics to the server.";
-		perInstance =
-			{ roles, ... }:
-			{
-				nixosModule = import ./agent.nix {
-					servers = builtins.attrNames roles.server.machines;
-				};
-			};
-	};
+  roles.agent = {
+    description = "Expose metrics to the server.";
+    perInstance =
+      { roles, ... }:
+      {
+        nixosModule = import ./agent.nix {
+          servers = builtins.attrNames roles.server.machines;
+        };
+      };
+  };
 }
 ```
 
@@ -116,15 +116,15 @@ Return an attribute set keyed by interface name and then by key.
 
 ```nix
 {
-	roles.agent.exports =
-		{ machine, settings, ... }:
-		{
-			scrape-target.${machine.name} = {
-				value.port = settings.port;
-				to = "monitoring";
-			};
-			local.port = settings.port;
-		};
+  roles.agent.exports =
+    { machine, settings, ... }:
+    {
+      scrape-target.${machine.name} = {
+        value.port = settings.port;
+        to = "monitoring";
+      };
+      local.port = settings.port;
+    };
 }
 ```
 

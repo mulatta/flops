@@ -13,18 +13,21 @@ into its clan configuration. In a flake-parts flake with clan's flake module,
 
 ```nix
 {
-	inputs.flops.url = "github:mulatta/flops";
-	inputs.flops.inputs.nixpkgs.follows = "nixpkgs";
+  inputs.flops.url = "github:mulatta/flops";
+  inputs.flops.inputs.nixpkgs.follows = "nixpkgs";
 
-	outputs = inputs@{ flake-parts, ... }:
-		flake-parts.lib.mkFlake { inherit inputs; } {
-			imports = [
-				inputs.clan-core.flakeModules.default
-				inputs.flops.flakeModules.default
-			];
-			flops.inventory.imports = [ ./flops.nix ];
-			clan.machines = builtins.mapAttrs (_: module: { imports = [ module ]; }) inputs.self.flops.externalModules;
-		};
+  outputs =
+    inputs@{ flake-parts, ... }:
+    flake-parts.lib.mkFlake { inherit inputs; } {
+      imports = [
+        inputs.clan-core.flakeModules.default
+        inputs.flops.flakeModules.default
+      ];
+      flops.inventory.imports = [ ./flops.nix ];
+      clan.machines = builtins.mapAttrs (_: module: {
+        imports = [ module ];
+      }) inputs.self.flops.externalModules;
+    };
 }
 ```
 
@@ -32,11 +35,11 @@ into its clan configuration. In a flake-parts flake with clan's flake module,
 
 ```nix
 {
-	machines.web1 = {
-		system = "x86_64-linux";
-		targetHost = "root@web1.example";
-		external = true;
-	};
+  machines.web1 = {
+    system = "x86_64-linux";
+    targetHost = "root@web1.example";
+    external = true;
+  };
 }
 ```
 
@@ -77,16 +80,16 @@ For example, this clan role:
 
 ```nix
 {
-	_class = "clan.service";
-	manifest.constraints.roles.server = {
-		minMachines = 1;
-		maxMachines = 1;
-	};
-	roles.server.perInstance =
-		{ roles, ... }:
-		{
-			nixosModule = import ./server { agents = builtins.attrNames roles.agent.machines; };
-		};
+  _class = "clan.service";
+  manifest.constraints.roles.server = {
+    minMachines = 1;
+    maxMachines = 1;
+  };
+  roles.server.perInstance =
+    { roles, ... }:
+    {
+      nixosModule = import ./server { agents = builtins.attrNames roles.agent.machines; };
+    };
 }
 ```
 
@@ -94,35 +97,35 @@ becomes this flops role:
 
 ```nix
 {
-	_class = "flops.service";
-	manifest.constraints.roles.server = {
-		min = 1;
-		max = 1;
-	};
-	roles.server.perInstance =
-		{ roles, ... }:
-		{
-			nixosModule = import ./server { agents = builtins.attrNames roles.agent.machines; };
-		};
+  _class = "flops.service";
+  manifest.constraints.roles.server = {
+    min = 1;
+    max = 1;
+  };
+  roles.server.perInstance =
+    { roles, ... }:
+    {
+      nixosModule = import ./server { agents = builtins.attrNames roles.agent.machines; };
+    };
 }
 ```
 
 ## Move the instance
 
 1. Remove the instance from `clan.inventory.instances`, and remove the
-	module from `clan.modules`.
+   module from `clan.modules`.
 2. Declare `instances.<name>` in `flops.nix`. Use these fields in the instance.
 
-	| clan inventory | flops inventory |
-	|---|---|
-	| `module.name`, `module.input` | `service = ./services/<name>;` |
-	| `roles.<role>.machines.<machine>.settings` | The same |
-	| `roles.<role>.settings` | The same, at the priority of `lib.mkDefault`. See [Settings](#settings). |
-	| `roles.<role>.tags.<tag> = { };` | `roles.<role>.tags = [ "<tag>" ];` |
-	| `roles.<role>.extraModules` | Not supported. Add the module to the service or to `machines.<machine>.modules`. |
+   | clan inventory | flops inventory |
+   |---|---|
+   | `module.name`, `module.input` | `service = ./services/<name>;` |
+   | `roles.<role>.machines.<machine>.settings` | The same |
+   | `roles.<role>.settings` | The same, at the priority of `lib.mkDefault`. See [Settings](#settings). |
+   | `roles.<role>.tags.<tag> = { };` | `roles.<role>.tags = [ "<tag>" ];` |
+   | `roles.<role>.extraModules` | Not supported. Add the module to the service or to `machines.<machine>.modules`. |
 
 3. Declare every tag that the instance uses in `flops.nix`. The built-in tags
-	`all`, `nixos`, and `darwin` need no declaration.
+   `all`, `nixos`, and `darwin` need no declaration.
 
 ## Replace computed tags
 
@@ -131,11 +134,11 @@ built-in or declared tag plus `exclude`. For example, this clan tag:
 
 ```nix
 {
-	clan.inventory.tags =
-		{ config, ... }:
-		{
-			monitored = builtins.filter (name: name != "old") config.nixos;
-		};
+  clan.inventory.tags =
+    { config, ... }:
+    {
+      monitored = builtins.filter (name: name != "old") config.nixos;
+    };
 }
 ```
 
@@ -143,10 +146,10 @@ becomes `exclude` on the role:
 
 ```nix
 {
-	instances.monitoring.roles.agent = {
-		tags = [ "nixos" ];
-		exclude = [ "old" ];
-	};
+  instances.monitoring.roles.agent = {
+    tags = [ "nixos" ];
+    exclude = [ "old" ];
+  };
 }
 ```
 
@@ -190,30 +193,30 @@ equal modulo source when the source link is on. The rule is in
 Otherwise, read the difference with `nix-diff`. Two causes are known:
 
 - A setting that clan merged and flops replaced. The service's configuration
-	changed. Restate the setting per machine.
+  changed. Restate the setting per machine.
 - The order of a list option, such as `systemd.tmpfiles.rules`. flops adds
-	the service's modules where the machine imports
-	`flops.externalModules.<machine>`, and clan added them at another place in
-	the module list, so the definitions of a list merge in another order. The
-	generated file then has the same lines in another order. `nix-diff`
-	names the derivation that differs, for example `nixos-tmpfiles.d`.
-	Compare the sorted text of its two versions:
+  the service's modules where the machine imports
+  `flops.externalModules.<machine>`, and clan added them at another place in
+  the module list, so the definitions of a list merge in another order. The
+  generated file then has the same lines in another order. `nix-diff`
+  names the derivation that differs, for example `nixos-tmpfiles.d`.
+  Compare the sorted text of its two versions:
 
-	```console
-	$ nix-diff --line-oriented "$before" "$after" | grep -o '/nix/store/[^ ]*-nixos-tmpfiles.d.drv'
-	/nix/store/…-nixos-tmpfiles.d.drv
-	/nix/store/…-nixos-tmpfiles.d.drv
-	$ old=/nix/store/…-nixos-tmpfiles.d.drv
-	$ new=/nix/store/…-nixos-tmpfiles.d.drv
-	$ nix derivation show "$old" | jq -er '.derivations[].structuredAttrs.text' > old.txt
-	$ nix derivation show "$new" | jq -er '.derivations[].structuredAttrs.text' > new.txt
-	$ diff <(sort old.txt) <(sort new.txt) && echo same lines
-	same lines
-	```
+  ```console
+  $ nix-diff --line-oriented "$before" "$after" | grep -o '/nix/store/[^ ]*-nixos-tmpfiles.d.drv'
+  /nix/store/…-nixos-tmpfiles.d.drv
+  /nix/store/…-nixos-tmpfiles.d.drv
+  $ old=/nix/store/…-nixos-tmpfiles.d.drv
+  $ new=/nix/store/…-nixos-tmpfiles.d.drv
+  $ nix derivation show "$old" | jq -er '.derivations[].structuredAttrs.text' > old.txt
+  $ nix derivation show "$new" | jq -er '.derivations[].structuredAttrs.text' > new.txt
+  $ diff <(sort old.txt) <(sort new.txt) && echo same lines
+  same lines
+  ```
 
-	`jq -e` fails when the derivation has no `text`, so an empty file cannot
-	pass as equal.
+  `jq -e` fails when the derivation has no `text`, so an empty file cannot
+  pass as equal.
 
-	When the sorted lines on both sides are equal, the move changed only the
-	order. The changed file still changes the restart trigger of
-	`systemd-tmpfiles-resetup.service`.
+  When the sorted lines on both sides are equal, the move changed only the
+  order. The changed file still changes the restart trigger of
+  `systemd-tmpfiles-resetup.service`.

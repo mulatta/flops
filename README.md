@@ -12,14 +12,14 @@ from its `system`.
 
 ```nix
 {
-	tags.server = "Runs services that other machines use.";
+  tags.server = "Runs services that other machines use.";
 
-	machines.web1 = {
-		system = "x86_64-linux";
-		targetHost = "root@web1.example";
-		tags = [ "server" ];
-		modules = [ ./machines/web1 ];
-	};
+  machines.web1 = {
+    system = "x86_64-linux";
+    targetHost = "root@web1.example";
+    tags = [ "server" ];
+    modules = [ ./machines/web1 ];
+  };
 }
 ```
 
@@ -27,14 +27,15 @@ Import the file with `flops.inventory` in `flake.nix`.
 
 ```nix
 {
-	inputs.flops.url = "github:mulatta/flops";
-	inputs.flops.inputs.nixpkgs.follows = "nixpkgs";
+  inputs.flops.url = "github:mulatta/flops";
+  inputs.flops.inputs.nixpkgs.follows = "nixpkgs";
 
-	outputs = inputs@{ flake-parts, ... }:
-		flake-parts.lib.mkFlake { inherit inputs; } {
-			imports = [ inputs.flops.flakeModules.default ];
-			flops.inventory.imports = [ ./flops.nix ];
-		};
+  outputs =
+    inputs@{ flake-parts, ... }:
+    flake-parts.lib.mkFlake { inherit inputs; } {
+      imports = [ inputs.flops.flakeModules.default ];
+      flops.inventory.imports = [ ./flops.nix ];
+    };
 }
 ```
 

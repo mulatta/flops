@@ -15,8 +15,8 @@ Add flops to the flake's inputs first:
 
 ```nix
 {
-	inputs.flops.url = "github:mulatta/flops";
-	inputs.flops.inputs.nixpkgs.follows = "nixpkgs";
+  inputs.flops.url = "github:mulatta/flops";
+  inputs.flops.inputs.nixpkgs.follows = "nixpkgs";
 }
 ```
 
@@ -24,11 +24,12 @@ With flake-parts:
 
 ```nix
 {
-	outputs = inputs@{ flake-parts, ... }:
-		flake-parts.lib.mkFlake { inherit inputs; } {
-			imports = [ inputs.flops.flakeModules.default ];
-			flops.inventory.imports = [ ./flops.nix ];
-		};
+  outputs =
+    inputs@{ flake-parts, ... }:
+    flake-parts.lib.mkFlake { inherit inputs; } {
+      imports = [ inputs.flops.flakeModules.default ];
+      flops.inventory.imports = [ ./flops.nix ];
+    };
 }
 ```
 
@@ -41,11 +42,12 @@ Without flake-parts:
 
 ```nix
 {
-	outputs = inputs:
-		inputs.flops.lib.inventory {
-			inherit inputs;
-			modules = [ ./flops.nix ];
-		};
+  outputs =
+    inputs:
+    inputs.flops.lib.inventory {
+      inherit inputs;
+      modules = [ ./flops.nix ];
+    };
 }
 ```
 
@@ -68,25 +70,25 @@ as a module argument.
 
 ```nix
 {
-	tags.server = "Runs services that other machines use.";
+  tags.server = "Runs services that other machines use.";
 
-	machines.web1 = {
-		system = "x86_64-linux";
-		targetHost = "root@web1.example";
-		tags = [ "server" ];
-		modules = [ ./machines/web1 ];
-	};
+  machines.web1 = {
+    system = "x86_64-linux";
+    targetHost = "root@web1.example";
+    tags = [ "server" ];
+    modules = [ ./machines/web1 ];
+  };
 
-	machines.laptop = {
-		system = "aarch64-darwin";
-		modules = [ ./machines/laptop ];
-	};
+  machines.laptop = {
+    system = "aarch64-darwin";
+    modules = [ ./machines/laptop ];
+  };
 
-	instances.monitoring = {
-		service = ./services/monitoring;
-		roles.server.machines.web1 = { };
-		roles.agent.tags = [ "nixos" ];
-	};
+  instances.monitoring = {
+    service = ./services/monitoring;
+    roles.server.machines.web1 = { };
+    roles.agent.tags = [ "nixos" ];
+  };
 }
 ```
 
@@ -122,11 +124,11 @@ that package set, so cross-compiling a machine needs a package set for it.
 ```nix
 { inputs, ... }:
 {
-	pkgs.x86_64-linux = import inputs.nixpkgs {
-		system = "x86_64-linux";
-		overlays = [ ./overlay.nix ];
-	};
-	pkgs.aarch64-darwin = inputs.nixpkgs.legacyPackages.aarch64-darwin;
+  pkgs.x86_64-linux = import inputs.nixpkgs {
+    system = "x86_64-linux";
+    overlays = [ ./overlay.nix ];
+  };
+  pkgs.aarch64-darwin = inputs.nixpkgs.legacyPackages.aarch64-darwin;
 }
 ```
 
@@ -158,34 +160,34 @@ Here `web1` gets `root@web1.example`, and `web2` overrides the default.
 ```nix
 { config, lib, ... }:
 {
-	options.machines = lib.mkOption {
-		type = lib.types.attrsOf (
-			lib.types.submodule (
-				{ name, ... }:
-				{
-					options.owner = lib.mkOption { type = lib.types.str; };
-					config.targetHost = lib.mkDefault "root@${name}.example";
-				}
-			)
-		);
-	};
+  options.machines = lib.mkOption {
+    type = lib.types.attrsOf (
+      lib.types.submodule (
+        { name, ... }:
+        {
+          options.owner = lib.mkOption { type = lib.types.str; };
+          config.targetHost = lib.mkDefault "root@${name}.example";
+        }
+      )
+    );
+  };
 
-	config.machines.web1 = {
-		system = "x86_64-linux";
-		owner = "ops";
-	};
-	config.machines.web2 = {
-		system = "x86_64-linux";
-		owner = "ops";
-		targetHost = "root@backup.example";
-	};
-	config.assertions = [
-		{
-			name = "web-owners";
-			assertion = config.machines.web1.owner == config.machines.web2.owner;
-			message = "Both web servers must have the same owner.";
-		}
-	];
+  config.machines.web1 = {
+    system = "x86_64-linux";
+    owner = "ops";
+  };
+  config.machines.web2 = {
+    system = "x86_64-linux";
+    owner = "ops";
+    targetHost = "root@backup.example";
+  };
+  config.assertions = [
+    {
+      name = "web-owners";
+      assertion = config.machines.web1.owner == config.machines.web2.owner;
+      message = "Both web servers must have the same owner.";
+    }
+  ];
 }
 ```
 
@@ -259,15 +261,15 @@ module can read the merged declaration through `config`.
 ```nix
 { config, lib, ... }:
 {
-	assertions = [
-		{
-			name = "retired-monitored";
-			assertion = lib.all
-				(machine: !(lib.elem "retired" machine.tags && lib.elem "monitored" machine.tags))
-				(lib.attrValues config.machines);
-			message = "Remove retired machines from monitoring.";
-		}
-	];
+  assertions = [
+    {
+      name = "retired-monitored";
+      assertion = lib.all (
+        machine: !(lib.elem "retired" machine.tags && lib.elem "monitored" machine.tags)
+      ) (lib.attrValues config.machines);
+      message = "Remove retired machines from monitoring.";
+    }
+  ];
 }
 ```
 

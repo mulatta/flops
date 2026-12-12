@@ -151,7 +151,7 @@ imports `flops.externalModules.<machine>`, receives the module argument
 ```nix
 { inventory, ... }:
 {
-	networking.hostName = inventory.machine;
+  networking.hostName = inventory.machine;
 }
 ```
 
