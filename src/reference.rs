@@ -19,10 +19,9 @@ pub fn in_store(path: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ref {
     Rev(String),
-    WorkTree,
+    PullRequest(u64),
     StorePath(String),
-    Current,
-    Booted,
+    Live,
     Generation(u32),
 }
 
@@ -46,29 +45,29 @@ impl FromStr for Ref {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let invalid = || ParseError(format!("invalid reference '{s}'"));
-        match s {
-            "" => Err(invalid()),
-            "wt" => Ok(Ref::WorkTree),
-            "current" => Ok(Ref::Current),
-            "booted" => Ok(Ref::Booted),
-            _ => {
-                if let Some(n) = s.strip_prefix("gen:") {
-                    n.parse().map(Ref::Generation).map_err(|_| invalid())
-                } else if let Some(name) = s
-                    .strip_prefix(&*store_dir().to_string_lossy())
-                    .and_then(|rest| rest.strip_prefix('/'))
-                {
-                    match name.is_empty() || name.contains('/') {
-                        true => Err(invalid()),
-                        false => Ok(Ref::StorePath(s.to_string())),
-                    }
-                } else if s.starts_with('/') {
-                    Err(invalid())
-                } else {
-                    Ok(Ref::Rev(s.to_string()))
-                }
-            }
+        if s.is_empty() {
+            return Err(invalid());
         }
+        if let Some(n) = s.strip_prefix('#') {
+            if !n.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(invalid());
+            }
+            return n.parse().map(Ref::PullRequest).map_err(|_| invalid());
+        }
+        if let Some(n) = s.strip_prefix("gen:") {
+            if !n.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(invalid());
+            }
+            return n.parse().map(Ref::Generation).map_err(|_| invalid());
+        }
+        if s.starts_with('/') {
+            return if in_store(s) && !s.ends_with('/') {
+                Ok(Ref::StorePath(s.to_string()))
+            } else {
+                Err(invalid())
+            };
+        }
+        Ok(Ref::Rev(s.to_string()))
     }
 }
 
@@ -76,10 +75,9 @@ impl fmt::Display for Ref {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Ref::Rev(rev) => f.write_str(rev),
-            Ref::WorkTree => f.write_str("wt"),
+            Ref::PullRequest(n) => write!(f, "#{n}"),
             Ref::StorePath(path) => f.write_str(path),
-            Ref::Current => f.write_str("current"),
-            Ref::Booted => f.write_str("booted"),
+            Ref::Live => f.write_str("live"),
             Ref::Generation(n) => write!(f, "gen:{n}"),
         }
     }
@@ -110,15 +108,13 @@ mod tests {
                 "3f2a9c1e5b7d4a6f8e0c2b4d6f8a0c2e4b6d8f0a",
                 Ref::Rev("3f2a9c1e5b7d4a6f8e0c2b4d6f8a0c2e4b6d8f0a".into()),
             ),
-            ("wt", Ref::WorkTree),
+            ("#42", Ref::PullRequest(42)),
             (
                 "/nix/store/00000000000000000000000000000000-nixos-system-web1",
                 Ref::StorePath(
                     "/nix/store/00000000000000000000000000000000-nixos-system-web1".into(),
                 ),
             ),
-            ("current", Ref::Current),
-            ("booted", Ref::Booted),
             ("gen:41", Ref::Generation(41)),
         ];
         for (text, expected) in cases {
@@ -128,7 +124,19 @@ mod tests {
 
     #[test]
     fn malformed_forms_are_rejected() {
-        for text in ["", "gen:", "gen:x", "gen:-1", "/nix/store/", "/etc/passwd"] {
+        for text in [
+            "",
+            "#",
+            "#-1",
+            "#+1",
+            "#1/head",
+            "gen:+1",
+            "gen:",
+            "gen:x",
+            "gen:-1",
+            "/nix/store/",
+            "/etc/passwd",
+        ] {
             assert!(text.parse::<Ref>().is_err(), "{text:?} parsed");
         }
     }

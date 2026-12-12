@@ -1,9 +1,9 @@
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use lexopt::prelude::*;
 
 use crate::output::Error;
-use crate::plan::Mode;
 use crate::reference::{Ref, Selector};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -45,12 +45,19 @@ pub enum Command {
     Plan {
         target: Target,
         to: Ref,
-        mode: Mode,
-        output: Option<PathBuf>,
+    },
+    Deploy {
+        target: Target,
+        action: Action,
+        timeout: NonZeroU32,
     },
 }
 
-const PLANNED: &[&str] = &["apply", "rollback", "verify", "log"];
+#[derive(Debug, PartialEq, Eq)]
+pub enum Action {
+    Revision { to: Ref, test: bool },
+    Rollback,
+}
 
 #[derive(Debug)]
 pub struct Rejected {
@@ -75,12 +82,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
     let mut flake = PathBuf::from(".");
     let (mut impure, mut json, mut verbose) = (false, false, false);
     let mut all = false;
+    let mut test = false;
+    let mut timeout = None;
     let mut eval_batch = 6;
     let mut command: Option<String> = None;
     let mut positionals: Vec<String> = Vec::new();
     let (mut from, mut to): (Option<Ref>, Option<Ref>) = (None, None);
-    let mut modes: Vec<Mode> = Vec::new();
-    let mut output: Option<PathBuf> = None;
     let reference = |parser: &mut lexopt::Parser| -> Result<Ref, Error> {
         let text = parser.value().map_err(usage)?.string().map_err(usage)?;
         text.parse()
@@ -90,6 +97,18 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
         match arg {
             Long("flake") => flake = parser.value().map_err(usage)?.into(),
             Long("all") => all = true,
+            Long("test") => test = true,
+            Long("confirm-timeout") => {
+                timeout = Some(
+                    parser
+                        .value()
+                        .map_err(usage)?
+                        .parse::<NonZeroU32>()
+                        .map_err(|_| {
+                            Error::usage("--confirm-timeout requires a positive number of seconds")
+                        })?,
+                );
+            }
             Long("json") => json = true,
             Long("impure") => impure = true,
             Long("eval-batch") => {
@@ -105,9 +124,6 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
             Long("version") => command = Some("version".into()),
             Long("from") => from = Some(reference(&mut parser)?),
             Long("to") => to = Some(reference(&mut parser)?),
-            Long("boot") => modes.push(Mode::Boot),
-            Long("test") => modes.push(Mode::Test),
-            Short('o') => output = Some(parser.value().map_err(usage)?.into()),
             Value(value) => {
                 let value = value.string().map_err(usage)?;
                 match command {
@@ -118,7 +134,6 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
             other => return Err(usage(other.unexpected())),
         }
     }
-    let required = || to.clone().ok_or_else(|| Error::usage("--to is required"));
     let selectors = || -> Result<Vec<Selector>, Error> {
         positionals
             .iter()
@@ -128,8 +143,27 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
             })
             .collect()
     };
-    if all && !matches!(command.as_deref(), Some("status" | "diff" | "plan")) {
-        return Err(Error::usage("--all applies to status, diff and plan"));
+    if timeout.is_some() && !matches!(command.as_deref(), Some("apply" | "rollback")) {
+        return Err(Error::usage(
+            "--confirm-timeout applies to apply and rollback",
+        ));
+    }
+    let timeout = timeout.unwrap_or(NonZeroU32::new(60).unwrap());
+    if test && command.as_deref() != Some("apply") {
+        return Err(Error::usage("--test applies to apply"));
+    }
+    if from.is_some() && command.as_deref() != Some("diff") {
+        return Err(Error::usage("--from applies to diff"));
+    }
+    if all
+        && !matches!(
+            command.as_deref(),
+            Some("status" | "diff" | "plan" | "apply")
+        )
+    {
+        return Err(Error::usage(
+            "--all applies to status, diff, plan and apply",
+        ));
     }
     let target = || match (all, positionals.is_empty()) {
         (true, false) => Err(Error::usage("choose either HOST or --all")),
@@ -137,28 +171,17 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
         (false, true) => Ok(Target::Here),
         (false, false) => Ok(Target::Hosts(selectors()?)),
     };
+    let head = || Ref::Rev("HEAD".into());
     let command = match command.as_deref() {
         None | Some("help") => Command::Help,
         Some("version") => Command::Version,
         Some("machines") if positionals.is_empty() => Command::Machines,
         Some("machines") => return Err(Error::usage("machines takes no HOST")),
-        Some("diff") => {
-            let to = required()?;
-            if let Some(start) = &from {
-                for reference in [start, &to] {
-                    if matches!(reference, Ref::Current | Ref::Booted | Ref::Generation(_)) {
-                        return Err(Error::usage(format!(
-                            "diff with --from requires local references; '{reference}' needs a machine"
-                        )));
-                    }
-                }
-            }
-            Command::Diff {
-                target: target()?,
-                from: from.unwrap_or(Ref::Current),
-                to,
-            }
-        }
+        Some("diff") => Command::Diff {
+            target: target()?,
+            from: from.unwrap_or(Ref::Live),
+            to: to.unwrap_or_else(head),
+        },
         Some("status") if to.is_some() => {
             return Err(Error::usage(
                 "status does not take --to. Use diff --to REF to compare systems",
@@ -171,17 +194,32 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
             [] | [_] => Command::Show { target: target()? },
             _ => return Err(Error::usage("show takes one HOST")),
         },
-        Some("plan") => match &modes[..] {
-            [] | [_] => Command::Plan {
-                target: target()?,
-                to: required()?,
-                mode: modes.first().copied().unwrap_or(Mode::Switch),
-                output,
-            },
-            _ => return Err(Error::usage("plan takes one of --boot and --test")),
+        Some("plan") => Command::Plan {
+            target: target()?,
+            to: to.unwrap_or_else(head),
         },
-        Some(name) if PLANNED.contains(&name) => {
-            return Err(Error::usage(format!("flops {name} is not implemented yet")));
+        Some("rollback") => {
+            if positionals.len() != 1 || to.is_some() || positionals[0].starts_with('@') {
+                return Err(Error::usage("rollback takes one HOST"));
+            }
+            Command::Deploy {
+                target: target()?,
+                action: Action::Rollback,
+                timeout,
+            }
+        }
+        Some("apply") => {
+            if !all && (positionals.len() != 1 || positionals[0].starts_with('@')) {
+                return Err(Error::usage("apply requires HOST or --all"));
+            }
+            Command::Deploy {
+                target: target()?,
+                action: Action::Revision {
+                    to: to.unwrap_or_else(head),
+                    test,
+                },
+                timeout,
+            }
         }
         Some(name) => return Err(Error::usage(format!("unknown command '{name}'"))),
     };
@@ -214,6 +252,8 @@ mod tests {
             "generations web1",
             "diff web1 --to main",
             "plan web1 --to main",
+            "apply web1",
+            "rollback web1",
         ];
         for line in lines {
             assert!(args(line).is_ok(), "{line}");
@@ -225,7 +265,7 @@ mod tests {
 
     #[test]
     fn diff_takes_selectors_and_both_references() {
-        let parsed = args("--json diff web1 @server --from main --to wt").unwrap();
+        let parsed = args("--json diff web1 @server --from gen:2 --to #12").unwrap();
         assert!(parsed.json);
         assert_eq!(
             parsed.command,
@@ -234,18 +274,18 @@ mod tests {
                     Selector::Machine("web1".into()),
                     Selector::Tag("server".into())
                 ]),
-                from: Ref::Rev("main".into()),
-                to: Ref::WorkTree,
+                from: Ref::Generation(2),
+                to: Ref::PullRequest(12),
             }
         );
     }
 
     #[test]
     fn eval_batch_defaults_to_six_and_takes_a_count() {
-        assert_eq!(args("diff --to wt").unwrap().eval_batch, 6);
-        assert_eq!(args("--eval-batch 3 diff --to wt").unwrap().eval_batch, 3);
-        assert_eq!(args("--eval-batch 0 diff --to wt").unwrap().eval_batch, 0);
-        let error = args("--eval-batch x diff --to wt").unwrap_err().error;
+        assert_eq!(args("diff").unwrap().eval_batch, 6);
+        assert_eq!(args("--eval-batch 3 diff").unwrap().eval_batch, 3);
+        assert_eq!(args("--eval-batch 0 diff").unwrap().eval_batch, 0);
+        let error = args("--eval-batch x diff").unwrap_err().error;
         assert_eq!(error.code, "usage");
         assert!(error.message.contains("--eval-batch"), "{}", error.message);
         let rejected = args("--json --eval-batch x diff --from a --to b").unwrap_err();
@@ -269,70 +309,78 @@ mod tests {
     }
 
     #[test]
-    fn diff_compares_from_current_without_from() {
-        let parsed = args("diff web1 --to HEAD").unwrap();
+    fn diff_defaults_to_the_running_system_and_head() {
+        let parsed = args("diff web1").unwrap();
         assert_eq!(
             parsed.command,
             Command::Diff {
                 target: Target::Hosts(vec![Selector::Machine("web1".into())]),
-                from: Ref::Current,
+                from: Ref::Live,
                 to: Ref::Rev("HEAD".into()),
             }
         );
     }
 
     #[test]
-    fn plan_takes_one_host_a_reference_a_mode_and_a_file() {
-        assert_eq!(
-            args("plan web1 --to main").unwrap().command,
-            Command::Plan {
-                target: Target::Hosts(vec![Selector::Machine("web1".into())]),
-                to: Ref::Rev("main".into()),
-                mode: Mode::Switch,
-                output: None,
-            }
-        );
-        assert_eq!(
-            args("plan web1 --to gen:3 --boot -o web1.plan")
-                .unwrap()
-                .command,
-            Command::Plan {
-                target: Target::Hosts(vec![Selector::Machine("web1".into())]),
-                to: Ref::Generation(3),
-                mode: Mode::Boot,
-                output: Some("web1.plan".into()),
-            }
-        );
-        let parsed = args("plan --test web1 --to wt").unwrap().command;
-        assert!(matches!(
-            parsed,
-            Command::Plan {
-                mode: Mode::Test,
-                ..
-            }
-        ));
+    fn diff_plan_and_apply_default_to_head() {
+        for cmd in [
+            "diff --from main",
+            "plan web1",
+            "apply web1",
+            "apply web1 --test",
+        ] {
+            assert_eq!(
+                args(cmd).unwrap().command,
+                args(&format!("{cmd} --to HEAD")).unwrap().command
+            );
+        }
+    }
+
+    #[test]
+    fn a_confirmation_timeout_only_applies_to_deployments() {
+        for line in [
+            "apply alpha --confirm-timeout 12",
+            "rollback alpha --confirm-timeout 7",
+        ] {
+            assert!(args(line).is_ok(), "{line}");
+        }
+        for line in [
+            "plan alpha --confirm-timeout 2",
+            "apply alpha --confirm-timeout 0",
+            "rollback alpha --confirm-timeout -1",
+        ] {
+            assert_eq!(args(line).unwrap_err().error.code, "usage");
+        }
     }
 
     #[test]
     fn missing_or_malformed_arguments_are_usage_errors() {
         for line in [
-            "diff --from main",
+            "diff --from",
             "diff --all web1 --to main",
             "diff web1 --to gen:x",
             "diff @ --from a --to b",
             "frobnicate",
-            "plan web1",
+            "plan web1 --test",
+            "plan web1 --boot",
+            "plan web1 -o output",
             "plan web1 --all --to main",
             "plan web1 --to main --boot --test",
             "plan web1 --to main -o",
-            "apply web1.plan",
+            "apply",
+            "apply alpha beta",
+            "apply alpha --all",
+            "apply alpha --boot",
+            "apply @all",
+            "verify web1",
+            "log web1",
+            "rollback alpha --to main",
+            "rollback @all",
             "show --all",
             "status web1 --all",
             "status --to main",
             "--to main status",
             "show a b",
-            "diff --from booted --to main",
-            "diff --from main --to current",
             "status @",
             "--bogus",
             "--color always status",
@@ -350,7 +398,7 @@ mod tests {
 
     #[test]
     fn a_rejected_command_line_keeps_json() {
-        let rejected = args("--json diff web1").unwrap_err();
+        let rejected = args("--json diff web1 --to").unwrap_err();
         assert_eq!(
             (rejected.json, rejected.error.code.as_str()),
             (true, "usage")

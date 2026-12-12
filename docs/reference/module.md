@@ -17,6 +17,17 @@ You do not import the machine module yourself when you use the
 [inventory](inventory.md). The inventory imports it into every machine and sets
 `flops.flake`.
 
+## Deploying on NixOS
+
+When `flops.flake` is set, the module adds a deployment script and the
+Python interpreter to the system closure. It records the system path
+passed to the boot loader after the installer succeeds. This tracks
+NixOS boot updates. Manual edits to the boot menu and firmware overrides
+are outside that record.
+
+The `flops-recover` service reads interrupted deployments at boot. Install
+the module with a normal NixOS switch before the first `flops apply`.
+
 ## Options
 
 | Option | Type | Default | Effect |

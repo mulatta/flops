@@ -1,9 +1,5 @@
 # flops design
 
-Status: design. The machine module's revision, source link, and `inputs.json`, the
-inventory with its services, the model, and the CLI's `machines`, `status`, `show`,
-`generations`, `diff`, and `plan` are implemented.
-
 This document explains why flops works the way it does. The exact options,
 commands, and formats are in the [reference](reference/).
 
@@ -42,7 +38,7 @@ flops has three parts. Each part owns different data.
 |---|---|---|
 | Inventory (`flops.nix`) | The machines, how to reach them, their tags, their configurations, and the services that span machines | Once per flake evaluation |
 | Machine module (`flops.*` in each configuration) | What a system carries about itself: its source, its locked inputs, and a model of its units and ports | Inside each NixOS or nix-darwin evaluation |
-| CLI (`flops`) | Comparisons across evaluations, everything that needs the machine, plans, and the ledger | On your workstation, over SSH |
+| CLI (`flops`) | Comparisons across evaluations, everything that needs the machine, and deployment | On your workstation, over SSH |
 
 The boundary between the flake and the CLI follows one rule. A check that the
 inventory declaration or one evaluation of one commit can answer belongs in the
@@ -177,14 +173,8 @@ every derivation above it. Two systems built from commits that differ only in
 documentation would then differ in an input derivation, and the comparison
 below could not call them equal modulo source.
 
-Two other designs were considered.
-
-**A ledger only.** The system carries nothing, and a record on the machine maps
-each generation to a commit. The system path then stays independent of the
-commit, but the commit lives outside the build: a system deployed by another
-tool has none, and the record can be missing or wrong.
-
-**The flake metadata in a metric.** srvos writes the metadata of the flake
+We also considered putting the flake metadata in a metric.
+srvos writes the metadata of the flake
 that built the system into a telegraf input when `srvos.flake = self`. A
 deploy that evaluates the flake from a bare store path, which Nix treats as
 `path:`, has no `rev`. In the inventory where this was measured, most series of
@@ -282,10 +272,12 @@ the same, and the comparison calls the two systems equal modulo source.
   reaches only the line that writes `flops/revision`.
 - The source link depends on the content of the source only.
 
-`path:` of a working directory is outside this contract. Nix copies
-everything in the directory, including `.git`, untracked files, and ignored
-files, so the source differs from the git tree. The CLI warns when the flake
-reference is such a path.
+The CLI resolves `HEAD` when it opens the checkout. It uses that commit
+for the inventory and the default target. An uncommitted edit cannot
+change the SSH destination or the system under test. For a pull request,
+flops fetches the head from `origin` and evaluates the fetched commit.
+The same ancestry check against `origin/main` applies to both kinds of
+commit before a switch.
 
 The CLI evaluates each machine at the attribute path that the inventory records,
 `nixosConfigurations.<name>` or `darwinConfigurations.<name>`. The same path
@@ -323,32 +315,12 @@ flops resolves a system through its source in this order:
 If neither source is available or the paths differ, flops reports
 `unresolved`. The claim that a path runs on the machine stays observed.
 
-The ledger works the same way. A ledger line names a revision. flops evaluates
-that revision and accepts it only when the output path equals the running path
-exactly. Equality modulo source is not enough here, because two trees that
-differ in one README line are equal modulo source and still different commits.
+## Predictions depend on the running machine
 
-## Plans bind to the machine
-
-`flops plan` writes a plan, and `flops apply` runs that plan and nothing else.
-A plan records what it was computed against: the machine's host key, the
-current system, the target of the system profile, the mode, and the restart
-prediction. `flops apply` reads them again and refuses the plan when any of
-them changed. It refuses when a second dry activation predicts something else,
-instead of comparing the set of active units, which changes with every SSH
-login.
-
-Two observations led to this design:
-
-- **An implicit comparison target gives a wrong answer that looks right.** A
-  dry activation against the prefetched `/run/next-system` was once read as a
-  prediction for a merged commit. The prefetched system came from an older
-  commit. flops has no implicit targets, and every output names both sides.
-- **A restart prediction depends on the machine.**
-  `switch-to-configuration` decides from the old units, the new units, and the
-  units that are active at that moment. Activation scripts can also start
-  units. A prediction is therefore observed, and it is valid only for the
-  machine state that it was made against.
+`flops plan` previews a dry activation. The target defaults to `HEAD`.
+The preview names the target path, running system, profile, and SSH host key.
+Active units can change between commands, so `apply` makes its own prediction
+under the machine lock.
 
 SSH access to the `targetHost` account sets the privilege boundary. flops adds
 none. Every read runs with that account's rights, including root's. The
@@ -358,33 +330,42 @@ on the machine. Give it only a ref you would deploy.
 
 ## Apply confirms before it commits
 
-`flops apply` runs in a transient systemd unit on the machine, independent of
-the SSH session. The unit:
+`flops apply --all` starts all selected machines concurrently. Each
+machine has its own lock, timer and result. To deploy in a specific order,
+run `flops apply HOST` for each machine in turn.
 
-1. Takes a lock for the machine, so that a second apply waits or fails.
-2. Realises the target with `nix-store --realise`. A plan registers no GC
-   root, so the target may be gone from the machine's store by now. A fetch
-   that fails stops the deploy before it changes anything.
-3. Checks the plan's bindings.
-4. Activates the target with `switch-to-configuration test`. The profile and
-   the boot entry stay unchanged.
-5. Waits for a confirmation that carries this deploy's token or for the
-   timer to expire.
-6. On confirmation, sets the system profile and runs
-   `switch-to-configuration boot`. Without one, activates the previous system
-   again.
-7. Writes the result to the ledger and releases the lock.
+A transient systemd unit on each machine holds the deployment lock.
+It can revert a trial even if the CLI loses its SSH connection.
 
-The CLI confirms over a new SSH connection with connection sharing off. A
-master connection that survived the switch does not prove that the machine
-still accepts logins.
+1. The unit takes the lock or refuses the deployment if the lock is busy.
+   If a trial is pending, the unit runs recovery and exits.
+2. While the unit holds the lock, the CLI observes the machine and copies
+   the target. In a separate SSH session, the CLI runs `nix-store --realise`
+   and `switch-to-configuration dry-activate` on the machine. It sends the
+   prediction and the target path to the unit.
+3. The unit records the running system, profile generation, and boot entry.
+   It runs `switch-to-configuration test` and starts the confirmation timer.
+4. The CLI verifies the trial over a fresh SSH connection. A connection
+   that survived activation cannot prove that the machine still accepts
+   logins. If verification passes, the CLI sends the trial token.
+5. On confirmation, the unit updates the profile and runs
+   `switch-to-configuration boot` unless the operator chose `--test`.
+   A rollback selects the previous generation without creating one.
+   If the timer expires, the unit restores the original state.
+6. The unit clears the recovery state, reports the result, and releases the lock.
 
 Activating first and committing after confirmation matters when the machine
 hangs during the wait. A reboot then boots the previous generation, because
-the boot entry still points at it. The ledger has a start line for the deploy,
-so the interrupted deploy leaves a trace.
+the boot entry still points at it. The target saves the original paths
+in [pending](reference/files.md#pending) before the trial. The recovery
+service restores them after an interruption.
 
-The unit runs a script that uses only the tools of the target system. No flops
+The CLI compares the predicted unit changes with readings taken before
+and after trial activation. A restart must change the unit's `InvocationID`.
+The target sends the readings to the CLI over SSH. Only the recovery state
+needs to survive a reboot.
+
+The NixOS module installs the target script and its interpreter. No flops
 binary has to be built for the machine's platform or copied to it.
 
 deploy-rs implements a similar confirmation and had two failures that this
@@ -401,22 +382,8 @@ Each flops deploy has its own token, so a file left by an earlier deploy
 cannot confirm a later one.
 
 v0 deploys NixOS machines only. nix-darwin has no `switch-to-configuration`,
-no dry activation, and no systemd, so `plan`, `apply`, `rollback`, and
-`verify` refuse a darwin machine.
-
-## The ledger
-
-The machine keeps `/var/lib/flops/ledger.jsonl`. Each deploy writes a start
-line and a result line. The revision names the commit that built a system.
-The ledger names each deploy and its result, which the system cannot carry.
-
-`apply` also records what `verify` needs: the prediction, and the
-`InvocationID` of every unit before and after the switch. A unit restarted
-when its `InvocationID` changed. `verify` reads both records by deploy id, so
-it works from any workstation and after the plan file is gone.
-
-The ledger is observed evidence. A deploy that bypasses flops leaves no line,
-and a deploy from a dirty tree names no commit that anyone can reproduce.
+no dry activation, and no systemd. `plan`, `apply`, and `rollback` refuse
+a darwin machine.
 
 ## What flops takes from other tools
 
@@ -426,7 +393,6 @@ and a deploy from a dirty tree names no commit that anyone can reproduce.
 | deploy-rs | Rollback when the new generation is not confirmed. Checks that a library gives to the flake. Several profiles per machine, later, for Home Manager. | Its rollback implementation. |
 | colmena | Tags and `@tag` selection. Refusing a deploy that names no machine. Separate goals for switch, boot, and test. Ad hoc queries across the inventory, later. | Evaluating every machine in one process. |
 | flakelet | Building an artifact separately from activating it. Holding an artifact that failed, so that a retry does not restart a working service. Health probes as units. Exit code 75 for network failures. | Per-service deploys. flakelet support is planned. |
-| Terraform | One saved plan covers several machines. Apply runs only that plan. | A state file, `init`, the detailed exit codes, and the `+ ~ -` change marks. flops uses `~` for observed values. |
 
 None of these tools records where a running system came from, and none
 compares a prediction with what happened. Those two features are why flops

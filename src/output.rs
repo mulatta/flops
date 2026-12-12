@@ -11,7 +11,7 @@ use crate::eval::Source as System;
 use crate::inventory::{Class, Machine};
 use crate::listener::Listener;
 use crate::machine::{Generation, Link, Observation};
-use crate::plan::{Bindings, Mode, Prediction};
+use crate::plan::{Bindings, Prediction};
 use crate::position::{Place, Position};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -74,7 +74,8 @@ impl Error {
     pub fn exit_code(&self) -> u8 {
         match self.code.as_str() {
             "unreachable" => 75,
-            "binding-changed" => 3,
+            "binding-changed" | "locked" => 3,
+            "deployment-failed" => 1,
             _ => 2,
         }
     }
@@ -164,7 +165,7 @@ impl From<&System> for Revision {
         Revision {
             reference: system.reference.to_string(),
             rev: system.rev.clone(),
-            dirty: system.dirty,
+            dirty: false,
         }
     }
 }
@@ -236,7 +237,7 @@ pub enum State {
     Unknown,
 }
 
-fn boot_required(observation: &Observation, nixos: &crate::machine::Nixos) -> bool {
+pub fn boot_required(observation: &Observation, nixos: &crate::machine::Nixos) -> bool {
     match &nixos.boot_parts {
         Some(parts) => !parts.is_empty(),
         None => nixos.booted.out != observation.current.out,
@@ -329,6 +330,8 @@ pub struct ShowResult {
     pub profile: Evidenced<Option<u32>>,
     pub failed_units: Evidenced<Vec<String>>,
     pub listeners: Evidenced<Vec<Listener>>,
+    #[serde(skip)]
+    ports: crate::verify::PortCheck,
 }
 
 impl ShowResult {
@@ -341,6 +344,7 @@ impl ShowResult {
             profile: observed(observation.profile),
             failed_units: observed(observation.failed_units.clone()),
             listeners: observed(observation.listeners.clone()),
+            ports: crate::verify::ports(observation),
         }
     }
 }
@@ -411,8 +415,6 @@ pub struct MachinePlan {
 
 #[derive(Serialize)]
 pub struct PlanResult {
-    pub flops: u8,
-    pub mode: Mode,
     pub to: PlanTarget,
     pub machines: BTreeMap<String, MachinePlan>,
 }
@@ -438,6 +440,7 @@ pub enum Report {
     Generations(Generations),
     Diff(DiffResult),
     Plan(PlanResult),
+    Apply(crate::apply::Deployment),
 }
 
 impl Report {
@@ -458,6 +461,7 @@ impl Report {
                     .any(|m| !matches!(m.difference, Difference::Same { .. })),
             ),
             Report::Plan(_) => 0,
+            Report::Apply(deploy) => deploy.exit_code(),
         }
     }
 
@@ -491,6 +495,28 @@ impl Report {
             Report::Generations(history) => history.table(),
             Report::Diff(diff) => diff_text(diff),
             Report::Plan(plan) => plan_text(plan),
+            Report::Apply(deploy) => {
+                let mut table = Table::new(&[
+                    ("machine", None),
+                    ("result", Some(Observed)),
+                    ("reboot", Some(Observed)),
+                    ("detail", None),
+                ]);
+                for row in &deploy.machines {
+                    table.row([
+                        row.name.clone(),
+                        row.result.clone(),
+                        row.reboot_required
+                            .map(|v| v.to_string())
+                            .unwrap_or_default(),
+                        row.error
+                            .as_ref()
+                            .map(ToString::to_string)
+                            .unwrap_or_default(),
+                    ]);
+                }
+                table
+            }
         }
         .render(style)
     }
@@ -514,6 +540,7 @@ pub fn json(report: Result<&Report, &Error>) -> String {
         Ok(Report::Show(show)) => text(show),
         Ok(Report::Diff(diff)) => text(diff),
         Ok(Report::Plan(plan)) => text(plan),
+        Ok(Report::Apply(deploy)) => text(deploy),
         Err(error) => text(Failure { error }),
     }
 }
@@ -797,7 +824,11 @@ fn show_text(show: &ShowResult) -> Table {
         let key = if index == 0 { "failed" } else { "" };
         table.row([key.into(), unit.clone()]);
     }
-    table.row(["ports".into(), show_ports(&show.listeners.value)]);
+    let mut ports = show_ports(&show.listeners.value);
+    if show.ports.result != crate::verify::Verdict::Unknown {
+        ports.push_str(&format!(", {}", show.ports.summary()));
+    }
+    table.row(["ports".into(), ports]);
     table
 }
 
@@ -933,7 +964,7 @@ mod tests {
             rev,
         );
         Observation {
-            models: BTreeMap::new(),
+            model: None,
             nixos: Some(Nixos {
                 booted: current.clone(),
                 boot_parts: Some(boot.iter().map(|p| p.to_string()).collect()),
@@ -982,7 +1013,7 @@ mod tests {
             reason: "no-revision".into(),
         };
         let darwin = Observation {
-            models: BTreeMap::new(),
+            model: None,
             current: link(&path('d', "darwin-system-26.11.abc"), Some(&old)),
             profile: None,
             generations: vec![],

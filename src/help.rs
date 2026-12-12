@@ -9,6 +9,8 @@ pub enum Effect {
     WriteLocalStore,
     ObserveTarget,
     RunTargetCodeAsRoot,
+    Deploy,
+    FetchPullRequest,
 }
 
 #[derive(Serialize)]
@@ -33,6 +35,14 @@ const EFFECTS: &[Defined] = &[
     Defined {
         name: RunTargetCodeAsRoot,
         meaning: "puts the target system into the target's store and runs that system's code, switch-to-configuration dry-activate, as root; flops does not bound what that code writes",
+    },
+    Defined {
+        name: Deploy,
+        meaning: "activates a system as root and checks the trial. A confirmed switch also sets the system profile and boot entry",
+    },
+    Defined {
+        name: FetchPullRequest,
+        meaning: "fetches refs/pull/N/head from origin into the checkout for a #N reference",
     },
 ];
 
@@ -83,19 +93,50 @@ pub const COMMANDS: &[Entry] = &[
     },
     Entry {
         name: "diff",
-        usage: "diff [HOST...] [--all] [--from REF] --to REF",
-        summary: "compare systems for each selected machine; --from compares local references without SSH",
-        effects: &[EvaluateFlake, WriteLocalStore, ObserveTarget],
+        usage: "diff [HOST...] [--all] [--from REF] [--to REF]",
+        summary: "compare the running system with HEAD by default. Two local references need no machine access",
+        effects: &[
+            EvaluateFlake,
+            WriteLocalStore,
+            ObserveTarget,
+            FetchPullRequest,
+        ],
     },
     Entry {
         name: "plan",
-        usage: "plan [HOST...] [--all] --to REF [--boot | --test] [-o FILE]",
-        summary: "run dry activation as root on each selected machine and save the plan with -o",
+        usage: "plan [HOST...] [--all] [--to REF]",
+        summary: "preview a dry activation as root. The default target is HEAD",
         effects: &[
             EvaluateFlake,
             WriteLocalStore,
             ObserveTarget,
             RunTargetCodeAsRoot,
+            FetchPullRequest,
+        ],
+    },
+    Entry {
+        name: "apply",
+        usage: "apply HOST|--all [--to REF] [--test] [--confirm-timeout SECONDS]",
+        summary: "switch to a commit in origin/main after verification. --test accepts any REF and leaves the profile and boot entry alone. --all deploys concurrently",
+        effects: &[
+            EvaluateFlake,
+            WriteLocalStore,
+            ObserveTarget,
+            RunTargetCodeAsRoot,
+            Deploy,
+            FetchPullRequest,
+        ],
+    },
+    Entry {
+        name: "rollback",
+        usage: "rollback HOST [--confirm-timeout SECONDS]",
+        summary: "switch back to the previous profile generation",
+        effects: &[
+            EvaluateFlake,
+            WriteLocalStore,
+            ObserveTarget,
+            RunTargetCodeAsRoot,
+            Deploy,
         ],
     },
 ];
@@ -106,7 +147,8 @@ struct Exit {
     meaning: &'static str,
 }
 
-const DIFFERENT: &str = "diff succeeded and found a difference. --json includes the result";
+const DIFFERENT: &str =
+    "diff succeeded and found a difference, or a deployment failed. --json includes the result";
 
 const EXIT_CODES: &[Exit] = &[
     Exit {
@@ -123,7 +165,7 @@ const EXIT_CODES: &[Exit] = &[
     },
     Exit {
         code: 3,
-        meaning: "plan refused to write a plan because current changed while it ran",
+        meaning: "a binding changed or another deploy holds the lock",
     },
     Exit {
         code: 75,
@@ -136,12 +178,19 @@ const SYNOPSIS: &str =
 
 const OPTIONS: &str = "\
 options:
-  --flake PATH  the flake that declares the inventory (default: .)
+  --flake PATH  the flake in a git checkout (default: .)
   --impure      evaluate without pure mode, for inputs outside the flake
   --eval-batch N
                 evaluate N machines per iets process (default: 6; 0: one per value)
   --json        print JSON on stdout
   -v            print each iets, ssh, and nix command before it runs
+  --from REF    start a diff at REF instead of the running system
+  --to REF      target for diff, plan, and apply (default: HEAD)
+  --confirm-timeout SECONDS
+                wait for confirmation after activation (apply and rollback, default: 60)
+
+REF is a git revision, a pull request '#N' fetched from origin, a /nix/store/ path,
+or a profile generation gen:N. flops ignores uncommitted changes.
 ";
 
 #[derive(Serialize)]

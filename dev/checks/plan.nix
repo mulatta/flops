@@ -35,12 +35,14 @@ pkgs.testers.runNixOSTest {
       flops.source.enable = true;
 
       services.openssh.enable = true;
+      networking.firewall.allowedUDPPorts = [ 68 ];
       users.users.root.openssh.authorizedKeys.keys = [ keys.snakeOilPublicKey ];
       users.users.reader = {
         isNormalUser = true;
         openssh.authorizedKeys.keys = [ keys.snakeOilPublicKey ];
       };
       system.switch.enable = true;
+      boot.loader.grub.devices = lib.mkForce [ "nodev" ];
       nix.settings.substituters = lib.mkForce [ ];
 
       systemd.services.hello = {
@@ -49,9 +51,20 @@ pkgs.testers.runNixOSTest {
         script = "echo 1; exec sleep infinity";
       };
 
+      system.preSwitchChecks.failBoot = ''
+        if [ "$2" = boot ] && [ -f /run/fail-boot ]; then
+          ${pkgs.coreutils}/bin/rm /run/fail-boot
+          exit 1
+        fi
+      '';
+
       system.build.changed =
         (extendModules {
-          modules = [ { systemd.services.hello.script = lib.mkForce "echo 2; exec sleep infinity"; } ];
+          modules = [
+            {
+              systemd.services.hello.script = lib.mkForce "echo 2; exec sleep infinity";
+            }
+          ];
         }).config.system.build.toplevel;
     };
 
@@ -61,11 +74,17 @@ pkgs.testers.runNixOSTest {
       changed = nodes.target.system.build.changed;
       iets = pkgs.writeShellScriptBin "iets" ''
         case "$*" in
+        *git+file*"rev=$(cat /root/pr)"*"#.flops.data")
+          if [ -e /root/disconnect ]; then
+            sed 's/root@target/root@127.0.0.1/g' ${inventory}
+          else
+            cat ${inventory}
+          fi ;;
         *"#.flops.data") cat ${inventory} ;;
         *"path:/nix/store/"*".toplevel.outPath") echo '"${nodes.target.system.build.toplevel}"' ;;
         *".toplevel.outPath") echo '"${changed}"' ;;
-        *"path:/root/inventory#"*".config.flops.model") cat ${changed}/flops/model.json ;;
-        diff*"path:/root/inventory#"*) cat ${../../tests/fixtures/diff/input-drv.json} ;;
+        *git+file*"rev="*".config.flops.model") cat ${changed}/flops/model.json ;;
+        diff*git+file*"rev="*) cat ${../../tests/fixtures/diff/input-drv.json} ;;
         diff*) cat ${../../tests/fixtures/diff/equal.json} ;;
         *) echo "unexpected iets $*" >&2; exit 1 ;;
         esac
@@ -89,44 +108,51 @@ pkgs.testers.runNixOSTest {
     ''
       import json
       import time
+      import shlex
 
-      start_all()
+      target.start(allow_reboot=True)
+      deployer.start()
       target.wait_for_unit("hello.service")
       deployer.wait_for_open_port(22, addr="target")
       deployer.succeed("install -Dm600 ${keys.snakeOilPrivateKey} /root/.ssh/id_ecdsa")
       deployer.succeed("printf 'StrictHostKeyChecking no\nUserKnownHostsFile /dev/null\n' > /root/.ssh/config")
-      deployer.succeed("mkdir /root/inventory")
+      deployer.succeed("git init /root/inventory")
+      git = "git -C /root/inventory -c user.name=test -c user.email=test@example.invalid "
+      deployer.succeed(git + "commit --allow-empty -m first")
+      deployer.succeed(git + "update-ref refs/pull/12/head HEAD")
+      deployer.succeed(git + "rev-parse HEAD > /root/pr")
+      deployer.succeed(git + "commit --allow-empty -m main")
+      deployer.succeed(git + "update-ref refs/remotes/origin/main HEAD")
+      deployer.succeed(git + "remote add origin .")
+      head = deployer.succeed(git + "rev-parse HEAD").strip()
+      cli = "${flopsBin} --flake /root/inventory --json "
 
       before = target.succeed("readlink /run/current-system").strip()
-      current = json.loads(deployer.succeed("${flopsBin} --flake /root/inventory --json diff target --to current"))
-      assert current["machines"][0]["change"] == "same", current
-      status, reply = deployer.execute("${flopsBin} --flake /root/inventory --json diff target --to wt")
+      status, reply = deployer.execute(cli + "diff target")
       assert status == 1, (status, reply)
       assert "hello.service" in json.loads(reply)["machines"][0]["model"]["value"]["units"]["changed"], reply
       invocation = target.succeed("systemctl show -P InvocationID hello.service")
       target.fail("nix-store --check-validity ${changed}")
 
-      status, reply = deployer.execute("${flopsBin} --flake /root/inventory --json plan unprivileged --to wt")
+      status, reply = deployer.execute(cli + "plan unprivileged")
       assert status == 2 and "needs root" in json.loads(reply)["error"]["message"], (status, reply)
       target.fail("nix-store --check-validity ${changed}")
 
       target.succeed("mkdir -p /run/nixos")
       target.succeed("systemd-run --unit hold-switch ${lib.getExe' pkgs.util-linux "flock"} /run/nixos/switch-to-configuration.lock ${lib.getExe' pkgs.coreutils "sleep"} 600")
       target.wait_until_fails("flock -n /run/nixos/switch-to-configuration.lock true", timeout=30)
-      status, reply = deployer.execute("${flopsBin} --flake /root/inventory --json plan target --to wt -o /root/failed.plan")
+      status, reply = deployer.execute(cli + "plan target")
       error = json.loads(reply)["error"]
       assert status == 2 and error["code"] == "tool-failed", (status, error)
       assert "Could not acquire lock" in error["message"], error
-      deployer.fail("test -e /root/failed.plan")
       target.succeed("systemctl stop hold-switch")
 
       started = time.monotonic()
-      reply = deployer.succeed("${flopsBin} --flake /root/inventory --json plan target --to wt -o /root/target.plan")
+      reply = deployer.succeed(cli + "plan target")
       print(f"flops plan took {time.monotonic() - started:.2f} s")
       plan = json.loads(reply)
-      assert plan == json.loads(deployer.succeed("cat /root/target.plan")), plan
 
-      assert plan["to"] == {"ref": "wt", "rev": None}, plan
+      assert plan["to"] == {"ref": "HEAD", "rev": head}, plan
       assert list(plan["machines"]) == ["target"], plan
       entry = plan["machines"]["target"]
       predict = entry["predict"]["value"]
@@ -148,8 +174,125 @@ pkgs.testers.runNixOSTest {
 
       target.succeed("nix-store --check-validity ${changed}")
       target.succeed("nix-store --delete ${changed}")
-      again = json.loads(deployer.succeed("${flopsBin} --flake /root/inventory --json plan target --to wt"))
+      again = json.loads(deployer.succeed(cli + "plan target"))
       assert again["machines"]["target"]["bound"] == entry["bound"], again
-      target.succeed("nix-store --delete ${changed}")
+      target.wait_until_fails("test -d /run/user/$(id -u reader)", timeout=30)
+      target.succeed("nix-env -p /nix/var/nix/profiles/system --set " + before)
+      target.succeed(before + "/bin/switch-to-configuration boot")
+      target.succeed("test $(readlink /var/lib/flops/boot) = " + before)
+      current = json.loads(deployer.succeed(cli + "diff target --to gen:1"))
+      assert current["machines"][0]["change"] == "same", current
+      worker = "/run/current-system/flops/deploy"
+      profile = "/nix/var/nix/profiles/system"
+      def check_paths(current, expected_profile, boot):
+          assert target.succeed("readlink -e /run/current-system").strip() == current
+          assert target.succeed("readlink -e " + profile).strip() == expected_profile
+          assert target.succeed("readlink /var/lib/flops/boot").strip() == boot
+          target.succeed("test ! -e /var/lib/flops/pending && test ! -e /var/lib/flops/ledger.jsonl")
+
+      def check_generation(number):
+          link = target.succeed("readlink " + profile).strip()
+          assert link == f"system-{number}-link", link
+
+      paths = {"current": before, "profile": before, "boot": before}
+      request = json.dumps({
+          "bound": {**paths, "target": "${changed}"},
+          "timeout": 4, "mode": "switch",
+          "predict": {"restart": ["hello.service"], "reload": []},
+      })
+      start = "systemd-run --collect --quiet --unit trial sh -c " + shlex.quote(
+          "echo " + shlex.quote(request) + " | " + worker
+      )
+      target.succeed(start)
+      target.wait_until_succeeds("test -s /run/flops/token", timeout=30)
+      target.succeed("test $(readlink /run/current-system) = ${changed}")
+      assert json.loads(target.succeed(worker))["error"] == "locked"
+      target.succeed("touch /run/flops/stale")
+      target.wait_until_fails("test -e /var/lib/flops/pending", timeout=30)
+      check_paths(before, before, before)
+      target.succeed(start)
+      target.wait_until_succeeds("test -s /run/flops/token", timeout=30)
+      target.reboot()
+      target.wait_for_unit("multi-user.target")
+      target.wait_until_fails("test -e /var/lib/flops/pending", timeout=30)
+      check_paths(before, before, before)
+
+      deployer.wait_for_open_port(22, addr="target")
+      def deploy(command, expected_status=0):
+          status, reply = deployer.execute(cli + command + " > /root/result")
+          outcome = json.loads(deployer.succeed("cat /root/result"))["machines"][0]
+          assert status == expected_status, (status, reply, outcome)
+          assert outcome["result"] == ("confirmed" if status == 0 else "rolled-back"), outcome
+          return outcome["verification"]
+
+      invocation = target.succeed("systemctl show -P InvocationID hello.service")
+      checked = deploy("apply target --test --to '#12'")
+      assert checked["restarts"] == {"hello.service": "match"}, checked
+      check_paths("${changed}", before, before)
+      assert target.succeed("systemctl show -P InvocationID hello.service") != invocation
+      target.succeed(before + "/bin/switch-to-configuration test")
+
+      checked = deploy("apply target")
+      assert checked["restarts"] == {"hello.service": "match"}, checked
+      assert checked["result"] == "match", checked
+      check_paths("${changed}", "${changed}", "${changed}")
+      check_generation(2)
+
+      with subtest("a failed rollback restores generation 2"):
+          target.succeed("touch /run/fail-boot")
+          assert deploy("rollback target", 1)["result"] == "match"
+          check_paths("${changed}", "${changed}", "${changed}")
+          check_generation(2)
+
+      with subtest("rollback selects generation 1 without creating a generation"):
+          assert deploy("rollback target")["result"] == "match"
+          check_paths(before, before, before)
+          check_generation(1)
+          target.fail("test -L " + profile + "-3-link")
+
+      with subtest("generation 1 has no previous generation"):
+          status, reply = deployer.execute(cli + "rollback target")
+          assert status == 2, (status, reply)
+          assert "no previous generation" in json.loads(reply)["machines"][0]["error"]["message"], reply
+          check_generation(1)
+
+      target.succeed("touch /run/fail-boot")
+      assert deploy("apply target", 1)["result"] == "match"
+      check_paths(before, before, before)
+      check_generation(1)
+
+      target.succeed("systemd-run --collect --unit unexpected ${pkgs.python3}/bin/python3 -m http.server 8888")
+      target.wait_for_open_port(8888)
+      checked = deploy("apply target --confirm-timeout 3", 1)
+      assert checked["ports"]["unexpected"] == ["tcp/8888"], checked
+      target.succeed("systemctl stop unexpected")
+      check_paths(before, before, before)
+
+      deployer.succeed("touch /root/disconnect")
+      assert deploy("apply target --to '#12' --confirm-timeout 3", 75) is None
+      check_paths(before, before, before)
+
+      with subtest("a failed rollback restores the generation even when both paths match"):
+          for number in (10, 11):
+              target.succeed(f"ln -s {before} {profile}-{number}-link")
+          target.succeed(f"nix-env -p {profile} --switch-generation 11")
+          target.succeed("touch /run/fail-boot")
+          assert deploy("rollback target", 1)["result"] == "match"
+          check_generation(11)
+          check_paths(before, before, before)
+
+      with subtest("a failed apply removes the new generation from the profile and GRUB"):
+          def generations():
+              links = target.succeed(f"ls -d {profile}-*-link").split()
+              menu = target.succeed("grep -oE 'Configuration [0-9]+' /boot/grub/grub.cfg")
+              return links, menu
+
+          original = generations()
+          target.succeed("touch /run/fail-boot")
+          assert deploy("apply target", 1)["result"] == "match"
+          check_generation(11)
+          check_paths(before, before, before)
+          restored = generations()
+          assert restored == original, restored
     '';
 }

@@ -19,6 +19,55 @@ case " $* " in
   echo "debug1: Server host key: ssh-ed25519 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" >&2
   ;;
 esac
+case "$*" in
+*"systemd-run "*)
+  [ -e "$root/case" ] || exit 255
+  if [ "$(cat "$root/case")" = parallel ]; then
+    case "$*" in
+      *root@alpha.test*) me=alpha; other=web1 ;;
+      *root@web1.test*) me=web1; other=alpha ;;
+      *) exit 1 ;;
+    esac
+    touch "$root/$me"
+    count=0
+    while [ ! -e "$root/$other" ]; do
+      [ "$count" -lt 100 ] || exit 255
+      sleep 0.02
+      count=$((count+1))
+    done
+    if [ "$me" = alpha ]; then
+      echo '{"error":"locked"}'
+      exit 0
+    fi
+  fi
+  echo '{"ready":true}'
+  read -r request || exit 1
+  echo "$request" > "$root/request"
+  if [ -f "$root/readings" ]; then
+    cat "$root/readings"
+  elif [ "$(cat "$root/case")" != premature ]; then
+    echo '{"token":"fresh","before":{},"after":{}}'
+  fi
+  echo '{"deploy":"test","result":"confirmed","generation":2,"rebootRequired":false}'
+  exit 0 ;;
+*"sh -s verify")
+  while IFS= read -r line; do
+    case "$line" in "s ready;"*) break ;; esac
+  done
+  case "$(cat "$root/case")" in
+    lost) exit 255 ;;
+    key) echo "debug1: Server host key: ssh-ed25519 SHA256:OTHER" >&2 ;;
+  esac
+  case "$(cat "$root/case")" in
+    token) sed 's/^fresh$/stale/' "$root/replies/trial" ;;
+    mismatch) sed 's/\[22\]/[443]/' "$root/replies/trial" ;;
+    unknown) sed 's/"enable":true/"unmodeled":["custom"]/' "$root/replies/trial" ;;
+    *) cat "$root/replies/trial" ;;
+  esac
+  echo '@flops ready'
+  if read -r token; then echo "$token" > "$root/confirmed"; fi
+  exit 0 ;;
+esac
 while [ "$1" != "--" ]; do shift; done
 script="$(cat)"
 reply="$root/replies/$2"
@@ -350,20 +399,21 @@ fn diff_reports_the_model_difference_of_one_machine() {
         &flake(&[machine("web1", "web1", &[("a.service", "1")])]),
     )]);
     let docs = repo.commit(&[("README.md", "docs\n")]);
-    repo.write(
+    let last = repo.commit(&[(
         "flake.nix",
         &flake(&[machine("web1", "web1", &[("a.service", "2")])]),
-    );
+    )]);
 
     let (code, value) = repo.json(&["diff", "web1", "--from", &first, "--to", &docs]);
     assert_eq!(code, 0, "{value}");
     assert_eq!(value["machines"][0]["change"], "same");
 
-    let (code, value) = repo.json(&["diff", "web1", "--from", &docs, "--to", "wt"]);
+    let (code, value) = repo.json(&["diff", "web1", "--from", "HEAD~1"]);
     assert_eq!(code, 1, "{value}");
     let result = &value["machines"][0];
-    assert_eq!(result["to"]["dirty"], json!(true));
-    assert_eq!(result["to"]["rev"], json!(null));
+    assert_eq!(result["to"]["ref"], "HEAD");
+    assert_eq!(result["to"]["dirty"], false);
+    assert_eq!(result["to"]["rev"], last);
     assert!(
         result["to"]["out"]
             .as_str()
@@ -438,7 +488,7 @@ fn passing_assertions_leave_machine_errors_to_iets() {
     repo.commit(&[("flake.nix", &text)]);
     repo.reply("root@web1.test", &sections(&nixos(B, "", A, "")));
     assert_eq!(repo.json(&["machines"]).0, 0);
-    let (code, value) = repo.json(&["plan", "web1", "--to", "wt"]);
+    let (code, value) = repo.json(&["plan", "web1"]);
     assert_eq!(code, 2, "{value}");
     assert_eq!(value["error"]["source"], "iets");
     assert_eq!(value["error"]["code"], "throw");
@@ -449,7 +499,7 @@ fn passing_assertions_leave_machine_errors_to_iets() {
 fn machines_and_plan_report_all_current_assertions_before_ssh() {
     let repo = Repo::new("current-assertions");
     let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
-    repo.write("flake.nix", &failing_inventory());
+    repo.commit(&[("flake.nix", &failing_inventory())]);
     assert_inventory_error(repo.json(&["machines"]));
     assert_inventory_error(repo.json(&["plan", "web1", "--to", &rev]));
     let text = String::from_utf8(repo.flops(&["machines"]).stderr).unwrap();
@@ -495,23 +545,14 @@ fn plan_checks_all_observed_assertions_before_copy_or_dry_activation() {
     repo.reply_plan("root@web1.test", &planned(&out, &out, ""));
     for (name, current, rev) in [("web1", out.as_str(), &good), ("web2", B, &bad)] {
         let mut reply = nixos(current, "", A, "");
-        reply.push(("current-revision", format!("{rev}\n")));
+        reply.push(("generations", format!("2 {current} - {rev}\n")));
         reply.push(("current-model", "{}\n".into()));
         repo.reply(&format!("root@{name}.test"), &sections(&reply));
     }
-    let file = repo.root.join("inventory.plan");
-    assert_inventory_error(repo.json(&[
-        "plan",
-        "--all",
-        "--to",
-        "current",
-        "-o",
-        file.to_str().unwrap(),
-    ]));
+    assert_inventory_error(repo.json(&["plan", "--all", "--to", "gen:2"]));
     assert_eq!(repo.recorded("ssh").lines().count(), 2);
     assert_eq!(repo.recorded("nix"), "");
     assert!(!repo.root.join("plan.script").exists());
-    assert!(!file.exists());
 }
 
 #[test]
@@ -525,7 +566,7 @@ fn an_error_inside_a_historical_inventory_keeps_the_iets_code() {
     ] {
         let source = repo.source(hash, &text.replacen("inventory.machines", expression, 1));
         repo.reply("root@web1.test", &sections(&nixos(B, &source, A, "")));
-        let (code, value) = repo.json(&["plan", "web1", "--to", "current"]);
+        let (code, value) = repo.json(&["plan", "web1", "--to", "gen:2"]);
         assert_eq!(code, 2, "{value}");
         assert_eq!(value["error"]["source"], "iets", "{value}");
         assert_eq!(value["error"]["code"], expected, "{value}");
@@ -724,7 +765,9 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
             "evaluate-flake",
             "write-local-store",
             "observe-target",
-            "run-target-code-as-root"
+            "run-target-code-as-root",
+            "deploy",
+            "fetch-pull-request"
         ]
     );
     let effects: Vec<(&str, Vec<&str>)> = help["commands"]
@@ -735,6 +778,9 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
             let name = command["name"].as_str().unwrap();
             let usage = command["usage"].as_str().unwrap();
             assert!(usage.starts_with(name), "{command}");
+            if name == "diff" {
+                assert_eq!(usage, "diff [HOST...] [--all] [--from REF] [--to REF]");
+            }
             if name == "status" {
                 assert_eq!(usage, "status [HOST...] [--all]");
             }
@@ -754,7 +800,12 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
             ("generations", vec!["evaluate-flake", "observe-target"]),
             (
                 "diff",
-                vec!["evaluate-flake", "write-local-store", "observe-target"]
+                vec![
+                    "evaluate-flake",
+                    "write-local-store",
+                    "observe-target",
+                    "fetch-pull-request"
+                ]
             ),
             (
                 "plan",
@@ -762,7 +813,29 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
                     "evaluate-flake",
                     "write-local-store",
                     "observe-target",
-                    "run-target-code-as-root"
+                    "run-target-code-as-root",
+                    "fetch-pull-request"
+                ]
+            ),
+            (
+                "apply",
+                vec![
+                    "evaluate-flake",
+                    "write-local-store",
+                    "observe-target",
+                    "run-target-code-as-root",
+                    "deploy",
+                    "fetch-pull-request"
+                ]
+            ),
+            (
+                "rollback",
+                vec![
+                    "evaluate-flake",
+                    "write-local-store",
+                    "observe-target",
+                    "run-target-code-as-root",
+                    "deploy"
                 ]
             ),
         ]
@@ -784,6 +857,9 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
         text.contains("SSH") && text.contains("targetHost"),
         "{text}"
     );
+    for form in ["git revision", "#N", "/nix/store/", "gen:N"] {
+        assert!(text.contains(form), "{form}: {text}");
+    }
     let observe = help["effects"][2]["meaning"].as_str().unwrap();
     assert!(
         observe.contains("SSH") && !observe.contains("null"),
@@ -832,7 +908,7 @@ fn a_stdout_that_cannot_be_written_exits_2() {
 #[test]
 fn a_bad_command_line_with_json_prints_only_the_error() {
     let repo = Repo::new("usage");
-    let (code, value) = repo.json(&["diff", "web1"]);
+    let (code, value) = repo.json(&["diff", "web1", "--to"]);
     assert_eq!(code, 2);
     assert_eq!(keys(&value), ["error"]);
     assert_eq!(value["error"]["code"], json!("usage"));
@@ -891,7 +967,7 @@ fn sections<'a>(list: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a st
 fn status_rejects_to_before_reading_machines() {
     let repo = Repo::new("status-to");
     repo.commit(&[("flake.nix", &flake(&[host("web1", "nixos")]))]);
-    let (code, value) = repo.json(&["status", "--all", "--to", "wt"]);
+    let (code, value) = repo.json(&["status", "--all", "--to", "HEAD"]);
     assert_eq!(code, 2, "{value}");
     assert_eq!(value["error"]["code"], "usage");
     assert!(repo.recorded("ssh").is_empty());
@@ -1316,7 +1392,7 @@ fn diff_uses_the_running_model_when_resolving_the_revision() {
     reply.push(("current-model", "{\"units\":{\"old.service\":{}}}\n".into()));
     repo.reply("root@web1.test", &sections(&reply));
 
-    let output = repo.flops(&["--json", "-v", "diff", "web1", "--to", "wt"]);
+    let output = repo.flops(&["--json", "-v", "diff", "web1"]);
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(1), "{result}");
     let machine = &result["machines"][0];
@@ -1337,40 +1413,6 @@ fn diff_uses_the_running_model_when_resolving_the_revision() {
 }
 
 #[test]
-fn diff_ignores_revision_changes_when_both_derivations_are_local() {
-    let repo = Repo::new("booted-model");
-    std::fs::create_dir_all(&repo.store).unwrap();
-    let old = repo.commit(&[("flake.nix", &flake(&[broken("web1")]))]);
-    repo.commit(&[("README.md", "docs\n")]);
-    let mut reply = nixos(B, "", A, "");
-    reply.push(("current-revision", format!("{old}\n")));
-    for (section, rev) in [("current-deriver", "a"), ("booted-deriver", "b")] {
-        let drv = repo.store.join(format!("{}-system.drv", rev.repeat(32)));
-        let command = format!("mkdir -p $out/flops && printf '%s\\n' {rev} > $out/flops/revision");
-        std::fs::write(
-            &drv,
-            format!(
-                r#"Derive([],[],[],"x86_64-linux","/bin/sh",[],[("buildCommand",{})])"#,
-                json!(command)
-            ),
-        )
-        .unwrap();
-        reply.push((section, format!("{}\n", drv.display())));
-    }
-    reply.push(("current-model", "{}\n".into()));
-    reply.push(("booted-model", "{}\n".into()));
-    repo.reply("root@web1.test", &sections(&reply));
-
-    let output = repo.flops(&["--json", "-v", "diff", "web1", "--to", "booted"]);
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(output.status.code(), Some(0), "{result}");
-    assert_eq!(result["machines"][0]["change"], "same");
-    let trace = String::from_utf8_lossy(&output.stderr);
-    assert!(!trace.contains(&old), "{trace}");
-    assert_eq!(repo.recorded("ssh").lines().count(), 1);
-}
-
-#[test]
 fn diff_evaluates_the_revision_when_the_model_file_is_absent() {
     let repo = Repo::new("legacy-model");
     let old = repo.commit(&[(
@@ -1383,7 +1425,7 @@ fn diff_evaluates_the_revision_when_the_model_file_is_absent() {
     reply.push(("current-revision", format!("{old}\n")));
     repo.reply("root@web1.test", &sections(&reply));
 
-    let output = repo.flops(&["--json", "-v", "diff", "web1", "--to", "wt"]);
+    let output = repo.flops(&["--json", "-v", "diff", "web1"]);
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(1), "{result}");
     assert_eq!(
@@ -1417,7 +1459,7 @@ fn diff_from_a_machine_resolves_its_source() {
     let (code, value) = repo.json(&["diff", "web1", "--to", &rev]);
     assert_eq!(code, 0, "{value}");
     let from = &value["machines"][0]["from"];
-    assert_eq!(from["ref"], json!("current"));
+    assert_eq!(from["ref"], "live");
     assert_eq!(from["out"], json!(out));
     assert_eq!(from["generation"], json!(2));
     assert_eq!(from["evidence"], json!("observed"));
@@ -1431,8 +1473,12 @@ fn diff_from_a_machine_resolves_its_source() {
     let (code, value) = repo.json(&["diff", "web1", "--to", "gen:9"]);
     assert_eq!((code, &value["error"]["code"]), (2, &json!("usage")));
 
-    let (code, value) = repo.json(&["diff", "web1", "--to", "booted"]);
-    assert_eq!((code, &value["error"]["code"]), (2, &json!("unresolved")));
+    let (code, value) = repo.json(&["diff", "web1", "--from", "gen:2", "--to", "gen:2"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["machines"][0]["from"]["generation"], 2);
+    let (code, value) = repo.json(&["diff", "web1", "--from", "gen:2"]);
+    assert_eq!(code, 1, "{value}");
+    assert_eq!(value["machines"][0]["to"]["rev"], changed);
 
     let output = repo.flops(&["diff", "web1", "--to", &rev]);
     let text = String::from_utf8(output.stdout).unwrap();
@@ -1518,10 +1564,6 @@ worker 2 user 5u IPv4 0x0 0t0 UDP 127.0.0.1:43->127.0.0.1:44
 "),
         ],
     );
-    let (code, value) = repo.json(&["diff", "laptop", "--to", "booted"]);
-    assert_eq!(code, 2, "{value}");
-    assert_eq!(value["error"]["code"], json!("unsupported-platform"));
-
     let (code, value) = repo.json(&["show", "laptop"]);
     assert_eq!(code, 0, "{value}");
     let result = &value;
@@ -1613,7 +1655,7 @@ fn a_store_path_resolves_through_its_flake_link_as_computed() {
 }
 
 #[test]
-fn a_source_without_an_inventory_resolves_at_the_attribute_path_of_the_working_tree() {
+fn a_source_without_an_inventory_uses_the_attribute_path_at_head() {
     let repo = Repo::new("no-inventory");
     let text = flake(&[machine("web1", "web1", &[])]);
     let old = text.replace("flops.data =", "notFlops.data =");
@@ -1698,14 +1740,11 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
             "would activate the configuration...\nwould restart the following units: a.service\n",
         ),
     );
-    let file = repo.root.join("web1.plan");
 
-    let (code, value) = repo.json(&["plan", "--to", &next, "-o", file.to_str().unwrap()]);
+    let (code, value) = repo.json(&["plan", "--to", &next]);
     assert_eq!(code, 0, "{value}");
     let plan = &value;
-    assert_eq!(plan["flops"], json!(1));
-    assert_eq!(keys(plan), ["flops", "machines", "mode", "to"]);
-    assert_eq!(plan["mode"], "switch");
+    assert_eq!(keys(plan), ["machines", "to"]);
     assert_eq!(plan["to"], json!({ "ref": next, "rev": next }));
     let machine = &plan["machines"]["web1"];
     assert_eq!(keys(machine), ["bound", "predict"]);
@@ -1726,9 +1765,6 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
             "evidence": "observed"
         })
     );
-    let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    assert_eq!(&written, plan);
-
     let script = std::fs::read_to_string(repo.root.join("plan.script")).unwrap();
     let (realise, dry) = (
         script.find(&format!("nix-store --realise '{out}'")),
@@ -1752,11 +1788,6 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
     );
     assert!(!value.to_string().contains("debug1"), "{value}");
 
-    let (code, again) = repo.json(&["plan", "web1", "--to", &next, "--test"]);
-    assert_eq!(code, 0, "{again}");
-    assert_eq!(again["machines"], plan["machines"]);
-    assert_eq!(again["mode"], json!("test"));
-
     let output = repo.flops(&["plan", "web1", "--to", &next]);
     let text = String::from_utf8(output.stdout).unwrap();
     let lines: Vec<&str> = text.lines().collect();
@@ -1776,13 +1807,13 @@ fn plan_reads_the_current_model_before_dry_activation() {
     let repo = Repo::new("plan-model");
     let old = repo.commit(&[("flake.nix", &flake(&[broken("web1")]))]);
     repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
-    let out = repo.out("wt");
+    let out = repo.out("HEAD");
     repo.reply_plan("root@web1.test", &planned(B, &out, ""));
     let mut reply = nixos(B, "", A, "");
     reply.push(("current-revision", format!("{old}\n")));
     reply.push(("current-model", "{\n".into()));
     repo.reply("root@web1.test", &sections(&reply));
-    let (code, result) = repo.json(&["plan", "web1", "--to", "wt"]);
+    let (code, result) = repo.json(&["plan", "web1"]);
     assert_eq!(code, 2, "{result}");
     assert_eq!(result["error"]["code"], "tool-failed");
     assert!(!repo.root.join("plan.script").exists());
@@ -1790,7 +1821,7 @@ fn plan_reads_the_current_model_before_dry_activation() {
     reply.pop();
     reply.push(("current-model", "{}\n".into()));
     repo.reply("root@web1.test", &sections(&reply));
-    let output = repo.flops(&["--json", "-v", "plan", "web1", "--to", "wt"]);
+    let output = repo.flops(&["--json", "-v", "plan", "web1"]);
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(0), "{result}");
     assert_eq!(result["machines"]["web1"]["bound"]["current"], B);
@@ -1806,10 +1837,9 @@ fn plan_without_a_source_link_still_predicts() {
     repo.reply("root@web1.test", &sections(&nixos(B, "", A, "")));
     repo.reply_plan("root@web1.test", &planned(B, &out, ""));
 
-    let (code, value) = repo.json(&["plan", "web1", "--to", &rev, "--boot"]);
+    let (code, value) = repo.json(&["plan", "web1", "--to", &rev]);
     assert_eq!(code, 0, "{value}");
     let plan = &value;
-    assert_eq!(plan["mode"], json!("boot"));
     assert_eq!(keys(&plan["machines"]["web1"]), ["bound", "predict"]);
     assert_eq!(plan["machines"]["web1"]["bound"]["current"], B);
 }
@@ -1857,12 +1887,10 @@ fn a_failed_dry_activation_is_an_error() {
     let mut reply = planned(B, &out, "Could not acquire lock\n");
     reply[3].1 = "1\n".into();
     repo.reply_plan("root@web1.test", &reply);
-    let file = repo.root.join("web1.plan");
-    let (code, value) = repo.json(&["plan", "web1", "--to", &rev, "-o", file.to_str().unwrap()]);
+    let (code, value) = repo.json(&["plan", "web1", "--to", &rev]);
     assert_eq!((code, &value["error"]["code"]), (2, &json!("tool-failed")));
     let message = value["error"]["message"].as_str().unwrap();
     assert!(message.contains("Could not acquire lock"), "{message}");
-    assert!(!file.exists());
 }
 
 #[test]
@@ -1873,14 +1901,12 @@ fn a_current_system_that_changes_while_planning_refuses_the_plan() {
     std::fs::create_dir_all(&out).unwrap();
     repo.reply("root@web1.test", &sections(&nixos(B, "", A, "")));
     repo.reply_plan("root@web1.test", &planned(A, &out, ""));
-    let file = repo.root.join("web1.plan");
-    let (code, value) = repo.json(&["plan", "web1", "--to", &rev, "-o", file.to_str().unwrap()]);
+    let (code, value) = repo.json(&["plan", "web1", "--to", &rev]);
     assert_eq!(
         (code, &value["error"]["code"]),
         (3, &json!("binding-changed")),
         "{value}"
     );
-    assert!(!file.exists());
     assert!(repo.recorded("nix").is_empty());
     assert!(!repo.root.join("plan.script").exists());
 }
@@ -2003,8 +2029,8 @@ fn a_missing_or_null_target_host_stops_the_whole_command_before_ssh() {
             &["status", "--all"][..],
             &["show", "beta"],
             &["generations", "beta"],
-            &["diff", "--all", "--to", "wt"],
-            &["plan", "--all", "--to", "wt"],
+            &["diff", "--all"],
+            &["plan", "--all"],
             &["machines"],
         ] {
             let (code, value) = repo.json(args);
@@ -2034,8 +2060,8 @@ fn an_ssh_failure_on_the_current_host_never_falls_back_to_local_execution() {
         &["status"][..],
         &["show"],
         &["generations"],
-        &["diff", "--to", "wt"],
-        &["plan", "--to", "wt"],
+        &["diff"],
+        &["plan"],
     ] {
         let (code, value) = repo.json(args);
         assert_eq!(code, 75, "{args:?}: {value}");
@@ -2089,13 +2115,12 @@ fn help_prints_usage_and_version_prints_one_line() {
 }
 
 #[test]
-fn one_saved_plan_covers_each_selected_machine() {
+fn one_preview_covers_each_selected_machine() {
     let repo = Repo::new("plan-inventory");
     let rev = repo.commit(&[(
         "flake.nix",
         &flake(&[machine("one", "one", &[]), machine("two", "two", &[])]),
     )]);
-    let file = repo.root.join("inventory.plan");
     for (name, current, unit) in [("one", A, "a.service"), ("two", B, "b.service")] {
         let host = format!("root@{name}.test");
         repo.reply(&host, &sections(&nixos(current, "", current, "")));
@@ -2108,7 +2133,7 @@ fn one_saved_plan_covers_each_selected_machine() {
             ),
         );
     }
-    let (code, plan) = repo.json(&["plan", "--all", "--to", &rev, "-o", file.to_str().unwrap()]);
+    let (code, plan) = repo.json(&["plan", "--all", "--to", &rev]);
     assert_eq!(code, 0, "{plan}");
     assert_eq!(keys(&plan["machines"]), ["one", "two"]);
     assert_eq!(
@@ -2123,20 +2148,9 @@ fn one_saved_plan_covers_each_selected_machine() {
         plan["machines"]["one"]["bound"]["target"],
         plan["machines"]["two"]["bound"]["target"]
     );
-    let saved = std::fs::read(&file).unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&saved).unwrap(), plan);
     repo.reply_plan("root@two.test", &planned(A, "", ""));
-    let (code, error) = repo.json(&[
-        "plan",
-        "two",
-        "one",
-        "--to",
-        &rev,
-        "-o",
-        file.to_str().unwrap(),
-    ]);
+    let (code, error) = repo.json(&["plan", "two", "one", "--to", &rev]);
     assert_eq!(code, 3, "{error}");
-    assert_eq!(std::fs::read(file).unwrap(), saved);
 }
 
 #[test]
@@ -2151,4 +2165,403 @@ fn plan_resolves_the_target_generation_before_running_its_code() {
     assert_eq!(code, 2, "{error}");
     assert_eq!(error["error"]["code"], "unresolved");
     assert!(!repo.root.join("plan.script").exists());
+}
+
+#[test]
+fn only_committed_changes_reach_the_inventory_and_trial() {
+    let repo = Repo::new("head");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    repo.write("flake.nix", &failing_inventory());
+    repo.git(&["add", "flake.nix"]);
+    repo.write("flake.nix", "invalid!");
+    assert_eq!(repo.json(&["machines"]).0, 0);
+    let (code, plan) = repo.json(&["plan", "web1"]);
+    assert_eq!(code, 0, "{plan}");
+    assert_eq!(plan["to"], json!({"ref": "HEAD", "rev": rev}));
+    for command in [&["apply", "web1"][..], &["apply", "web1", "--test"]] {
+        let (code, result) = repo.json(command);
+        assert_eq!(code, 0, "{result}");
+        assert_eq!(result["machines"][0]["result"], "confirmed");
+    }
+}
+
+#[test]
+fn a_plain_directory_cannot_supply_an_inventory() {
+    let repo = Repo::new("plain");
+    let dir = repo.root.join("plain");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("flake.nix"), flake(&[host("web1", "nixos")])).unwrap();
+    let (code, result) = repo.json(&["--flake", dir.to_str().unwrap(), "machines"]);
+    assert_eq!(code, 2, "{result}");
+    assert_eq!(result["error"]["code"], "usage");
+}
+
+#[test]
+fn former_aliases_do_not_select_systems_or_the_working_tree() {
+    let repo = Repo::new("former-aliases");
+    repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    for name in ["wt", "current", "booted"] {
+        for args in [
+            &["diff", "web1", "--from", name, "--to", "HEAD"][..],
+            &["diff", "web1", "--to", name],
+            &["plan", "web1", "--to", name],
+            &["apply", "web1", "--test", "--to", name],
+        ] {
+            let (code, value) = repo.json(args);
+            assert_eq!(code, 2, "{args:?} {value}");
+            assert_eq!(value["error"]["code"], "usage");
+        }
+    }
+    assert!(repo.recorded("ssh").is_empty());
+}
+
+#[test]
+fn pull_requests_resolve_to_the_fetched_commit_before_ssh() {
+    let repo = Repo::new("pull");
+    let origin = Repo::new("pull-origin");
+    let head = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &head]);
+    let pr = origin.commit(&[(
+        "flake.nix",
+        &flake(&[machine("web1", "web1", &[("new.service", "1")])]),
+    )]);
+    origin.git(&["update-ref", "refs/pull/12/head", &pr]);
+    repo.git(&["remote", "add", "origin", origin.dir.to_str().unwrap()]);
+    let (code, value) = repo.json(&["diff", "web1", "--from", "#12"]);
+    assert_eq!(code, 1, "{value}");
+    let machine = &value["machines"][0];
+    assert_eq!(machine["from"]["ref"], "#12");
+    assert_eq!(machine["from"]["rev"], pr);
+    assert_eq!(machine["to"]["rev"], head);
+    let (code, value) = repo.json(&["apply", "web1", "--to", "#12"]);
+    assert_eq!(code, 2, "{value}");
+    assert_eq!(value["error"]["code"], "usage");
+    assert_eq!(repo.json(&["plan", "web1", "--to", "#13"]).0, 2);
+    assert!(repo.recorded("ssh").is_empty());
+
+    trial(&repo, &pr);
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    let (code, plan) = repo.json(&["plan", "web1", "--to", "#12"]);
+    assert_eq!(code, 0, "{plan}");
+    assert_eq!(plan["to"], json!({"ref": "#12", "rev": pr}));
+    let (code, result) = repo.json(&["apply", "web1", "--test", "--to", "#12"]);
+    assert_eq!(code, 0, "{result}");
+    assert_eq!(result["machines"][0]["result"], "confirmed");
+    repo.git(&["update-ref", "refs/remotes/origin/main", &pr]);
+    let (code, result) = repo.json(&["apply", "web1", "--to", "#12"]);
+    assert_eq!(code, 0, "{result}");
+    assert_eq!(result["machines"][0]["result"], "confirmed");
+
+    let next = origin.commit(&[("README.md", "updated")]);
+    repo.stub(
+        "advance-pr",
+        "#!/bin/sh\ngit upload-pack \"$1\" && git -C \"$1\" update-ref refs/pull/12/head HEAD\n",
+    );
+    repo.git(&["config", "remote.origin.uploadpack", "advance-pr"]);
+    let (code, value) = repo.json(&["diff", "web1", "--from", "#12", "--to", "#12"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["machines"][0]["from"]["rev"], pr);
+    assert_eq!(value["machines"][0]["to"]["rev"], pr);
+
+    let (code, value) = repo.json(&["diff", "web1", "--from", "HEAD", "--to", "#12"]);
+    assert_eq!(code, 1, "{value}");
+    assert_eq!(value["machines"][0]["to"]["rev"], next);
+}
+
+#[test]
+fn apply_names_a_missing_origin_main_before_ssh() {
+    let repo = Repo::new("apply-no-origin");
+    repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    let (code, value) = repo.json(&["apply", "web1"]);
+    assert_eq!(code, 2, "{value}");
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(message.contains("origin/main"), "{message}");
+    assert!(!message.contains("not an ancestor"), "{message}");
+    assert!(repo.recorded("ssh").is_empty());
+}
+
+#[test]
+fn apply_checks_the_resolved_commit_before_ssh() {
+    let repo = Repo::new("apply-ref");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    let head = repo.commit(&[("change", "unmerged")]);
+    let (code, value) = repo.json(&["apply", "web1"]);
+    assert_eq!(code, 2, "{value}");
+    assert_eq!(value["error"]["code"], "usage");
+    assert_eq!(
+        value["error"]["message"],
+        "HEAD is not an ancestor of origin/main"
+    );
+    for reference in ["gen:1", &head] {
+        let (code, value) = repo.json(&["apply", "web1", "--to", reference]);
+        assert_eq!(code, 2, "{value}");
+        assert_eq!(value["error"]["code"], "usage");
+    }
+    assert_eq!(repo.recorded("ssh"), "");
+    for args in [
+        vec!["apply", "web1", "--to", &rev],
+        vec!["apply", "web1", "--test"],
+        vec!["apply", "web1", "--to", &head, "--test"],
+    ] {
+        let (code, value) = repo.json(&args);
+        assert_eq!(code, 75, "{value}");
+    }
+}
+
+#[test]
+fn test_mode_accepts_generations_and_store_paths() {
+    let repo = Repo::new("apply-test");
+    repo.stub("nix", "#!/bin/sh\nexit 0\n");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    trial(&repo, &rev);
+    let out = repo.out(&rev);
+    let mut state = nixos(&out, "", &out, "");
+    state.push(("generations", format!("2 {out} - {rev}\n")));
+    repo.reply("root@web1.test", &sections(&state));
+    repo.reply_plan("root@web1.test", &planned(&out, &out, ""));
+    let meta = Path::new(&out).join("flops");
+    std::fs::create_dir_all(&meta).unwrap();
+    std::fs::write(meta.join("revision"), &rev).unwrap();
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    for reference in ["gen:2", &out] {
+        let (code, value) = repo.json(&["apply", "web1", "--test", "--to", reference]);
+        assert_eq!(code, 0, "{reference} {value}");
+        let request: Value =
+            serde_json::from_slice(&std::fs::read(repo.root.join("request")).unwrap()).unwrap();
+        assert_eq!(request["mode"], "test");
+        assert_eq!(request["bound"]["target"], out);
+        assert_eq!(value["machines"][0]["result"], "confirmed");
+    }
+}
+
+#[test]
+fn apply_checks_both_inventories_before_ssh() {
+    let repo = Repo::new("apply-assertions");
+    let bad = repo.commit(&[("flake.nix", &failing_inventory())]);
+    let good = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &good]);
+    assert_inventory_error(repo.json(&["apply", "web1", "--to", &bad]));
+    repo.commit(&[("flake.nix", &failing_inventory())]);
+    assert_inventory_error(repo.json(&["apply", "web1"]));
+    assert_eq!(repo.recorded("ssh"), "");
+}
+
+#[test]
+fn apply_all_deploys_concurrently_and_reports_every_result() {
+    let repo = Repo::new("apply-all");
+    let rev = repo.commit(&[(
+        "flake.nix",
+        &flake(&[
+            machine("alpha", "alpha", &[]),
+            host("laptop", "darwin"),
+            machine("web1", "web1", &[]),
+        ]),
+    )]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "parallel").unwrap();
+    let (code, value) = repo.json(&["apply", "--all"]);
+    assert_eq!(code, 3, "{value}");
+    let rows = value["machines"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["name"], "alpha");
+    assert_eq!(rows[0]["error"]["code"], "locked");
+    assert_eq!(rows[1]["error"]["code"], "unsupported-platform");
+    assert_eq!(rows[2]["name"], "web1");
+    assert_eq!(rows[2]["result"], "confirmed");
+    assert!(repo.root.join("confirmed").exists());
+    assert!(!repo.recorded("ssh").contains("laptop"));
+}
+
+fn trial(repo: &Repo, rev: &str) {
+    let out = repo.out(rev);
+    repo.reply("root@web1.test", &sections(&nixos(A, "", A, "")));
+    repo.reply_plan("root@web1.test", &planned(A, &out, ""));
+    let mut reply = nixos(&out, "", A, "");
+    reply.push((
+        "current-model",
+        r#"{"firewall":{"enable":true,"tcp":[22]}}"#.to_string() + "\n",
+    ));
+    reply.push(("token", "fresh\n".into()));
+    repo.reply("trial", &sections(&reply));
+}
+
+#[test]
+fn apply_reports_recovery_before_starting_another_trial() {
+    let repo = Repo::new("apply-interrupted");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    for result in ["rolled-back", "failed"] {
+        let event = json!({"deploy": "old", "result": result, "reason": "interrupted"});
+        repo.stub("ssh", &format!("#!/bin/sh\necho '{event}'\n"));
+        let (code, value) = repo.json(&["apply", "web1"]);
+        assert_eq!(code, 2, "{value}");
+        let message = value["machines"][0]["error"]["message"].as_str().unwrap();
+        assert!(message.contains("interrupted trial"), "{message}");
+        if result == "rolled-back" {
+            assert!(
+                message.contains("recovered") && message.contains("rerun"),
+                "{message}"
+            );
+        } else {
+            assert!(message.contains("failed"), "{message}");
+        }
+    }
+}
+
+#[test]
+fn only_a_fresh_connection_to_the_same_trial_can_confirm() {
+    let repo = Repo::new("apply-confirm");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    for (case, code) in [
+        ("premature", 2),
+        ("key", 3),
+        ("token", 3),
+        ("lost", 75),
+        ("mismatch", 1),
+        ("unknown", 1),
+        ("ok", 0),
+    ] {
+        std::fs::write(repo.root.join("case"), case).unwrap();
+        let (actual, value) = repo.json(&["apply", "web1"]);
+        assert_eq!(actual, code, "{case} {value}");
+        assert_eq!(repo.root.join("confirmed").exists(), case == "ok");
+        if case == "ok" {
+            assert_eq!(value["machines"][0]["result"], "confirmed");
+        }
+    }
+    assert_eq!(
+        repo.recorded("ssh")
+            .lines()
+            .filter(|l| l.contains("ControlPath=none") && l.ends_with("sh -s verify"))
+            .count(),
+        6
+    );
+}
+
+#[test]
+fn show_judges_open_ports() {
+    let repo = Repo::new("show-firewall");
+    repo.commit(&[("flake.nix", &flake(&[host("web1", "nixos")]))]);
+    let mut state = nixos(B, "", A, "");
+    let sockets = state
+        .iter_mut()
+        .find(|(name, _)| *name == "listeners")
+        .unwrap();
+    sockets.1.push_str(
+        "tcp LISTEN 0 1 [::]:22 [::]:*\nudp UNCONN 0 0 *:22 *:*\ntcp LISTEN 0 1 127.0.0.1:80 *:*\n",
+    );
+    state.push((
+        "current-model",
+        r#"{"firewall":{"enable":true,"tcp":[22,80]}}"#.to_string() + "\n",
+    ));
+    repo.reply("root@web1.test", &sections(&state));
+    let show = String::from_utf8(repo.flops(&["show", "web1"]).stdout).unwrap();
+    assert!(show.contains("2 open, 1 local, 1 ok, 2 problems"), "{show}");
+}
+
+#[test]
+fn a_trial_requires_evidence_for_each_restart_and_reload() {
+    let repo = Repo::new("trial-units");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    trial(&repo, &rev);
+    let changes = "would restart the following units: a.service\nwould reload the following units: b.service\n";
+    repo.reply_plan("root@web1.test", &planned(A, &repo.out(&rev), changes));
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    for (invocation, reload, start, result) in [
+        ("first", "success", "new", "mismatch"),
+        ("second", "failed", "new", "mismatch"),
+        ("second", "success", "old", "unknown"),
+        ("second", "success", "new", "match"),
+    ] {
+        let readings = json!({
+            "token": "fresh",
+            "before": {"a.service": {"invocation": "first"}, "b.service": {"start": "old"}},
+            "after": {"a.service": {"invocation": invocation}, "b.service": {"reload": reload, "start": start}},
+        });
+        std::fs::write(repo.root.join("readings"), format!("{readings}\n")).unwrap();
+        let (code, value) = repo.json(&["apply", "web1", "--test"]);
+        assert_eq!(code, i32::from(result != "match"), "{value}");
+        assert_eq!(
+            value["machines"][0]["verification"]["result"], result,
+            "{value}"
+        );
+        assert_eq!(repo.root.join("confirmed").exists(), result == "match");
+    }
+}
+
+#[test]
+fn a_trial_checks_ranges_and_interface_rules() {
+    let repo = Repo::new("interface-ports");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    trial(&repo, &rev);
+    let mut state = nixos(&repo.out(&rev), "", A, "");
+    let sockets = state
+        .iter_mut()
+        .find(|(name, _)| *name == "listeners")
+        .unwrap();
+    sockets
+        .1
+        .push_str("udp UNCONN 0 0 192.0.2.1:53 *:*\ntcp LISTEN 0 1 192.0.2.2:80 *:*\n");
+    state.push((
+        "interfaces",
+        "net0 192.0.2.1/24\nnet1 192.0.2.2/24\n".into(),
+    ));
+    state.push(("current-model",r#"{"firewall":{"enable":true,"tcp":[22],"trustedInterfaces":["net1"],"interfaces":{"net0":{"udpRanges":[{"from":53,"to":54}]}}}}"#.to_string() + "\n"));
+    state.push(("token", "fresh\n".into()));
+    repo.reply("trial", &sections(&state));
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    let (code, value) = repo.json(&["apply", "web1", "--test"]);
+    assert_eq!(code, 1, "{value}");
+    let value = &value["machines"][0]["verification"];
+    assert_eq!(value["ports"]["ok"], 3);
+    assert_eq!(value["ports"]["missing"], json!(["udp/54"]));
+    assert_eq!(value["ports"]["unexpected"], json!([]));
+}
+
+#[test]
+fn apply_refuses_darwin_before_ssh() {
+    let repo = Repo::new("apply-darwin");
+    repo.commit(&[("flake.nix", &flake(&[host("laptop", "darwin")]))]);
+    let (code, value) = repo.json(&["apply", "laptop", "--test"]);
+    assert_eq!(code, 2, "{value}");
+    assert_eq!(value["error"]["code"], "unsupported-platform");
+    assert!(repo.recorded("ssh").is_empty());
+}
+
+#[test]
+fn rollback_selects_the_previous_existing_generation_under_the_lock() {
+    let repo = Repo::new("rollback");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    let out = repo.out(&rev);
+    let mut reply = nixos(B, "", B, "");
+    reply.push(("profile", "system-5-link\n".into()));
+    reply.push(("generations", format!("2 {out} - {rev}\n5 {B}\n7 {A}\n")));
+    repo.reply("root@web1.test", &sections(&reply));
+    repo.reply_plan("root@web1.test", &planned(B, &out, ""));
+    let mut trial = nixos(&out, "", B, "");
+    trial.push((
+        "current-model",
+        "{\"firewall\":{\"enable\":false}}\n".into(),
+    ));
+    trial.push(("token", "fresh\n".into()));
+    repo.reply("trial", &sections(&trial));
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    let (code, value) = repo.json(&["rollback", "web1", "--confirm-timeout", "13"]);
+    assert_eq!(code, 0, "{value}");
+    let request: Value =
+        serde_json::from_slice(&std::fs::read(repo.root.join("request")).unwrap()).unwrap();
+    assert_eq!(request["bound"]["target"], out);
+    assert_eq!(request["generation"], 2);
+    assert_eq!(request["timeout"], 13);
+    assert!(repo.root.join("confirmed").exists());
+    reply.push(("profile", "system-2-link\n".into()));
+    repo.reply("root@web1.test", &sections(&reply));
+    assert_eq!(repo.json(&["rollback", "web1"]).0, 2);
 }

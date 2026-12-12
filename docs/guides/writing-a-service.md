@@ -175,7 +175,8 @@ to the corresponding module.
 `web1` is the server. Every NixOS machine, `web1` included, is an agent.
 flops adds `web1.metrics.example` and `web2.metrics.example` to both hosts
 files. Prometheus scrapes `web1` on the default port and `web2` on port 9200.
-Run `flops machines` to check the default SSH destinations, `root@web1`
+Commit the service and inventory. Run `flops machines` to check the
+default SSH destinations at `HEAD`, `root@web1`
 and `root@web2`. If those names need a domain, you can
 [set a common suffix](../reference/inventory.md#adding-fields-to-machines).
 

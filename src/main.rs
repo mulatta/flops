@@ -1,3 +1,4 @@
+mod apply;
 mod cli;
 mod compare;
 mod eval;
@@ -11,6 +12,7 @@ mod plan;
 mod position;
 mod reference;
 mod resolve;
+mod verify;
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -25,7 +27,6 @@ use output::{
     DiffResult, Difference, Error, Evidence, MachineDiff, MachinePlan, MachineStatus, PlanResult,
     PlanTarget, Report, Revision, ShowResult, StatusResult, SystemRef, computed, observed,
 };
-use plan::Mode;
 use reference::Ref;
 
 fn main() -> ExitCode {
@@ -40,13 +41,7 @@ fn main() -> ExitCode {
             return ExitCode::from(error.exit_code());
         }
     };
-    let iets = Iets {
-        impure: args.impure,
-        verbose: args.verbose,
-        batch: std::cell::Cell::new(args.eval_batch),
-        evaluated: Default::default(),
-        drvs: Default::default(),
-    };
+    let iets = Iets::new(args.impure, args.verbose, args.eval_batch);
     let result = match &args.command {
         Command::Help => Ok(Report::Help),
         Command::Version => Ok(Report::Version),
@@ -70,7 +65,11 @@ fn main() -> ExitCode {
                 let observation = machine::observe(
                     &host,
                     &inventory.machines[&host],
-                    Query::State,
+                    if matches!(args.command, Command::Show { .. }) {
+                        Query::Model
+                    } else {
+                        Query::State
+                    },
                     iets.verbose,
                 )?;
                 Ok(match args.command {
@@ -83,13 +82,15 @@ fn main() -> ExitCode {
         Command::Diff { target, from, to } => {
             Flake::open(&args.flake).and_then(|flake| diff(&flake, &iets, target, from, to))
         }
-        Command::Plan {
+        Command::Deploy {
             target,
-            to,
-            mode,
-            output,
+            action,
+            timeout,
         } => Flake::open(&args.flake)
-            .and_then(|flake| plan(&flake, &iets, target, to, *mode, output.as_deref())),
+            .and_then(|flake| apply::run(&flake, &iets, target, action, timeout.get())),
+        Command::Plan { target, to } => {
+            Flake::open(&args.flake).and_then(|flake| plan(&flake, &iets, target, to))
+        }
     };
     let (text, code) = match (&result, args.json) {
         (Ok(report), true) => (output::json(Ok(report)), report.exit_code()),
@@ -162,7 +163,7 @@ enum Side {
 impl Side {
     fn new(flake: &Flake, iets: &Iets, reference: &Ref) -> Result<Side, Error> {
         match reference {
-            Ref::Rev(_) | Ref::WorkTree => {
+            Ref::Rev(_) | Ref::PullRequest(_) => {
                 let source = flake.resolve(reference)?;
                 let inventory = iets.inventory(&source)?;
                 Ok(Side::Tree(source, inventory))
@@ -205,8 +206,9 @@ impl Side {
                     Stored::resolve(flake, iets, reference, observed, Some(local))?
                         .system(iets, host, local)
                 };
-                if let Query::Diff(_) = query
-                    && let Some(built) = observation.models.get(&observed.link.out)
+                if let Query::Diff = query
+                    && observed.link.out == observation.current.out
+                    && let Some(built) = &observation.model
                 {
                     let installable = match &built.drv {
                         Some(drv) if std::path::Path::new(drv).is_file() => drv.clone(),
@@ -335,11 +337,14 @@ fn diff(
     from: &Ref,
     to: &Ref,
 ) -> Result<Report, Error> {
-    let from = Side::new(flake, iets, from)?;
-    let query = Query::Diff(to);
-    let to = Side::new(flake, iets, to)?;
+    let start = Side::new(flake, iets, from)?;
+    let end = if from == to {
+        &start
+    } else {
+        &Side::new(flake, iets, to)?
+    };
     let mut machines = Vec::new();
-    if let (Side::Tree(a, old), Side::Tree(b, new)) = (&from, &to) {
+    if let (Side::Tree(a, old), Side::Tree(b, new)) = (&start, end) {
         let names = target.resolve(&[old, new])?;
         let (left, right): (Vec<_>, Vec<_>) = names
             .iter()
@@ -364,12 +369,26 @@ fn diff(
         let inventory = iets.targets(flake)?;
         for name in target.resolve(&[&inventory])? {
             let machine = &inventory.machines[&name];
-            let observation = (matches!(from, Side::OnMachine(_))
-                || matches!(to, Side::OnMachine(_)))
-            .then(|| machine::observe(&name, machine, query, iets.verbose))
+            let observation = (matches!(start, Side::OnMachine(_))
+                || matches!(end, Side::OnMachine(_)))
+            .then(|| machine::observe(&name, machine, Query::Diff, iets.verbose))
             .transpose()?;
-            let to = to.system(flake, iets, &name, machine, observation.as_ref(), query)?;
-            let from = from.system(flake, iets, &name, machine, observation.as_ref(), query)?;
+            let to = end.system(
+                flake,
+                iets,
+                &name,
+                machine,
+                observation.as_ref(),
+                Query::Diff,
+            )?;
+            let from = start.system(
+                flake,
+                iets,
+                &name,
+                machine,
+                observation.as_ref(),
+                Query::Diff,
+            )?;
             let difference = compare_systems(iets, from, to)?;
             machines.push(MachineDiff { name, difference });
         }
@@ -400,7 +419,7 @@ fn status(flake: &Flake, iets: &Iets, target: &Target) -> Result<Report, Error> 
     let inventory = iets.targets(flake)?;
     let names = target.resolve(&[&inventory])?;
     let checkout = flake.checkout();
-    let reference = checkout.and_then(position::reference);
+    let reference = position::reference(checkout);
     let position = |observation: &Observation| {
         position::position(
             checkout,
@@ -435,14 +454,7 @@ fn status(flake: &Flake, iets: &Iets, target: &Target) -> Result<Report, Error> 
     }))
 }
 
-fn plan(
-    flake: &Flake,
-    iets: &Iets,
-    target: &Target,
-    to: &Ref,
-    mode: Mode,
-    file: Option<&std::path::Path>,
-) -> Result<Report, Error> {
+fn plan(flake: &Flake, iets: &Iets, target: &Target, to: &Ref) -> Result<Report, Error> {
     let inventory = iets.targets(flake)?;
     let names = target.resolve(&[&inventory])?;
     if let Some(name) = names
@@ -462,9 +474,16 @@ fn plan(
     let mut targets = Vec::new();
     for name in names {
         let machine = &inventory.machines[&name];
-        let observation = machine::observe(&name, machine, Query::Plan, iets.verbose)?;
+        let observation = machine::observe(&name, machine, Query::Model, iets.verbose)?;
         let out = side
-            .system(flake, iets, &name, machine, Some(&observation), Query::Plan)?
+            .system(
+                flake,
+                iets,
+                &name,
+                machine,
+                Some(&observation),
+                Query::Model,
+            )?
             .out;
         targets.push((name, machine, out, observation.current.out));
     }
@@ -479,36 +498,11 @@ fn plan(
             },
         );
     }
-    let result = PlanResult {
-        flops: 1,
-        mode,
+    Ok(Report::Plan(PlanResult {
         to: PlanTarget {
             reference: to.to_string(),
             rev: revision,
         },
         machines,
-    };
-    if let Some(file) = file {
-        save_plan(file, &result).map_err(|e| {
-            Error::flops(
-                "tool-failed",
-                format!("cannot write {}: {e}", file.display()),
-            )
-        })?;
-    }
-    Ok(Report::Plan(result))
-}
-
-fn save_plan(file: &std::path::Path, plan: &PlanResult) -> std::io::Result<()> {
-    let mut partial = file.as_os_str().to_owned();
-    partial.push(format!(".{}.partial", std::process::id()));
-    let mut output = std::fs::File::create_new(&partial)?;
-    let text = serde_json::to_string_pretty(plan).expect("a plan serializes") + "\n";
-    let result = output
-        .write_all(text.as_bytes())
-        .and_then(|()| std::fs::rename(&partial, file));
-    if result.is_err() {
-        let _ = std::fs::remove_file(partial);
-    }
-    result
+    }))
 }

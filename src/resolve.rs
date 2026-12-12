@@ -16,34 +16,25 @@ pub fn on_machine(
     observation: &Observation,
     reference: &Ref,
 ) -> Result<Observed, Error> {
-    let link = match reference {
-        Ref::Current => observation.current.clone(),
-        Ref::Booted => match &observation.nixos {
-            Some(nixos) => nixos.booted.clone(),
-            None => {
-                return Err(Error::flops(
-                    "unsupported-platform",
-                    format!("{host} is a darwin machine, which has no booted system"),
-                ));
-            }
-        },
+    let (link, generation) = match reference {
+        Ref::Live => (
+            &observation.current,
+            observation.generation(&observation.current.out),
+        ),
         Ref::Generation(n) => {
-            return match observation.generations.iter().find(|g| g.number == *n) {
-                Some(generation) => Ok(Observed {
-                    link: generation.link.clone(),
-                    generation: Some(*n),
-                    evidence: Evidence::Observed,
-                }),
-                None => Err(Error::usage(format!(
-                    "{host} has no system profile generation {n}"
-                ))),
-            };
+            let generation = observation
+                .generations
+                .iter()
+                .find(|g| g.number == *n)
+                .ok_or_else(|| {
+                    Error::usage(format!("{host} has no system profile generation {n}"))
+                })?;
+            (&generation.link, Some(*n))
         }
         other => return Err(Error::usage(format!("'{other}' names no system on {host}"))),
     };
-    let generation = observation.generation(&link.out);
     Ok(Observed {
-        link,
+        link: link.clone(),
         generation,
         evidence: Evidence::Observed,
     })
@@ -146,7 +137,7 @@ mod tests {
     #[test]
     fn current_is_the_newest_generation_with_its_path() {
         let observation = Observation {
-            models: Default::default(),
+            model: None,
             current: Link {
                 out: A.into(),
                 source: None,
@@ -158,7 +149,7 @@ mod tests {
             failed_units: vec![],
             listeners: vec![],
         };
-        let observed = on_machine("web1", &observation, &Ref::Current).unwrap();
+        let observed = on_machine("web1", &observation, &Ref::Live).unwrap();
         assert_eq!(observed.generation, Some(2));
         assert!(matches!(observed.evidence, Evidence::Observed));
     }
@@ -186,15 +177,15 @@ mod tests {
         let clean = link(rev);
         let dirty = link(&format!("{rev}-dirty"));
         assert_eq!(
-            origin(&Ref::Current, &clean, |_| true).unwrap(),
+            origin(&Ref::Live, &clean, |_| true).unwrap(),
             Origin::Commit(rev)
         );
         assert_eq!(
-            origin(&Ref::Current, &clean, |_| false).unwrap(),
+            origin(&Ref::Live, &clean, |_| false).unwrap(),
             Origin::Link("/nix/store/s-source")
         );
         assert_eq!(
-            origin(&Ref::Current, &dirty, |_| true).unwrap(),
+            origin(&Ref::Live, &dirty, |_| true).unwrap(),
             Origin::Link("/nix/store/s-source")
         );
     }

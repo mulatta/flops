@@ -1,13 +1,11 @@
 # JSON output
 
-Status: the output of `help`, `version`, `machines`, `status`, `show`, `generations`, `diff`,
-and `plan`, and the plan file, are implemented. The rest is design.
-
 With `--json`, every command prints one JSON object on stdout. Logs go to
 stderr.
 
 On success the object is the command's result, as [Results](#results)
-lists it. On failure it is `{"error": ERROR}` with an [error](#errors), and
+lists it. If a deployment fails after machine selection, the result includes a
+per-machine error and any remaining machines. For other errors it is `{"error": ERROR}` with an [error](#errors), and
 the exit code is the one in [Exit status](cli.md#exit-status). A bad command
 line with `--json` also prints an error object. The version of this format
 is `format` in the result of [help](#help), and a reader refuses a version
@@ -15,7 +13,7 @@ newer than it knows.
 
 ## System references
 
-Every place that names a system uses this object:
+`diff` uses this object for each side of a comparison.
 
 ```json
 {
@@ -31,12 +29,12 @@ Every place that names a system uses this object:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `ref` | string | The reference as given |
-| `rev` | null or string | The commit of a git revision or the commit recorded by an observed system, when known |
-| `dirty` | boolean | Whether the tree had uncommitted changes |
+| `ref` | string | The requested reference, `live` for an omitted `--from`, or `HEAD` for an omitted `--to`. `live` is an output label. |
+| `rev` | null or string | The resolved commit of a git revision or pull request, or the commit of an observed system when known |
+| `dirty` | boolean | Whether the observed revision ends in `-dirty`. A git revision or pull request always gives `false`. |
 | `drv` | string | The toplevel derivation path |
 | `out` | string | The toplevel output path |
-| `generation` | null or integer | The system profile generation, when read from the machine. For `current` and `booted`, the newest generation with the same path. |
+| `generation` | null or integer | The system profile generation, when read from the machine. For the running system, the newest generation with the same path. |
 | `evidence` | `"computed"`, `"observed"`, or `"proven"` | How `out` was obtained |
 
 ## Values with evidence
@@ -62,10 +60,8 @@ When SSH cannot reach a machine, `status` reports each missing value as
 | `show` | `current`, `booted`, `source`, `revision`, `profile`, `failedUnits`, `listeners`. See [show](#show). |
 | `generations` | `generations`: the observed system profile generations. See [generations](#generations). |
 | `diff` | `machines`: one comparison per selected machine. See [diff](#diff). |
-| `plan` | The plan object, see [Plan file](#plan-file) |
-| `apply` | `deploy`, `generation`, `result`, `rebootRequired` |
-| `verify` | `deploy`, `predicted`, `actual`, `result` |
-| `log` | `entries`: ledger lines, see [Files on the machine](files.md#ledgerjsonl) |
+| `plan` | The [preview](#preview) |
+| `apply`, `rollback` | `machines` contains `name`, `deploy`, `generation`, `result`, `rebootRequired`, `verification`, and `error` per machine. `apply --all` runs concurrently and reports every machine in name order, including failures. |
 
 ### `status`
 
@@ -124,7 +120,7 @@ The [status table](cli.md#status-table) shows a subset of these fields.
 | `failedUnits` | Failed systemd units on NixOS, or `org.nixos.` launchd labels with a nonzero status on nix-darwin |
 | `bootParts` | The parts among `kernel`, `initrd`, and `kernel-modules` that differ between the booted and current systems |
 | `bootRequired` | `true` when `bootParts` is not empty |
-| `position` | Where the commit in `current.revision` sits against `ref`. `place` is `onRef` with `behind`, `notOnRef`, `notInCheckout`, or `unknown` with a `reason`: `no-revision`, `not-a-git-checkout`, `no-reference`, or `git-failed`. For a dirty tree, `rev` is the commit under it and `dirty` is `true`. `committed` is the commit time in seconds since the epoch, read from the checkout, or `null` when the checkout lacks the commit. |
+| `position` | Where the commit in `current.revision` sits against `ref`. `place` is `onRef` with `behind`, `notOnRef`, `notInCheckout`, or `unknown` with a `reason`: `no-revision`, `no-reference`, or `git-failed`. For a dirty tree, `rev` is the commit under it and `dirty` is `true`. `committed` is the commit time in seconds since the epoch, read from the checkout, or `null` when the checkout lacks the commit. |
 
 On a darwin machine, `booted`, `bootParts`, and `bootRequired`
 have the reason `unsupported-platform`.
@@ -209,7 +205,7 @@ table, so the two always list the same commands.
     { "name": "observe-target", "meaning": "reads the machine over SSH at its targetHost, even when the machine runs flops. The default login is root" }
   ],
   "exitCodes": [
-    { "code": 1, "meaning": "diff succeeded and found a difference. --json includes the result" }
+    { "code": 1, "meaning": "diff succeeded and found a difference, or a deployment failed. --json includes the result" }
   ]
 }
 ```
@@ -219,33 +215,37 @@ table, so the two always list the same commands.
 | `format` | The version of the JSON output of every command. A reader refuses a version newer than it knows. |
 | `usage` | The synopsis. A command's `usage` takes the place of `COMMAND [ARGS]`. |
 | `commands` | One object per implemented command, in the order of the usage text |
-| `commands[].effects` | All effects the command can have across its options and references. A single run can do less. For example, `diff --from main --to wt` reads no target. A command with an empty list only prints. |
+| `commands[].effects` | All effects the command can have across its options and references. A single run can do less. For example, `diff --from main` reads no target. A command with an empty list only prints. |
 | `effects` | Every effect with its meaning, in the order of the table below |
 | `exitCodes` | Every exit code with its meaning, as in [Exit status](cli.md#exit-status) |
 
 | Effect | Meaning | Commands |
 |---|---|---|
-| `evaluate-flake` | Evaluates the checkout's flake with `iets` on this workstation. flops disables import from derivation. `iets` caches inputs and results under `XDG_CACHE_HOME`. | `machines`, `status`, `show`, `generations`, `diff`, `plan` |
-| `write-local-store` | Adds paths to this workstation's Nix store: the `.drv` files of a batch evaluation (`--eval-batch`) with their inputs, and a target's flake source that `nix copy --from` copies from it | `diff`, `plan` |
-| `observe-target` | Reads the machine over SSH at its `targetHost`, even when the machine runs flops. See [Reading a machine](cli.md#reading-a-machine). | `status`, `show`, `generations`, `diff`, `plan` |
-| `run-target-code-as-root` | Puts the target system into the target's store and runs that system's code, `switch-to-configuration dry-activate`, as root. flops does not bound what that code writes. It requests no switch, no profile change, and no GC root. | `plan` |
+| `evaluate-flake` | Evaluates the checkout's flake with `iets` on this workstation. flops disables import from derivation. `iets` caches inputs and results under `XDG_CACHE_HOME`. | `machines`, `status`, `show`, `generations`, `diff`, `plan`, `apply`, `rollback` |
+| `write-local-store` | Adds paths to this workstation's Nix store: the `.drv` files of a batch evaluation (`--eval-batch`) with their inputs, and a target's flake source that `nix copy --from` copies from it | `diff`, `plan`, `apply`, `rollback` |
+| `observe-target` | Reads the machine over SSH at its `targetHost`, even when the machine runs flops. See [Reading a machine](cli.md#reading-a-machine). | `status`, `show`, `generations`, `diff`, `plan`, `apply`, `rollback` |
+| `run-target-code-as-root` | Puts the target system into the target's store and runs that system's code, `switch-to-configuration dry-activate`, as root. flops does not bound what that code writes. | `plan`, `apply`, `rollback` |
+| `deploy` | Activates the system and checks the trial. A switch also updates the profile and boot entry. | `apply`, `rollback` |
+| `fetch-pull-request` | Fetches `refs/pull/N/head` from `origin` into the checkout for a `#N` reference | `diff`, `plan`, `apply` |
 
 A new kind of effect gets a new tag. A program that meets a tag it does not
 know asks before it runs the command.
 
-### `verify`
+### Trial verification
 
-`verify` reports `result` as `"match"`, `"mismatch"`, or `"unknown"`. It is
-`"unknown"` when the ledger lacks the records of the deploy.
+For `apply` and `rollback`, `machines[].verification` is null when flops
+could not check the trial. Otherwise it reports the
+[checks](cli.md#verifying-a-system) in `current`, `rebootRequired`,
+`failedUnits`, `ports`, `restarts`, `reloads`, and `result`.
+The result is `"match"`, `"mismatch"`, or `"unknown"`. A mismatch takes
+precedence over missing evidence. The `restarts` and `reloads` maps give
+the result for each predicted unit. The `ports` object contains its own
+`result`, the count `ok`, and the `missing` and `unexpected` lists.
 
-## Plan file
-
-`flops plan -o FILE` saves the same object that `--json` prints.
+## Preview
 
 ```json
 {
-  "flops": 1,
-  "mode": "switch",
   "to": { "ref": "main", "rev": "3f2a…" },
   "machines": {
     "web1": {
@@ -264,10 +264,10 @@ know asks before it runs the command.
 }
 ```
 
-`flops` is the plan format version. The mode is `switch`, `boot`, or
-`test`. The shared target reference records the input as `ref` and its
-resolved git commit as `rev`. For the working tree, a store path, or a
-reference to a system on a machine, `rev` is null.
+The shared target reference records the input as `ref` and its
+resolved git commit as `rev`. For example, `--to '#12'` gives `"#12"`
+in `ref` and the fetched commit in `rev`. For a store path or generation,
+`rev` is null.
 
 | Field under `machines.NAME` | Meaning |
 |---|---|
@@ -276,9 +276,6 @@ reference to a system on a machine, `rev` is null.
 | `bound.current` | The target of `/run/current-system` when flops planned |
 | `bound.profile` | The resolved system profile path, or null when the machine has no profile |
 | `predict` | The observed dry activation. The four action lists name units. `other` holds the remaining output lines. |
-
-The planned `apply FILE` command uses the saved machines, targets, and
-mode. It checks the bindings and predictions again.
 
 ## Errors
 
@@ -305,8 +302,14 @@ mode. It checks the bindings and predictions again.
 | `unresolved` | An observed path names no clean commit that the checkout has and has no source link, or its commit or source evaluates to another path. The message says which. |
 | `unreachable` | `ssh` could not connect or log in to the machine. Its `source` is `"ssh"`, and the exit code is 75. |
 | `unsupported-platform` | The command does not support the machine's class |
-| `binding-changed` | `apply` found a binding that differs from the plan, or `current` changed while `plan` ran. The exit code is 3. |
+| `binding-changed` | `apply` found a changed binding, or `current` changed while `plan` ran. The exit code is 3. |
 | `locked` | Another deploy holds the machine |
+| `deployment-failed` | The trial failed verification or the target did not confirm. Check the machine's `result` and `verification`. |
+
+If the target finds an interrupted trial before `apply` or `rollback`, it
+runs recovery and skips the new deployment. flops reports `tool-failed`
+for that machine and gives the recovery outcome in `message`. After a
+successful recovery, rerun the command.
 
 ### Inventory assertions
 
@@ -323,7 +326,7 @@ mode. It checks the bindings and predictions again.
 }
 ```
 
-Before connecting over SSH, flops checks the working tree's inventory and
+Before connecting over SSH, flops checks the inventory at `HEAD` and
 any target inventory it can read locally. When flops resolves an observed
 path through its commit or source, it checks that inventory too.
 `diff` skips that evaluation when it reads the model over SSH and has
@@ -332,5 +335,5 @@ the corresponding derivation in the local store.
 to any machine or runs dry activation.
 
 When a system's source lacks `flops.data` or a declaration for the machine,
-flops uses the working tree's `attrPath`. An assertion failure or an
+flops uses the `attrPath` at `HEAD`. An assertion failure or an
 evaluation error stops the command.

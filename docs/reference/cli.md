@@ -1,14 +1,12 @@
 # CLI
 
-Status: `machines`, `status`, `show`, `generations`, `diff`, and `plan` are implemented.
-`apply`, `rollback`, `verify`, and `log` are design.
-
 ```
 flops [--flake PATH] [--impure] [--eval-batch N] [--json] [-v] COMMAND [ARGS]
 ```
 
-The CLI reads the inventory from `flops.data` in the flake. It evaluates a
-machine's configuration at the machine's `attrPath`.
+The CLI reads the inventory from `flops.data` at the checkout's `HEAD`
+commit. It ignores uncommitted changes. It evaluates each machine's
+configuration at the machine's `attrPath`.
 
 flops passes `--option allow-import-from-derivation false` to every `iets`
 command so evaluation never starts a build. flops does not support flakes
@@ -18,9 +16,9 @@ that require import from derivation (IFD), even with `--impure`.
 
 | Option | Default | Effect |
 |---|---|---|
-| `--flake PATH` | `.` | The local flake that declares the inventory. iets evaluates local flakes only. |
+| `--flake PATH` | `.` | The directory of the flake in a git checkout with a `HEAD` commit. |
 | `--impure` | off | Pass `--impure` to every `iets eval`, `iets eval-jobs`, and `iets diff`. Pure mode refuses a `path:` or `git+file:` input outside the flake, such as a local checkout of flops. An impure evaluation can read the environment, so its result holds for this workstation only. |
-| `--eval-batch N` | `6` | When both references are git revisions or `wt`, `diff` evaluates up to N machines per `iets eval-jobs` process. `0` evaluates each value in its own `iets` process. A batch writes the `.drv` files it evaluates to the local store through the daemon, and the comparisons then read them. When a batch fails, the rest of the command evaluates one value per process. |
+| `--eval-batch N` | `6` | When both references name commits, `diff` evaluates up to N machines per `iets eval-jobs` process. `0` evaluates each value in its own `iets` process. A batch writes the `.drv` files it evaluates to the local store through the daemon, and the comparisons then read them. When a batch fails, the rest of the command evaluates one value per process. |
 | `--json` | off | Print JSON on stdout. The format is in [JSON output](json.md). |
 | `-v` | off | Print each `iets`, `ssh`, and `nix` command before it runs |
 
@@ -29,10 +27,6 @@ flops colors its tables when standard output is a terminal. A non-empty
 `NO_COLOR` turns color off. A `CLICOLOR_FORCE` that is not empty and not `0`
 turns color on when standard output is not a terminal, and `NO_COLOR` wins
 over it.
-
-The CLI warns when `PATH` is not inside a git repository. A plain directory is
-copied whole, untracked files included, so its systems differ from the ones
-that CI builds from git.
 
 ## Commands
 
@@ -44,19 +38,16 @@ that CI builds from git.
 | `status [HOST…] [--all]` | One row per machine with its state, name, source, reboot requirement, and failed units. See [Status table](#status-table). | Read |
 | `show [HOST]` | The active system, profile, failed services, and listening ports. See [Show table](#show-table). | Read |
 | `generations [HOST]` | One row per generation. The newest generation with the current or booted path carries the corresponding mark. | Read |
-| `diff [HOST…] [--all] [--from REF] --to REF` | One row per system or model change. An unchanged machine has one `same` row. | Read without `--from` |
-| `plan [HOST…] [--all] --to REF [--boot \| --test] [-o FILE]` | One row per predicted unit action. Save the selected machines together with `-o FILE`. | Runs the target's dry activation as root, and adds store paths |
-| `apply PLAN` | Run the plan | Root |
-| `rollback HOST [--to gen:N] [--yes]` | Make a plan to the previous generation, or to generation N, and apply it after you confirm | Root |
-| `verify HOST [--deploy ID]` | Compare a deploy's prediction with what happened, and append the result to the ledger. Without `--deploy`, the last deploy. | Read, and write the ledger |
-| `log HOST [-n N]` | Print the ledger, newest first | Read |
+| `diff [HOST…] [--all] [--from REF] [--to REF]` | One row per system or model change. An unchanged machine has one `same` row. | Read without `--from` or with a generation on either side |
+| `plan [HOST…] [--all] [--to REF]` | Preview unit actions. The default target is `HEAD`. | Runs the target's dry activation as root and adds store paths |
+| `apply HOST\|--all [--to REF] [--test] [--confirm-timeout SECONDS]` | Activate and verify the target | Root |
+| `rollback HOST [--confirm-timeout SECONDS]` | Switch back to the previous profile generation | Root |
 
-`diff` without `--from` compares from the observed `current` system of each selected machine.
-It reads [`flops/model.json`](files.md#modeljson) over SSH when available.
-See [References](#references) for how flops compares the systems.
-With `--from`, use git revisions, `wt`, or local store paths for both references.
-This comparison uses no SSH. Two revisions can be compared even if an older
-inventory lacks `targetHost`.
+By default, `diff` compares each machine's running system with `HEAD`.
+Use `--from` to change the starting point and `--to` to change the target.
+Either option accepts any [reference](#references). If both sides name
+commits or local store paths, flops never contacts the machine. It can
+compare two commits even if an older inventory lacks `targetHost`.
 
 `plan` runs the target system's `switch-to-configuration dry-activate` as
 root on the machine. That is code of the target: it takes the switch lock in
@@ -80,21 +71,85 @@ check can stop activation after the copy. The plan registers no GC root.
 
 The text table lists one row per unit to stop, restart, reload, or start.
 The JSON result includes every selected machine and the other dry-activation
-messages. After every machine succeeds, `-o FILE` atomically replaces
-the file with that result. A failed plan preserves an existing file.
+messages. The preview makes no profile or boot changes.
 
-`rollback` asks for confirmation on a terminal. With `--yes`, it does not ask.
+## Applying a revision
 
-The plan's mode decides what `apply` changes:
+Install the current [NixOS module](module.md) on the machine first. The
+running system must have `flops/deploy`. Its boot installer must have
+recorded the next boot entry in `/var/lib/flops/boot`.
 
-| Mode | Activates now | Profile and boot entry |
-|---|---|---|
-| default | Yes, after the bindings pass | Set after confirmation |
-| `--boot` | No | Set |
-| `--test` | Yes | Unchanged |
+Fetch `origin/main` before deploying. For a switch, flops checks that the
+target commit is an ancestor of the local `origin/main` before it connects
+to the machine. If Git cannot read `origin/main`, flops reports the Git
+error. If the commit falls outside its history, flops reports a usage error.
+This check applies to `HEAD`, an explicit git revision, and a fetched pull
+request. A store path or generation requires `--test`.
 
-In the default mode and with `--test`, `apply` activates the previous
-system again if confirmation times out.
+Use `--test` to activate any [reference](#references), including an
+unmerged commit. A test leaves the profile and boot entry alone.
+Only test code you trust. Both `plan` and `apply` run target code as root.
+
+For a revision, both inventories must pass their assertions before
+flops connects. A machine reference requires an observation first.
+The operator needs root over SSH and the system must be available for
+[copy or realisation](#commands). The target holds a lock while flops
+observes the machine, copies the closure, and runs dry activation.
+flops writes the prediction to standard error before it starts the trial.
+
+The target runs `switch-to-configuration test`. A second SSH connection
+to the target revision's address must present the same host key and
+the token for this trial. After verification, a switch sets the profile
+and runs `switch-to-configuration boot`. Without confirmation
+the target restores the original paths. Recovery resumes after a reboot.
+If the target finds an interrupted trial before a new deployment, it runs
+recovery and stops. When flops reports that recovery succeeded, rerun the
+command to start the requested deployment.
+
+The target starts a 60-second timer when trial activation finishes.
+`--confirm-timeout SECONDS` changes that interval for `apply` or
+`rollback`. Use a positive integer. Allow time for the unit readings,
+a fresh login, and verification. Copy and activation time do not count.
+
+With `--all`, flops deploys all selected machines concurrently. Each
+machine takes its own lock, verifies its own trial and confirms or
+reverts independently. The output includes every result in name order.
+If any machine fails, flops returns the highest failure exit code.
+To control the order, run `flops apply HOST` separately for each machine.
+
+## Rolling back
+
+`flops rollback HOST` takes the same lock as `apply`. It selects the highest
+existing generation number below the current profile generation. If none
+exists, flops reports `no previous generation` and exits with code 2.
+
+flops resolves the generation through its revision or source link, checks
+the inventory assertions, and requires the exact recorded system path.
+It runs the same dry activation, trial, and fresh SSH verification as
+`apply`. On confirmation, the target runs `nix-env --switch-generation`
+and installs the boot entry. This creates no new generation. If installation
+fails, the target restores the original profile generation, boot entry,
+and running system.
+
+## Verifying a system
+
+During a trial, `apply` and `rollback` check the running path, reboot
+requirement, failed units, and listening ports. The path must equal the target.
+Failed units count as a mismatch. A reboot requirement is informational.
+
+flops compares every predicted restart with the unit's `InvocationID`
+before and after activation. An unchanged ID means the restart did not
+happen. A successful reload needs a new `ExecReload` start time and a
+successful `ReloadResult`. Missing evidence gives `unknown`.
+
+flops compares TCP and UDP separately. A firewall opening needs a
+non-loopback listener. A non-loopback listener needs an opening or a
+trusted interface. A wildcard listener matches any interface. Port ranges
+include both endpoints. When the firewall is disabled, listeners need
+no opening. A missing model or an `unmodeled` rule gives `unknown`.
+
+flops confirms the trial only if every check matches. A mismatch or an
+unknown result leaves the timer running.
 
 ## Migrating from `status --to`
 
@@ -132,9 +187,8 @@ generations, and each system's `flops/source` and `flops/revision`.
 `status` reads the selected machines in parallel.
 
 `diff` and `plan` read the current system's `flops/model.json` in the same
-SSH session. `diff --to booted` also reads the booted system's model on
-NixOS when the paths differ. An unreadable or malformed model stops the
-command with `tool-failed`.
+SSH session. An unreadable or malformed model stops the command with
+`tool-failed`.
 
 On NixOS, flops also reads the booted system and compares its `kernel`,
 `initrd`, and `kernel-modules` links with the current system's links.
@@ -166,8 +220,7 @@ Failed units change the state mark but leave the exit code unchanged.
 |---|---|---|
 | `status`, `show`, `generations` | Complete | Current system, profile generations, failed jobs, and listening ports |
 | `diff` | Complete | Complete, with an empty model except `class` |
-| `log` | Complete | Complete |
-| `plan`, `apply`, `rollback`, `verify` | Complete | Refused with exit code 2 |
+| `plan`, `apply`, `rollback` | Complete | Refused with exit code 2 |
 
 ## Selecting machines
 
@@ -183,11 +236,10 @@ tag with a leading `@`.
 An unknown machine or tag is a usage error. With no HOST, `status`, `show`,
 `generations`, `diff`, and `plan` select the machine whose name matches the
 local hostname. An unknown hostname is a usage error. Use `--all` with
-`status`, `diff`, or `plan` to select every machine. HOST and `--all` together
+`status`, `diff`, `plan`, or `apply` to select every machine. HOST and `--all` together
 are a usage error. For `show` and `generations`, select one machine.
-The planned `apply FILE` command takes its machines from the saved plan.
 
-When both references are revisions or `wt`, `diff` reads each inventory
+When both references name commits, `diff` reads each inventory
 separately. It reports a machine that only one revision declares as added
 or removed. A machine name or tag is known when either revision declares it.
 For a machine in both inventories, `diff` uses each revision's `attrPath`.
@@ -195,16 +247,21 @@ Changing `attrPath` alone does not remove the machine.
 
 ## References
 
-`REF` names a system.
+If you omit `--from`, `diff` reads the running system over SSH. If you
+omit `--to`, `diff`, `plan`, and `apply` use the checkout's `HEAD` commit.
 
 | Form | System | Evidence of the path |
 |---|---|---|
-| A git revision: `main`, `HEAD~1`, or a commit hash | The evaluation of that commit. flops resolves the name to a commit hash once per command. | computed |
-| `wt` | The evaluation of the working tree as git sees it, uncommitted changes to tracked files included. Marked `dirty` when it has them. | computed |
-| `/nix/store/…` | That path, resolved through its revision or its source link | computed when resolved |
-| `current` | The target of `/run/current-system` | observed |
-| `booted` | The target of `/run/booted-system`. NixOS only. | observed |
-| `gen:N` | System profile generation N | observed |
+| A git revision such as `main`, `HEAD~1`, or a commit hash | The commit that `git rev-parse --verify REV^{commit}` resolves | computed |
+| `#N` | The head commit of pull request N on `origin` | computed |
+| `/nix/store/…` | A local system path resolved through its revision or source link | computed when resolved |
+| `gen:N` | System profile generation N on each selected machine | observed |
+
+Quote pull request numbers so your shell passes the `#` to flops.
+For example, `flops diff web1 --from main --to '#12'` fetches
+`refs/pull/12/head` from `origin` and compares the fetched commit with
+`main`. This fetch does not refresh `origin/main`. If both sides use the
+same pull request, `diff` fetches it once.
 
 A store path is a path in `NIX_STORE_DIR`, or in `/nix/store` when that
 variable is not set. flops never compares with `/run/next-system`.
@@ -224,12 +281,12 @@ also resolves the system through its source. It evaluates the clean commit
 in `flops/revision` if the checkout has it.
 Otherwise it uses the source tree at `flops/source`. It reports `unresolved`
 if neither is available or the evaluated output path differs from the given
-path. It uses the source inventory's `attrPath`, or the working tree's
-`attrPath` if the source lacks `flops.data` or the machine.
+path. It uses the source inventory's `attrPath`, or the `attrPath` at
+`HEAD` if the source lacks `flops.data` or the machine.
 
 `plan` reads the current model when present. Its predictions still come
-from dry activation. It always resolves the explicit `--to` target and
-checks its inventory before copying or running it, even for `--to current`.
+from dry activation. It resolves the target and checks its inventory
+before copying or running it.
 
 ## Show table
 
@@ -241,14 +298,17 @@ Each failed unit or job gets a row. Only the first carries the `failed` label.
 
 The `ports` row counts each protocol and port number once across IPv4, IPv6,
 and all bind scopes. TCP and UDP on the same port number count separately.
-For example, `ports  12 open, 9 local` counts 21 pairs.
+For example, `ports  12 open, 9 local` counts 21 pairs. When flops can
+check the firewall, the row adds the number of matching pairs and the
+number of problems. The latter includes openings with no listener.
 
 - `open` means at least one socket binds beyond loopback, including a wildcard
-  bind. flops does not check whether a firewall allows traffic.
+  bind. The open count is independent of firewall rules.
 - `local` means every socket for the pair binds to a loopback address or
   to the `lo` or `lo0` interface.
 
-flops omits zero counts. The row reads `none` for an empty listener list.
+flops omits zero open and local counts. An empty listener list gives `none`
+followed by the firewall counts when available.
 A failed socket query returns `tool-failed`. A socket still counts when its owner is unknown.
 Use [`--json`](json.md#show) for individual sockets and their owners.
 
@@ -314,9 +374,9 @@ machine.
 | Code | Meaning |
 |---|---|
 | 0 | Equal, nothing wrong, or the deploy was confirmed |
-| 1 | Different, the verification found a mismatch, or the deploy rolled back or failed |
+| 1 | A comparison found a difference, or a deployment rolled back or failed |
 | 2 | Usage error, evaluation error, an unsupported platform, or output that flops could not write to standard output |
-| 3 | `apply` refused the plan: a binding changed, or another deploy holds the machine. `plan` refused to write a plan because `current` changed while it ran. |
+| 3 | The running system changed during planning or another deploy holds the lock. |
 | 75 | A network or SSH failure. A retry may succeed. |
 
 `diff` exits 0 when all selected systems match and 1 when it finds a

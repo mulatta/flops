@@ -45,17 +45,16 @@ pub fn reference(root: &Path) -> Option<String> {
     }
 }
 
-pub fn position(root: Option<&Path>, reference: Option<&str>, revision: Option<&str>) -> Position {
+pub fn position(root: &Path, reference: Option<&str>, revision: Option<&str>) -> Position {
     let unknown = |reason: &str| Place::Unknown {
         reason: reason.to_string(),
     };
     let dirty = revision.is_some_and(|r| r.ends_with("-dirty"));
     let rev = revision.map(|r| r.strip_suffix("-dirty").unwrap_or(r).to_string());
-    let (place, committed) = match (root, reference, &rev) {
-        (_, _, None) => (unknown("no-revision"), None),
-        (None, _, _) => (unknown("not-a-git-checkout"), None),
-        (_, None, _) => (unknown("no-reference"), None),
-        (Some(root), Some(reference), Some(rev)) => locate(root, reference, rev),
+    let (place, committed) = match (reference, &rev) {
+        (_, None) => (unknown("no-revision"), None),
+        (None, _) => (unknown("no-reference"), None),
+        (Some(reference), Some(rev)) => locate(root, reference, rev),
     };
     Position {
         reference: reference.map(String::from),
@@ -161,7 +160,7 @@ mod tests {
         let old = repo.commit();
         repo.commit();
         repo.commit();
-        let at = position(Some(&repo.0), Some("main"), Some(old.as_str()));
+        let at = position(&repo.0, Some("main"), Some(old.as_str()));
         assert_eq!(at.place, Place::OnRef { behind: 2 });
         assert!(!at.dirty);
     }
@@ -172,7 +171,7 @@ mod tests {
         repo.commit();
         repo.git(&["checkout", "--quiet", "-b", "side"]);
         let side = repo.commit();
-        let at = position(Some(&repo.0), Some("main"), Some(side.as_str()));
+        let at = position(&repo.0, Some("main"), Some(side.as_str()));
         assert_eq!(at.place, Place::NotOnRef);
     }
 
@@ -181,7 +180,7 @@ mod tests {
         let repo = Repo::new("missing");
         repo.commit();
         let absent = "1".repeat(40);
-        let at = position(Some(&repo.0), Some("main"), Some(absent.as_str()));
+        let at = position(&repo.0, Some("main"), Some(absent.as_str()));
         assert_eq!(at.place, Place::NotInCheckout);
     }
 
@@ -190,7 +189,7 @@ mod tests {
         let repo = Repo::new("dirty");
         let base = repo.commit();
         let dirty = format!("{base}-dirty");
-        let at = position(Some(&repo.0), Some("main"), Some(dirty.as_str()));
+        let at = position(&repo.0, Some("main"), Some(dirty.as_str()));
         assert_eq!(at.place, Place::OnRef { behind: 0 });
         assert_eq!(at.rev.as_deref(), Some(base.as_str()));
         assert!(at.dirty);
@@ -204,10 +203,10 @@ mod tests {
             .git(&["log", "-1", "--format=%ct", &old])
             .parse()
             .unwrap();
-        let at = position(Some(&repo.0), Some("main"), Some(old.as_str()));
+        let at = position(&repo.0, Some("main"), Some(old.as_str()));
         assert_eq!(at.committed, Some(time));
         let absent = "1".repeat(40);
-        let missing = position(Some(&repo.0), Some("main"), Some(absent.as_str()));
+        let missing = position(&repo.0, Some("main"), Some(absent.as_str()));
         assert_eq!(missing.committed, None);
     }
 
@@ -215,7 +214,7 @@ mod tests {
     fn without_a_revision_the_place_is_unknown() {
         let repo = Repo::new("unknown");
         repo.commit();
-        let none = position(Some(&repo.0), Some("main"), None);
+        let none = position(&repo.0, Some("main"), None);
         assert_eq!(
             none.place,
             Place::Unknown {

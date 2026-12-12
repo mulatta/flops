@@ -2,8 +2,10 @@
 
 Ops for flakes. flops tells you what runs on each machine built from your
 flake, what a deploy of a given commit changes, and which of those answers
-were computed and which the machine reported. You can save a deployment
-plan. Deployment and rollback are planned.
+were computed and which the machine reported. Use `plan` to preview unit changes
+on NixOS. After a merge, `flops apply web1` checks that `HEAD` is in
+`origin/main` and deploys it. flops verifies the trial over a fresh SSH
+connection before it commits the change.
 
 Declare the inventory in `flops.nix`. flops derives each machine's `class`
 from its `system`.
@@ -36,7 +38,9 @@ Import the file with `flops.inventory` in `flake.nix`.
 }
 ```
 
-flops builds `nixosConfigurations.web1`. `flops machines` lists the inventory
+Commit the flake and inventory before you run flops. The CLI reads the
+inventory at `HEAD` and ignores uncommitted changes. flops builds
+`nixosConfigurations.web1`. `flops machines` lists the inventory
 without connecting. The other commands below use SSH, even on `web1` itself.
 The default `targetHost` is `root@web1`. This example sets it to
 `root@web1.example`. You can also
@@ -45,9 +49,15 @@ The default `targetHost` is `root@web1`. This example sets it to
 ```sh
 flops machines
 flops status web1
-flops diff web1 --to main
-flops plan web1 --to main -o web1.plan
+flops diff web1
+flops plan web1
 ```
+
+`flops diff web1` compares the running system with `HEAD`. To inspect a
+pull request without contacting the machine, run
+`flops diff web1 --from main --to '#12'`. flops fetches the pull request
+from `origin`. See [References](docs/reference/cli.md#references) for
+store paths and profile generations.
 
 Without flake-parts, use `flops.lib.inventory` as in
 [Inventory](docs/reference/inventory.md#entry-points). `nix flake check` warns that
@@ -63,7 +73,6 @@ the output `flops` is unknown. The warning is harmless.
 - [Machine module](docs/reference/module.md) lists the `flops.*` options of
   each configuration.
 - [CLI](docs/reference/cli.md) lists the commands, references, and exit codes.
-- [JSON output](docs/reference/json.md) gives the `--json` format and the plan
-  file.
+- [JSON output](docs/reference/json.md) gives the `--json` format.
 - [Files on the machine](docs/reference/files.md) gives the formats that
   monitoring can read.

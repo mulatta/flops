@@ -9,7 +9,6 @@ use crate::compare::Model;
 use crate::inventory::{Class, Machine};
 use crate::listener::{self, Listener};
 use crate::output::Error;
-use crate::reference::Ref;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Link {
@@ -40,7 +39,7 @@ pub struct Built {
 #[derive(Debug)]
 pub struct Observation {
     pub current: Link,
-    pub models: BTreeMap<String, Built>,
+    pub model: Option<Built>,
     pub profile: Option<u32>,
     pub generations: Vec<Generation>,
     pub nixos: Option<Nixos>,
@@ -87,16 +86,17 @@ s listeners; ss -tulnpH || exit 1
 s interfaces; ip -o address show | awk '$3 == "inet" || $3 == "inet6" {print $2, $4}'
 "#;
 
-const MODEL: &str = r#"model() {
-  [ -f "$2/flops/model.json" ] || return 0
-  s "$1-model"
-  cat "$2/flops/model.json" || exit 1
+const MODEL: &str = r#"if [ -f "$current/flops/model.json" ]; then
+  s current-model
+  cat "$current/flops/model.json" || exit 1
   echo
-  if [ "$3" = diff ]; then
-    s "$1-deriver"
-    nix-store --query --deriver "$2" 2>/dev/null || :
-  fi
-}
+fi
+"#;
+
+const DERIVER: &str = r#"if [ -f "$current/flops/model.json" ]; then
+  s current-deriver
+  nix-store --query --deriver "$current" 2>/dev/null || :
+fi
 "#;
 
 const DARWIN: &str = r#"s failed; launchctl list || exit 1
@@ -241,28 +241,24 @@ pub fn parse(class: Class, text: &str) -> Result<Observation, String> {
         ),
     };
     listener::name_interfaces(&mut listeners, section("interfaces").unwrap_or_default());
-    let mut models = BTreeMap::new();
-    for name in ["current", "booted"] {
-        if let Ok(json) = section(&format!("{name}-model")) {
-            let model =
-                serde_json::from_str(json).map_err(|e| format!("{name} flops/model.json: {e}"))?;
-            let drv = section(&format!("{name}-deriver"))
-                .ok()
-                .map(str::trim)
-                .filter(|path| path.ends_with(".drv") && crate::reference::in_store(path))
-                .map(String::from);
-            models.insert(
-                section(name)?.trim().into(),
-                Built {
-                    model: Arc::new(model),
-                    drv,
-                },
-            );
-        }
-    }
+    let model = if let Ok(json) = section("current-model") {
+        let model =
+            serde_json::from_str(json).map_err(|e| format!("current flops/model.json: {e}"))?;
+        let drv = section("current-deriver")
+            .ok()
+            .map(str::trim)
+            .filter(|path| path.ends_with(".drv") && crate::reference::in_store(path))
+            .map(String::from);
+        Some(Built {
+            model: Arc::new(model),
+            drv,
+        })
+    } else {
+        None
+    };
     Ok(Observation {
         current: link("current")?,
-        models,
+        model,
         profile: profile(section("profile")?),
         generations: generations(section("generations")?)?,
         nixos,
@@ -271,7 +267,7 @@ pub fn parse(class: Class, text: &str) -> Result<Observation, String> {
     })
 }
 
-const SSH_OPTIONS: [&str; 8] = [
+pub const SSH_OPTIONS: [&str; 8] = [
     "-o",
     "BatchMode=yes",
     "-o",
@@ -283,10 +279,10 @@ const SSH_OPTIONS: [&str; 8] = [
 ];
 
 #[derive(Clone, Copy)]
-pub enum Query<'a> {
+pub enum Query {
     State,
-    Plan,
-    Diff(&'a Ref),
+    Model,
+    Diff,
 }
 
 pub fn observe(
@@ -295,30 +291,27 @@ pub fn observe(
     query: Query,
     verbose: bool,
 ) -> Result<Observation, Error> {
-    let script = match machine.config.class {
+    let script = script(machine.config.class, query);
+    let reply = session(name, machine, &[], &script, verbose)?;
+    parse(machine.config.class, &reply.stdout)
+        .map_err(|e| Error::flops("tool-failed", format!("{name}: {e}")))
+}
+
+pub fn script(class: Class, query: Query) -> String {
+    let script = match class {
         Class::Nixos => NIXOS,
         Class::Darwin => DARWIN,
     };
     let mut script = format!("{SCRIPT}{script}");
     match query {
         Query::State => {}
-        Query::Plan => {
+        Query::Model => script.push_str(MODEL),
+        Query::Diff => {
             script.push_str(MODEL);
-            script.push_str("model current \"$current\" plan\n");
-        }
-        Query::Diff(target) => {
-            script.push_str(MODEL);
-            script.push_str("model current \"$current\" diff\n");
-            if *target == Ref::Booted && machine.config.class == Class::Nixos {
-                script.push_str(
-                    "if [ \"$booted\" != \"$current\" ]; then model booted \"$booted\" diff; fi\n",
-                );
-            }
+            script.push_str(DERIVER);
         }
     }
-    let reply = session(name, machine, &[], &script, verbose)?;
-    parse(machine.config.class, &reply.stdout)
-        .map_err(|e| Error::flops("tool-failed", format!("{name}: {e}")))
+    script
 }
 
 pub struct Reply {

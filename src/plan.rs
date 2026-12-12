@@ -4,14 +4,6 @@ use crate::inventory::Machine;
 use crate::machine::{self, Sections};
 use crate::output::Error;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    Switch,
-    Boot,
-    Test,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bindings {
