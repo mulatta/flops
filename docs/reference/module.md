@@ -92,8 +92,10 @@ option is on. Nix writes no `flake.lock` for a flake without inputs, and a
 
 ## Model
 
-`flops.model` is plain data that the CLI reads with an evaluation. Reading it
-builds nothing: every string in it has its store path context discarded.
+When `flops.flake` is set, the module writes `builtins.toJSON config.flops.model`
+to [`$out/flops/model.json`](files.md#modeljson) on both platforms.
+The CLI can also evaluate `flops.model` without building the system.
+Every string in the model is free of store path context.
 
 | Attribute | Type | Content |
 |---|---|---|

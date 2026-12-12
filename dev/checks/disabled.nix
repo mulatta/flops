@@ -28,6 +28,7 @@ pkgs.runCommand "disabled" { } ''
       inputs.enable = false;
     }
   }/flops/inputs.json
-  test ! -e ${toplevel { inputs.enable = false; }}/flops
+  test ! -e ${toplevel { inputs.enable = false; }}/flops/inputs.json
+  test -f ${toplevel { inputs.enable = false; }}/flops/model.json
   touch $out
 ''
