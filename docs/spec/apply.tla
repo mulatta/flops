@@ -7,12 +7,6 @@ Paths(c, p, b) == [current |-> c, profile |-> p, boot |-> b]
 Original == Paths("C", "P", "B")
 Target == "T"
 
-Single == [alpha |-> {}]
-Ordered == [alpha |-> {"beta"}, beta |-> {}]
-Independent == [alpha |-> {}, beta |-> {}]
-Cycle == [alpha |-> {"beta"}, beta |-> {"alpha"}, gamma |-> {}]
-Missing == [alpha |-> {"gamma"}, beta |-> {}]
-
 Route(before, after, link) == [before |-> before, after |-> after, link |-> link]
 Moved == Route("default-network", "machine-network", "up")
 Routes ==
@@ -21,10 +15,9 @@ Routes ==
    Route("explicit", "machine-network", "old-only"),
    Route("machine-network", "default-network", "unresolved")}
 
-VARIABLES predecessors, mode, route, hosts
-plan == <<predecessors, mode, route>>
-vars == <<plan, hosts>>
-Machines == DOMAIN predecessors
+VARIABLES Machines, mode, route, hosts
+deployment == <<Machines, mode, route>>
+vars == <<deployment, hosts>>
 
 Request(connection, address, key, token) ==
   [connection |-> connection, address |-> address, key |-> key, token |-> token]
@@ -40,42 +33,29 @@ Requests ==
 Empty == Paths("", "", "")
 Initial ==
   [phase |-> "pending", owners |-> {}, paths |-> Original, start |-> Empty,
-   left |-> 0, decisions |-> <<>>, result |-> "", recorded |-> Empty,
-   rebooted |-> FALSE, verification |-> [status |-> "none"]]
+   left |-> 0, decisions |-> <<>>, result |-> "", reported |-> Empty,
+   rebooted |-> FALSE, trial |-> "none", verification |-> [status |-> "none"]]
 
 Running(h) == h.start # Empty /\ h.result = ""
 Active(h) == h.phase = "checking" \/ Running(h)
-Succeeded == {m \in Machines : hosts[m].result = "success"}
-
-Busy == \E m \in Machines : Active(hosts[m])
 Booted(h) == mode = "boot" /\ h.result = "success" /\ h.rebooted
 
-RECURSIVE ValidOrder(_)
-ValidOrder(todo) ==
-  LET ready == {m \in todo : predecessors[m] \subseteq (Machines \ todo)}
-  IN todo = {} \/ (ready # {} /\ ValidOrder(todo \ ready))
-
 Init ==
-  /\ predecessors \in {Single, Ordered, Independent, Cycle, Missing}
+  /\ Machines \in {{"alpha"}, {"alpha", "beta"}}
   /\ mode \in {"switch", "test", "boot"}
-  /\ route \in IF predecessors = Single THEN Routes ELSE {Moved}
-  /\ hosts = [m \in Machines |-> IF ValidOrder(Machines) THEN Initial
-                                 ELSE [Initial EXCEPT !.phase = "rejected"]]
+  /\ route \in IF Cardinality(Machines) = 1 THEN Routes ELSE {Moved}
+  /\ hosts = [m \in Machines |-> Initial]
 
 Finish(m, h, outcome) ==
-  hosts' = [n \in Machines |->
-    IF n = m THEN
-      [h EXCEPT !.phase = "done", !.owners = @ \ {"apply"},
-                !.result = outcome, !.recorded = h.paths, !.rebooted = FALSE]
-    ELSE IF outcome # "success" /\ hosts[n].phase = "pending"
-         THEN [hosts[n] EXCEPT !.phase = "done", !.result = "unrun"]
-         ELSE hosts[n]]
+  hosts' = [hosts EXCEPT ![m].phase = "done", ![m].owners = @ \ {"apply"},
+                         ![m].result = outcome, ![m].reported = h.paths,
+                         ![m].rebooted = FALSE]
 
 Start(m, h) ==
-  /\ h.phase = "pending" /\ ~Busy
-  /\ predecessors[m] \subseteq Succeeded
-  /\ h.owners = {}
-  /\ hosts' = [hosts EXCEPT ![m].owners = @ \cup {"apply"}, ![m].phase = "checking"]
+  /\ h.phase = "pending"
+  /\ IF h.owners = {}
+     THEN hosts' = [hosts EXCEPT ![m].owners = {"apply"}, ![m].phase = "checking"]
+     ELSE Finish(m, h, "refused")
 
 Check(m, h) ==
   /\ h.phase = "checking"
@@ -104,8 +84,16 @@ Accept(q) ==
   /\ q.address = route.after
   /\ q.key = "bound" /\ q.token = "current"
 
+VerifyTrial(m, h) ==
+  /\ h.phase = "waiting"
+  /\ h.decisions = <<>> /\ h.trial = "none"
+  /\ \E q \in Requests, status \in {"pass", "fail"} :
+       /\ Accept(q)
+       /\ hosts' = [hosts EXCEPT ![m].trial = status]
+
 Confirm(m, h) ==
   /\ h.phase = "waiting"
+  /\ h.trial = "pass"
   /\ \E q \in Requests :
        /\ Accept(q) /\ h.decisions = <<>>
        /\ hosts' = [hosts EXCEPT ![m].decisions = Append(@, q)]
@@ -151,51 +139,46 @@ Recover(m, h) ==
                  [] OTHER -> [@ EXCEPT !.current = h.start.current]]
 
 Verify ==
-  /\ UNCHANGED plan
+  /\ UNCHANGED deployment
   /\ \E m \in Machines, q \in Requests :
        /\ Booted(hosts[m]) /\ hosts[m].verification.status = "none"
        /\ LET ok == Accept(q) /\ hosts[m].paths.current = Target
           IN hosts' = [hosts EXCEPT ![m].verification =
                          [status |-> IF ok THEN "match" ELSE "mismatch", request |-> q]]
 
-Drive ==
-  /\ UNCHANGED plan
-  /\ \E m \in Machines :
-       LET h == hosts[m]
-       IN \/ Check(m, h) \/ Activate(m, h) \/ Tick(m, h) \/ Decide(m, h)
-          \/ Persist(m, h) \/ Discover(m, h) \/ Recover(m, h)
+Drive(m) ==
+  /\ UNCHANGED deployment
+  /\ m \in Machines
+  /\ LET h == hosts[m]
+     IN \/ Check(m, h) \/ Activate(m, h) \/ Tick(m, h) \/ Decide(m, h)
+        \/ Persist(m, h) \/ Discover(m, h) \/ Recover(m, h)
+
+Begin(m) ==
+  /\ UNCHANGED deployment
+  /\ m \in Machines
+  /\ Start(m, hosts[m])
 
 Next ==
-  \/ Drive \/ Verify
-  \/ /\ UNCHANGED plan
+  \/ Verify
+  \/ \E m \in Machines : Begin(m) \/ Drive(m)
+  \/ /\ UNCHANGED deployment
      /\ \E m \in Machines :
           LET h == hosts[m]
-          IN \/ Start(m, h) \/ Contend(m, h) \/ Reboot(m, h) \/ Confirm(m, h)
+          IN \/ Contend(m, h) \/ Reboot(m, h)
+             \/ VerifyTrial(m, h) \/ Confirm(m, h)
 
-Spec == Init /\ [][Next]_vars /\ WF_vars(Drive) /\ WF_vars(Verify)
-
-Attempted(h) == h.result \notin {"", "unrun"}
-Failed(h) == h.result \in {"refused", "rolled-back", "failed"}
+Fleet == {"alpha", "beta"}
+Spec ==
+  /\ Init /\ [][Next]_vars /\ WF_vars(Verify)
+  /\ \A m \in Fleet : WF_vars(Begin(m)) /\ WF_vars(Drive(m))
 
 Expected ==
   CASE mode = "switch" -> Paths("T", "T", "T")
     [] mode = "test" -> Paths("T", "P", "B")
     [] mode = "boot" -> Paths("C", "T", "T")
 
-PlanAccepted ==
-  \A m \in Machines :
-    (hosts[m].phase = "rejected") <=> (predecessors \in {Cycle, Missing})
-
-PredecessorsFirst ==
-  \A m \in Machines :
-    LET h == hosts[m]
-    IN (Active(h) \/ Attempted(h)) => predecessors[m] \subseteq Succeeded
-
-StopOnFailure ==
-  (\E m \in Machines : Failed(hosts[m])) =>
-    /\ Cardinality({m \in Machines : Failed(hosts[m])}) = 1
-    /\ \A m \in Machines \ Succeeded :
-         Failed(hosts[m]) \/ hosts[m].result = "unrun"
+Independent ==
+  \A m \in Machines : hosts[m].phase = "pending" => ENABLED Start(m, hosts[m])
 
 Exclusive ==
   \A m \in Machines :
@@ -224,22 +207,25 @@ OneDecision ==
        /\ h.left > 0 /\ h.decisions = <<>> => h.phase \in {"waiting", "interrupted"}
        /\ h.result = "success" /\ mode # "boot" => h.decisions = <<Fresh>>
 
+VerifiedTrial ==
+  \A m \in Machines :
+    LET h == hosts[m]
+    IN h.decisions = <<Fresh>> => h.trial = "pass"
+
 FromBootEntry ==
   \A m \in Machines :
     LET h == hosts[m]
     IN (h.phase = "interrupted" \/ h.rebooted) => h.paths.current = h.paths.boot
 
-Ledger ==
+ReportedPaths ==
   \A m \in Machines :
     LET h == hosts[m]
     IN /\ (h.phase = "done") <=> (h.result # "")
-       /\ h.phase \notin {"pending", "checking", "rejected"} /\
-          h.result \notin {"refused", "unrun"} => h.start = Original
-       /\ Attempted(h) /\ ~h.rebooted => h.recorded = h.paths
-       /\ h.result = "unrun" => h.recorded = Empty /\ h.start = Empty
-       /\ h.result = "success" => h.recorded = Expected
-       /\ h.result = "rolled-back" => h.recorded = Original
-       /\ h.result = "failed" => h.recorded # Original
+       /\ h.phase \notin {"pending", "checking"} /\ h.result # "refused" => h.start = Original
+       /\ h.result # "" /\ ~h.rebooted => h.reported = h.paths
+       /\ h.result = "success" => h.reported = Expected
+       /\ h.result = "rolled-back" => h.reported = Original
+       /\ h.result = "failed" => h.reported # Original
 
 BootVerification ==
   \A m \in Machines :
@@ -253,12 +239,14 @@ BootVerification ==
 Waiting ==
   \E m \in Machines :
     hosts[m].phase = "waiting" \/ (hosts[m].left > 0 /\ hosts[m].decisions = <<>>)
-Interrupted == \E m \in Machines : hosts[m].phase = "interrupted"
+Interrupted(m) == m \in Machines /\ hosts[m].phase = "interrupted"
+Busy(m) == m \in Machines /\ Active(hosts[m])
 Unverified == \E m \in Machines : Booted(hosts[m]) /\ hosts[m].verification.status = "none"
 
 WaitingEnds == Waiting ~> ~Waiting
 RecoveryEnds ==
-  /\ Interrupted ~> ~Interrupted
-  /\ (<>[]~Interrupted) => (Busy ~> ~Busy)
+  \A m \in Fleet :
+    /\ Interrupted(m) ~> ~Interrupted(m)
+    /\ (<>[]~Interrupted(m)) => (Busy(m) ~> ~Busy(m))
 VerificationEnds == Unverified ~> ~Unverified
 ====

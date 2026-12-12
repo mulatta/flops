@@ -25,41 +25,51 @@ and two on different systems. The [legacy configurations](legacy/) count
 evaluations across processes. TLC must reproduce all four counterexamples
 for the check to pass.
 
-## Applying a plan
+## Applying a deployment
 
 Run `nix build -L .#checks.x86_64-linux.spec-apply` to check
 [`apply.tla`](apply.tla). The model uses distinct paths for the running
 system `C`, the profile `P`, the next boot entry `B`, and the target `T`.
-A rollback plan uses the previous generation as `T`.
+Rollback follows the `switch` model with the previous profile generation
+as `T`. The model tracks system paths and omits generation numbers.
 
 | Mode | Running system at success | Profile | Next boot | Confirmation |
 | --- | --- | --- | --- | --- |
-| `switch` | T | T | T | After trial activation, before the profile changes |
-| `--test` | T | P | B | After trial activation |
-| `--boot` | C | T | T | A separate check after reboot |
+| `switch` | T | T | T | After a fresh connection passes verification |
+| `test` | T | P | B | After a fresh connection passes verification |
+| `boot` | C | T | T | A separate check after reboot |
 
-The plan supplies each machine's predecessors. TLC checks a single machine,
-two independent machines, and a plan where `beta` must finish before `alpha`.
-A cycle or missing predecessor rejects the whole plan. The operator starts
-one machine at a time and records the remaining machines as `unrun` on
-failure. Another operator can hold a different machine's lock.
+The CLI uses `switch` by default and selects `test` with `--test`.
+Only the model includes `boot`.
+
+TLC checks one machine and two concurrent machines. Each machine takes
+its own lock and reports its own result. A busy lock refuses that machine
+only. An operator who needs a particular order runs separate commands.
+Adding a guard that requires every machine to be idle before another
+can start violates `Independent` after the first lock acquisition.
 
 The single-machine cases vary the addresses before and after activation.
 The model takes both addresses as inputs and assigns no priority to their
-sources. Confirmation needs a fresh connection to the planned address, the
+sources. Confirmation needs a fresh connection to the new address, the
 bound host key, and the current token. TLC tries a surviving SSH session,
 an old address, a different key, and a stale token. It also checks what
 happens when only the old address works or the new name fails to resolve.
 
+A failed trial check leaves the timer running in both `switch` and `test`
+mode. To test `VerifiedTrial`, remove the guard `h.trial = "pass"` from `Confirm`.
+TLC reports a violation after four transitions. The target accepts a
+fresh confirmation while the trial status is still `"none"`.
+
 [`apply.cfg`](apply.cfg) gives the target two timer ticks to receive
 confirmation. Confirmation and expiry compete for one decision. The target keeps
 running even if SSH never reconnects. TLC assumes weak fairness for the
-target's work and the separate post-boot check. Each runs eventually if it
+start and progress of each machine and for the post-boot check. Each runs if it
 stays enabled.
 
 A reboot can interrupt any step, including the gap between the profile
 write and the boot entry update. The machine starts the current boot entry
-and loses its lock. A saved start without a result reserves the machine
-for recovery. Recovery reads the actual paths before each repair. Once
-reboots stop interrupting it, recovery restores `C`, `P`, and `B` or records
-all three actual paths and a failure.
+and loses its lock. A pending trial reserves the machine for recovery.
+The target clears the pending state when the trial or recovery ends.
+Recovery reads the actual paths before each repair. Once reboots stop
+interrupting it, recovery restores `C`, `P`, and `B` or reports all three
+actual paths and a failure. `ReportedPaths` checks the paths at completion.
