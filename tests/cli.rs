@@ -12,6 +12,15 @@ struct Repo {
 
 const SSH: &str = r#"#!/bin/sh
 root="$(dirname "$0")/.."
+issued=fresh
+wait_for_file() {
+  count=0
+  while [ ! -e "$1" ]; do
+    [ "$count" -lt 100 ] || exit 255
+    sleep 0.02
+    count=$((count+1))
+  done
+}
 printf '%s\n' "$*" >> "$root/ssh.args"
 case " $* " in
 *" -v "*)
@@ -29,12 +38,7 @@ case "$*" in
       *) exit 1 ;;
     esac
     touch "$root/$me"
-    count=0
-    while [ ! -e "$root/$other" ]; do
-      [ "$count" -lt 100 ] || exit 255
-      sleep 0.02
-      count=$((count+1))
-    done
+    wait_for_file "$root/$other"
     if [ "$me" = alpha ]; then
       echo '{"error":"locked"}'
       exit 0
@@ -43,10 +47,18 @@ case "$*" in
   echo '{"ready":true}'
   read -r request || exit 1
   echo "$request" > "$root/request"
-  if [ -f "$root/readings" ]; then
-    cat "$root/readings"
-  elif [ "$(cat "$root/case")" != premature ]; then
-    echo '{"token":"fresh","before":{},"after":{}}'
+  if [ "$(cat "$root/case")" != premature ]; then
+    rm -f "$root/verified" "$root/confirmed"
+    if [ -f "$root/readings" ]; then
+      cat "$root/readings"
+    else
+      printf '{"token":"%s","before":{},"after":{}}\n' "$issued"
+    fi
+    wait_for_file "$root/verified"
+    if [ ! -e "$root/confirmed" ]; then
+      echo '{"deploy":"test","result":"rolled-back"}'
+      exit 0
+    fi
   fi
   case "$(cat "$root/case")" in
     lost-result) exit 255 ;;
@@ -55,6 +67,7 @@ case "$*" in
   esac
   exit 0 ;;
 *"sh -s verify")
+  trap 'touch "$root/verified"' EXIT
   while IFS= read -r line; do
     case "$line" in "s ready;"*) break ;; esac
   done
@@ -69,7 +82,9 @@ case "$*" in
     *) cat "$root/replies/trial" ;;
   esac
   echo '@flops ready'
-  if read -r token; then echo "$token" > "$root/confirmed"; fi
+  if IFS= read -r token && [ "$token" = "$issued" ]; then
+    echo "$token" > "$root/confirmed"
+  fi
   exit 0 ;;
 esac
 while [ "$1" != "--" ]; do shift; done
