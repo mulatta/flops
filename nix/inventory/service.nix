@@ -1,6 +1,26 @@
 { lib, ... }:
 let
   inherit (lib) types mkOption;
+
+  export = types.submodule {
+    options = {
+      value = mkOption {
+        type = types.raw;
+        apply =
+          value:
+          if builtins.isAttrs value && !(value ? _module) then
+            value
+          else
+            throw "flops: an exported value must be an attribute set without _module";
+        description = "The value to check against the receiving service's interface.";
+      };
+      to = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "The receiving instance. Omit it when only one instance declares the interface.";
+      };
+    };
+  };
 in
 {
   options = {
@@ -52,6 +72,26 @@ in
       };
     };
 
+    interfaces = mkOption {
+      default = { };
+      description = "The interfaces that this service receives, keyed by interface name.";
+      type = types.attrsOf (
+        types.submodule {
+          options = {
+            description = mkOption {
+              type = types.str;
+              default = "";
+              description = "One line.";
+            };
+            type = mkOption {
+              type = types.deferredModule;
+              description = "Declares the options of one received value.";
+            };
+          };
+        }
+      );
+    };
+
     roles = mkOption {
       description = "The roles of the service.";
       type = types.attrsOf (
@@ -75,6 +115,22 @@ in
                 }
               '';
               description = "Declares the options of the role's settings, with their defaults.";
+            };
+            exports = mkOption {
+              type = types.nullOr (
+                types.functionTo (
+                  types.submodule {
+                    freeformType = types.attrsOf (types.attrsOf export);
+                    options.local = mkOption {
+                      type = types.attrsOf types.raw;
+                      default = { };
+                      description = "Values shared with roles in this instance only.";
+                    };
+                  }
+                )
+              );
+              default = null;
+              description = "Values this role publishes by interface and key, before any machine is evaluated.";
             };
             perInstance = mkOption {
               type = types.functionTo (

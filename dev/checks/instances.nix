@@ -244,6 +244,7 @@ in
     assert
       lib.attrNames strictArgs == [
         "instanceName"
+        "interfaces"
         "machine"
         "roles"
         "settings"
@@ -253,11 +254,13 @@ in
       lib.mapAttrs (_: lib.attrNames) strictArgs.roles.agent.machines == {
         B = [
           "class"
+          "exports"
           "settings"
           "tags"
         ];
         C = [
           "class"
+          "exports"
           "settings"
           "tags"
         ];
@@ -427,4 +430,14 @@ in
             }
           ''
     );
+}
+// import ./interfaces.nix {
+  inherit
+    lib
+    inventory
+    services
+    probes
+    pass
+    evalError
+    ;
 }

@@ -62,14 +62,15 @@ these changes:
 | `manifest.constraints.roles.<role>.maxMachines` | `manifest.constraints.roles.<role>.max` |
 | `manifest.categories`, `manifest.readme`, `manifest.exports` | Remove them. flops rejects attributes that it does not declare. |
 | `perMachine` | Move its module into `perInstance` of each role. |
-| `exports`, `mkExports` | Not supported in v0. |
+| `exports`, `mkExports` | Declare [interfaces](../reference/service.md#interfaces) on the receiver. Publish values with [`roles.<role>.exports`](../reference/service.md#exports-result) on the sender. |
 | `roles.<role>.perInstance = _: { };` | Keep it, or remove it. A role without `perInstance` adds nothing to its machines. |
 
-`perInstance` receives `instanceName`, `machine`, `settings`, and `roles`.
+`perInstance` receives `instanceName`, `machine`, `settings`, `roles`, and `interfaces`.
 `machine` is `{ name, class, tags }`, without clan's `machine.roles`. Each
-entry of `roles.<role>.machines` is `{ class, tags, settings }`. A service that
-reads `roles.<role>.machines or { }` for a role that the instance may leave
-empty works unchanged. In flops, every role of the service is present.
+entry of `roles.<role>.machines` has `class`, `tags`, `settings`, and
+`exports.local`. A service that reads `roles.<role>.machines or { }` for a role
+that the instance may leave empty works unchanged. In flops, every role of
+the service is present.
 
 For example, this clan role:
 

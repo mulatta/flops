@@ -70,8 +70,7 @@ let
         {
           machines =
             lib.mapAttrs
-              (machineName: machine: {
-                inherit (machine) class tags;
+              (machineName: _: {
                 settings = settingsOf roleName role machineName;
               })
               (
@@ -79,6 +78,25 @@ let
               );
         }
       ) service.roles;
+
+      exports = lib.mapAttrs (
+        roleName: _:
+        let
+          publish = service.roles.${roleName}.exports;
+        in
+        if publish == null then
+          { }
+        else
+          lib.mapAttrs (
+            name: member:
+            publish {
+              inherit instanceName roleName;
+              machine = { inherit name; };
+              inherit (member) settings;
+              roles = members;
+            }
+          ) members.${roleName}.machines
+      ) instance.roles;
 
       problem = "flops: service instance ${instanceName}:";
 
@@ -125,7 +143,17 @@ let
       );
     in
     {
-      inherit service members;
+      inherit service exports;
+      roles = lib.mapAttrs (roleName: role: {
+        machines = lib.mapAttrs (
+          name: member:
+          member
+          // {
+            inherit (inventory.machines.${name}) class tags;
+            exports.local = exports.${roleName}.${name}.local or { };
+          }
+        ) role.machines;
+      }) members;
       errors =
         if class == null then
           [ ''${problem} the service module does not declare _class = "flops.service"'' ]
@@ -166,7 +194,9 @@ let
 
   errors = if instanceErrors != [ ] then instanceErrors else countErrors;
 
-  check = if errors == [ ] then true else throw (lib.concatStringsSep "\n" errors);
+  collection = import ./interfaces.nix { inherit lib; } instances;
+
+  check = if errors == [ ] then collection.check else throw (lib.concatStringsSep "\n" errors);
 
   moduleOption = {
     nixos = "nixosModule";
@@ -194,10 +224,11 @@ in
                       inherit (machine) class tags;
                     };
                     inherit (role.machines.${name}) settings;
-                    roles = instance.members;
+                    inherit (instance) roles;
+                    interfaces = collection.received.${instanceName};
                   }).${moduleOption.${machine.class}}
               )
-            ) instance.members
+            ) instance.roles
           )
         ) instances
       )

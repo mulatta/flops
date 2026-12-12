@@ -304,6 +304,9 @@ Evaluation of `flops.data` and of every machine configuration fails when:
 - The service module violates a constraint of its manifest. See
   [Manifest](service.md#manifest).
 - The service module has no `_class = "flops.service"`.
+- An [interface declaration](service.md#interfaces) conflicts with another
+  service, or an [export](service.md#exports-result) has a duplicate key,
+  an invalid value, or no unique receiver.
 
 flops merges the settings of a machine in a role from three layers:
 
@@ -330,8 +333,8 @@ role's whole value for that option, including an `attrsOf` or a list:
 | `flops.checks.<system>` | A `flops-<machine>` check for every machine and a `toplevel-<machine>` check for each machine on this system. See [Checks](#checks). |
 
 Each output is computed per machine on demand. Evaluating one machine calls
-`perInstance` only for that machine. It still evaluates the manifest and the
-roles of every service module, because the errors in
+`perInstance` only for that machine. It still checks the manifests, roles,
+and exports of all service instances, because the errors in
 [Service instances](#service-instances) apply to every machine.
 
 `flops.data` and `flops.externalModules` read only the inventory declaration. They

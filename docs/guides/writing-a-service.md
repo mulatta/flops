@@ -1,14 +1,14 @@
 # Write a service
 
-A service configures several machines that work together, such as a metrics
-server and the agents that it scrapes. This guide writes a `monitoring`
-service with a `server` role and an `agent` role and applies it to an inventory.
-The exact attributes are in [Service module](../reference/service.md) and
-[Service instances](../reference/inventory.md#service-instances).
+Configure a Prometheus server that scrapes a node exporter on each NixOS
+machine. Each agent sends its port to the monitoring service. The server
+uses the sender's machine name and port to build its list of targets.
+See [Service module](../reference/service.md) for the option definitions.
 
-## Write the service module
+## Receive targets on the server
 
-1. Create `services/monitoring/default.nix`:
+1. Create `services/monitoring/default.nix`. Declare the fields of one
+	scrape target in `interfaces.scrape-target.type`.
 
 	```nix
 	{
@@ -23,6 +23,12 @@ The exact attributes are in [Service module](../reference/service.md) and
 			};
 		};
 
+		interfaces.scrape-target.type =
+			{ lib, ... }:
+			{
+				options.port = lib.mkOption { type = lib.types.port; };
+			};
+
 		roles.server = {
 			description = "Scrape every agent.";
 			interface =
@@ -34,22 +40,11 @@ The exact attributes are in [Service module](../reference/service.md) and
 					};
 				};
 			perInstance =
-				{ roles, settings, ... }:
+				{ interfaces, settings, ... }:
 				{
 					nixosModule = import ./server.nix {
-						agents = builtins.attrNames roles.agent.machines;
+						agents = builtins.attrValues interfaces.scrape-target;
 						inherit (settings) retention;
-					};
-				};
-		};
-
-		roles.agent = {
-			description = "Expose metrics to the server.";
-			perInstance =
-				{ roles, ... }:
-				{
-					nixosModule = import ./agent.nix {
-						servers = builtins.attrNames roles.server.machines;
 					};
 				};
 		};
@@ -58,15 +53,15 @@ The exact attributes are in [Service module](../reference/service.md) and
 
 	`_class = "flops.service"` is required. Without it, evaluation fails.
 
-2. Write `server.nix` and `agent.nix` as functions that return a NixOS
-	module. `perInstance` passes them the machine names they need.
-	`server.nix`:
+2. Create `services/monitoring/server.nix`. Use `from.machine` and
+	`value.port` from each target.
 
 	```nix
 	{ agents, retention }:
 	{ inventory, ... }:
 	let
 		inherit (inventory.networks.metrics) domain;
+		target = agent: "${agent.from.machine}.${domain}:${toString agent.value.port}";
 	in
 	{
 		services.prometheus = {
@@ -76,7 +71,7 @@ The exact attributes are in [Service module](../reference/service.md) and
 				{
 					job_name = "node";
 					static_configs = [
-						{ targets = map (agent: "${agent}.${domain}:9100") agents; }
+						{ targets = map target agents; }
 					];
 				}
 			];
@@ -84,31 +79,63 @@ The exact attributes are in [Service module](../reference/service.md) and
 	}
 	```
 
-	`agent.nix`:
+## Publish a target from each agent
 
-	```nix
-	{ servers }:
-	{
-		services.prometheus.exporters.node = {
-			enable = true;
-			openFirewall = servers != [ ];
-		};
-	}
-	```
+Create `services/agent/default.nix`. Use the same setting for the port
+that the agent listens on and the port it publishes. Key each export by
+machine name so that two agents send distinct targets.
 
-`perInstance` gets only what the inventory declares: the instance name, this
-machine's name, class, and tags, its settings, and the same for every machine
-in every role. It cannot read another machine's configuration.
+```nix
+{
+	_class = "flops.service";
+	manifest.name = "agent";
+
+	roles.agent = {
+		interface =
+			{ lib, ... }:
+			{
+				options.port = lib.mkOption {
+					type = lib.types.port;
+					default = 9100;
+				};
+			};
+		exports =
+			{ machine, settings, ... }:
+			{
+				scrape-target.${machine.name}.value.port = settings.port;
+			};
+		perInstance =
+			{ settings, ... }:
+			{
+				nixosModule =
+					{ inventory, ... }:
+					{
+						services.prometheus.exporters.node = {
+							enable = true;
+							inherit (settings) port;
+						};
+						networking.firewall.interfaces.${inventory.networks.metrics.interface}.allowedTCPPorts = [
+							settings.port
+						];
+					};
+			};
+	};
+}
+```
+
+Only one instance in this inventory receives `scrape-target`. If you add
+another, set `scrape-target.${machine.name}.to = "monitoring";` beside
+`value.port` to select the receiver.
 
 To support nix-darwin machines, return `darwinModule` beside `nixosModule`.
 A machine whose class has no module in the result gets nothing.
 
-## Apply the service in the inventory
+## Declare both instances in the inventory
 
 Declare the [network](../reference/inventory.md#networks) that connects the
 server and agents in `flops.nix`. Use the interface and addresses you
-configured on the machines. Choose an instance name and set
-`instances.<name>.service` to the module you wrote.
+configured on the machines. Set each [instance's service](../reference/inventory.md#service-instances)
+to the corresponding module.
 
 ```nix
 {
@@ -135,14 +162,19 @@ configured on the machines. Choose an instance name and set
 	instances.monitoring = {
 		service = ./services/monitoring;
 		roles.server.machines.web1.settings.retention = "90d";
+	};
+
+	instances.nodes = {
+		service = ./services/agent;
 		roles.agent.tags = [ "nixos" ];
+		roles.agent.machines.web2.settings.port = 9200;
 	};
 }
 ```
 
 `web1` is the server. Every NixOS machine, `web1` included, is an agent.
 flops adds `web1.metrics.example` and `web2.metrics.example` to both hosts
-files. Prometheus uses those names to reach the agents on port 9100.
+files. Prometheus scrapes `web1` on the default port and `web2` on port 9200.
 Run `flops machines` to check the default SSH destinations, `root@web1`
 and `root@web2`. If those names need a domain, you can
 [set a common suffix](../reference/inventory.md#adding-fields-to-machines).
@@ -151,7 +183,7 @@ To leave a machine out of a role that selects by tag, add it to `exclude`:
 
 ```nix
 {
-	instances.monitoring.roles.agent.exclude = [ "web2" ];
+	instances.nodes.roles.agent.exclude = [ "web2" ];
 }
 ```
 
@@ -176,9 +208,11 @@ reach the machine. Restate them in the machine's settings when you need them.
 
 ## Check what the service does
 
-Evaluate an option that the service sets on a machine:
+With both agents selected, check the targets on the server.
 
 ```console
+$ nix eval --json .#nixosConfigurations.web1.config.services.prometheus.scrapeConfigs --apply 'jobs: (builtins.head (builtins.head jobs).static_configs).targets'
+["web1.metrics.example:9100","web2.metrics.example:9200"]
 $ nix eval .#nixosConfigurations.web1.config.services.prometheus.retentionTime
 "90d"
 ```
@@ -191,7 +225,7 @@ $ nix eval .#flops.data
 error:
        … while evaluating the attribute 'flops.data'
 
-       error: flops: service instance monitoring: role agent selects undeclared tag nixsos
+       error: flops: service instance nodes: role agent selects undeclared tag nixsos
 ```
 
 A violated constraint fails the same way:
