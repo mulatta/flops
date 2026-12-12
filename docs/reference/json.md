@@ -294,13 +294,40 @@ mode. It checks the bindings and predictions again.
 | `code` | A stable kebab-case code. An evaluation error keeps the code that `iets` reported. |
 | `source` | `"flops"`, `"iets"`, or `"ssh"` |
 | `message` | Text for a person |
+| `failures` | Only for `inventory-assertion`. A list of objects with the `name` and `message` of each failed rule, in inventory order. |
 
 | Code from flops | Meaning |
 |---|---|
 | `usage` | A bad command line, an unknown machine or tag, or a reference that names no commit |
+| `inventory-assertion` | One or more [inventory assertions](inventory.md#inventory-assertions) failed. The source is `"flops"` and the exit code is 2, regardless of the rule names. |
 | `tool-failed` | `git` or `iets` could not run, failed without an error record, or printed output that flops cannot read. flops also exits 2 with this error on standard error when it cannot write standard output. |
 | `unresolved` | An observed path names no clean commit that the checkout has and has no source link, or its commit or source evaluates to another path. The message says which. |
 | `unreachable` | `ssh` could not connect or log in to the machine. Its `source` is `"ssh"`, and the exit code is 75. |
 | `unsupported-platform` | The command does not support the machine's class |
 | `binding-changed` | `apply` found a binding that differs from the plan, or `current` changed while `plan` ran. The exit code is 3. |
 | `locked` | Another deploy holds the machine |
+
+### Inventory assertions
+
+```json
+{
+  "error": {
+    "code": "inventory-assertion",
+    "source": "flops",
+    "message": "inventory assertions failed\nretired-monitored: Remove retired machines from monitoring.",
+    "failures": [
+      { "name": "retired-monitored", "message": "Remove retired machines from monitoring." }
+    ]
+  }
+}
+```
+
+Before connecting over SSH, flops checks the working tree's inventory and
+any target inventory it can read locally. For `current`, `booted`, and
+`gen:N`, flops checks the inventory once it learns the revision or fetches
+the source. `plan` checks all selected targets before it copies a system
+to any machine or runs dry activation.
+
+When a system's source lacks `flops.data` or a declaration for the machine,
+flops uses the working tree's `attrPath`. An assertion failure or an
+evaluation error stops the command.

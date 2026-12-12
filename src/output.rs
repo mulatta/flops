@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use Evidence::{Computed, Observed};
 
@@ -27,6 +27,14 @@ pub struct Error {
     pub code: String,
     pub source: Source,
     pub message: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<AssertionFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct AssertionFailure {
+    pub name: String,
+    pub message: String,
 }
 
 impl Error {
@@ -39,6 +47,18 @@ impl Error {
             code: code.into(),
             source: Source::Flops,
             message: message.into(),
+            failures: Vec::new(),
+        }
+    }
+
+    pub fn inventory_assertion(failures: Vec<AssertionFailure>) -> Self {
+        let mut message = String::from("inventory assertions failed");
+        for failure in &failures {
+            message.push_str(&format!("\n{}: {}", failure.name, failure.message));
+        }
+        Self {
+            failures,
+            ..Self::flops("inventory-assertion", message)
         }
     }
 
@@ -47,6 +67,7 @@ impl Error {
             code: "unreachable".into(),
             source: Source::Ssh,
             message: message.into(),
+            failures: Vec::new(),
         }
     }
 

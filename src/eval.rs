@@ -7,7 +7,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::compare::DrvDiff;
-use crate::output::{Error, Source as ErrorSource};
+use crate::inventory::Inventory;
+use crate::output::{AssertionFailure, Error, Source as ErrorSource};
 use crate::reference::Ref;
 
 pub struct Flake {
@@ -214,6 +215,14 @@ pub struct Iets {
 }
 
 #[derive(Deserialize)]
+struct Declaration {
+    #[serde(flatten)]
+    inventory: Inventory,
+    #[serde(default)]
+    assertions: Vec<AssertionFailure>,
+}
+
+#[derive(Deserialize)]
 struct Record {
     action: String,
     level: Option<u8>,
@@ -269,6 +278,7 @@ impl Iets {
                         code: record.code.unwrap_or_else(|| "eval".into()),
                         source: ErrorSource::Iets,
                         message,
+                        failures: Vec::new(),
                     })
                 }
                 ("msg", Some(1), Some(message)) => eprintln!("iets: warning: {message}"),
@@ -311,6 +321,30 @@ impl Iets {
                 format!("{installable} is not what flops expects: {e}"),
             )
         })
+    }
+
+    pub fn inventory(&self, source: &Source) -> Result<Inventory, Error> {
+        let data: Declaration = self.eval(&source.installable(&["flops".into(), "data".into()]))?;
+        if !data.assertions.is_empty() {
+            return Err(Error::inventory_assertion(data.assertions));
+        }
+        Ok(data.inventory)
+    }
+
+    pub fn historical_inventory(&self, source: &Source) -> Result<Option<Inventory>, Error> {
+        match self.inventory(source) {
+            Ok(inventory) => Ok(Some(inventory)),
+            Err(error)
+                if error.source == ErrorSource::Iets
+                    && error.code == "missing-attr"
+                    && error
+                        .message
+                        .ends_with("does not provide attribute 'flops.data'") =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn batch(&self, source: &Source, machines: &[&[String]]) {
