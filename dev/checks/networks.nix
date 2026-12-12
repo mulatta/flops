@@ -194,28 +194,28 @@ in
         domain = "bad..example";
         members.web1.ipv4 = "192.0.2.1";
       })
-      (rejects "duplicate-ipv4" "duplicate address 192.0.2.1" {
+      (rejects "duplicate-ipv4" "members ext and web1 share address 192.0.2.1" {
         hosts = false;
         members.web1.ipv4 = "192.0.2.1";
         members.ext.ipv4 = "192.0.2.1";
       })
-      (rejects "duplicate-ipv6" "duplicate address 2001:db8::1" {
+      (rejects "duplicate-ipv6" "members ext and web1 share address 2001:db8::1" {
         members.web1.ipv6 = "2001:0DB8:0:0:0:0:0:1";
         members.ext.ipv6 = "2001:db8::1";
       })
-      (evalError "conflicting-networks" "flops: conflicting IPv4 addresses for web1.lan.example" (
-        lib.generators.toPretty
-          { }
-          {
-            networks.lan = lan // {
-              members.web1.ipv4 = "192.0.2.1";
-            };
-            networks.other = {
-              interface = "wg1";
-              domain = "LAN.example";
-              members.web1.ipv4 = "192.0.2.2";
-            };
-          }
-      ) "flops.externalModules.ext._class")
+      (evalError "conflicting-networks"
+        "flops: web1.lan.example has IPv4 192.0.2.1 in network lan and 192.0.2.2 in network other"
+        (lib.generators.toPretty { } {
+          networks.lan = lan // {
+            members.web1.ipv4 = "192.0.2.1";
+          };
+          networks.other = {
+            interface = "wg1";
+            domain = "LAN.example";
+            members.web1.ipv4 = "192.0.2.2";
+          };
+        })
+        "flops.externalModules.ext._class"
+      )
     ];
 }

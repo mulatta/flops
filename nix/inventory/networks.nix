@@ -62,7 +62,9 @@ let
                   family
                   address
                   key
+                  machine
                   ;
+                network = name;
               };
         in
         if !(inventory.machines ? ${machine}) then
@@ -81,11 +83,14 @@ let
       duplicate = lib.findFirst (group: lib.length group > 1) null (
         lib.attrValues (lib.groupBy (record: record.key) records)
       );
+      sharing = lib.sort (a: b: a.machine < b.machine) duplicate;
     in
     if !validName network.domain then
       throw "${problem} invalid domain ${network.domain}"
     else if duplicate != null then
-      throw "${problem} duplicate address ${(lib.head duplicate).address}"
+      throw "${problem} members ${
+        lib.concatMapStringsSep " and " (record: record.machine) sharing
+      } share address ${(lib.head sharing).address}"
     else
       records
   ) networks;
@@ -127,9 +132,10 @@ in
   check =
     if conflict != null then
       let
-        record = lib.head conflict;
+        first = lib.head conflict;
+        other = lib.findFirst (record: record.key != first.key) null conflict;
       in
-      throw "flops: conflicting ${record.family} addresses for ${record.host}"
+      throw "flops: ${first.host} has ${first.family} ${first.address} in network ${first.network} and ${other.address} in network ${other.network}"
     else
       builtins.deepSeq networks true;
 
