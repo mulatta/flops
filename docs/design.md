@@ -298,13 +298,16 @@ The checkout may lack the commit that built the running system. A dirty
 tree may have changed since the build. The machine module writes the model
 to `flops/model.json` so `diff` can read it over SSH in either case.
 
-The model covers only part of the system. Equal models alone cannot tell
-whether two systems differ only in source. When the local store lacks the
-observed system's derivation, [`diff` compares output paths](reference/cli.md#references).
+The model covers only part of the system. Two systems can have the same
+model even when their packages differ. A revision change alone also changes
+the output path. To tell these cases apart, `diff` compares the toplevel
+derivations. It reads the derivation path alongside the model and uses the
+`.drv` file if the workstation has it.
 
-For an observed path without a model, `diff` resolves the system through
-its source. `plan` also does this for an explicit target on the machine
-because it must check the target inventory before it runs the target's code.
+If the model or local derivation is missing, `diff` resolves the system
+through its source. It still uses the model from the machine when present.
+`plan` always resolves an explicit target on the machine because it must
+check the target inventory before it runs the target's code.
 
 1. Read `flops/revision` inside the path on the machine. When it names a
    clean commit that the local checkout has, evaluate the machine's

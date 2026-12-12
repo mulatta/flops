@@ -173,7 +173,7 @@ impl From<&System> for Revision {
 pub struct SystemRef {
     #[serde(flatten)]
     pub revision: Revision,
-    pub drv: Option<String>,
+    pub drv: String,
     pub out: String,
     pub generation: Option<u32>,
     pub evidence: Evidence,
@@ -803,7 +803,6 @@ fn show_text(show: &ShowResult) -> Table {
 
 fn reason(condition: &Condition) -> &'static str {
     match condition {
-        Condition::OutputPath => "output paths differ",
         Condition::InputDerivations => "input derivations differ",
         Condition::SourceSwap => "the input sources differ by more than one source",
         Condition::OtherParts => "the name, builder, arguments, or outputs differ",

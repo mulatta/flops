@@ -25,7 +25,6 @@ pub struct Change {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Condition {
-    OutputPath,
     InputDerivations,
     SourceSwap,
     OtherParts,

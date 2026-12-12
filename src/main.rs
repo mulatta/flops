@@ -139,13 +139,14 @@ fn path(machine: &Configuration, rest: &[&str]) -> Vec<String> {
     machine.attr_path.iter().cloned().chain(rest).collect()
 }
 
-enum Definition {
-    Flake { toplevel: String, model: String },
-    Built(machine::Built),
+enum ModelSource {
+    Flake(String),
+    File(Arc<Model>),
 }
 
 struct System {
-    definition: Definition,
+    installable: String,
+    model: ModelSource,
     revision: Revision,
     out: String,
     generation: Option<u32>,
@@ -200,13 +201,25 @@ impl Side {
             Side::OnMachine(reference) => {
                 let observation = observation.expect("a machine reference needs an observation");
                 let observed = resolve::on_machine(host, observation, reference)?;
+                let resolve = |observed| {
+                    Stored::resolve(flake, iets, reference, observed, Some(local))?
+                        .system(iets, host, local)
+                };
                 if let Query::Diff(_) = query
                     && let Some(built) = observation.models.get(&observed.link.out)
                 {
-                    return Ok(System::built(reference, observed, built));
+                    let installable = match &built.drv {
+                        Some(drv) if std::path::Path::new(drv).is_file() => drv.clone(),
+                        _ => resolve(observed.clone())?.installable,
+                    };
+                    return Ok(System::built(
+                        reference,
+                        observed,
+                        installable,
+                        built.model.clone(),
+                    ));
                 }
-                Stored::resolve(flake, iets, reference, observed, Some(local))?
-                    .system(iets, host, local)
+                resolve(observed)
             }
         }
     }
@@ -261,10 +274,16 @@ impl Stored {
 }
 
 impl System {
-    fn built(reference: &Ref, observed: resolve::Observed, built: &machine::Built) -> System {
+    fn built(
+        reference: &Ref,
+        observed: resolve::Observed,
+        installable: String,
+        model: Arc<Model>,
+    ) -> System {
         let rev = observed.link.revision;
         System {
-            definition: Definition::Built(built.clone()),
+            installable,
+            model: ModelSource::File(model),
             revision: Revision {
                 reference: reference.to_string(),
                 dirty: rev.as_ref().is_some_and(|r| r.ends_with("-dirty")),
@@ -282,7 +301,8 @@ impl System {
         let out = iets.eval(&format!("{toplevel}.outPath"))?;
         let model = source.installable(&path(machine, &["config", "flops", "model"]));
         Ok(System {
-            definition: Definition::Flake { toplevel, model },
+            installable: toplevel,
+            model: ModelSource::Flake(model),
             revision: Revision::from(source),
             out,
             generation: None,
@@ -290,33 +310,14 @@ impl System {
         })
     }
 
-    fn installable(&self) -> Option<&str> {
-        match &self.definition {
-            Definition::Flake { toplevel, .. } => Some(toplevel),
-            Definition::Built(built) => built
-                .drv
-                .as_deref()
-                .filter(|path| std::path::Path::new(path).is_file()),
-        }
-    }
-
-    fn drv(&self, iets: &Iets) -> Result<Option<String>, Error> {
-        match &self.definition {
-            Definition::Flake { toplevel, .. } => {
-                iets.eval(&format!("{toplevel}.drvPath")).map(Some)
-            }
-            Definition::Built(built) => Ok(built.drv.clone()),
-        }
-    }
-
     fn model(&self, iets: &Iets) -> Result<Arc<Model>, Error> {
-        match &self.definition {
-            Definition::Flake { model, .. } => iets.eval(model).map(Arc::new),
-            Definition::Built(built) => Ok(built.model.clone()),
+        match &self.model {
+            ModelSource::Flake(model) => iets.eval(model).map(Arc::new),
+            ModelSource::File(model) => Ok(model.clone()),
         }
     }
 
-    fn reference(self, drv: Option<String>) -> SystemRef {
+    fn reference(self, drv: String) -> SystemRef {
         SystemRef {
             revision: self.revision,
             drv,
@@ -377,33 +378,20 @@ fn diff(
 }
 
 fn compare_systems(iets: &Iets, from: System, to: System) -> Result<Difference, Error> {
-    let (verdict, a, b) = match (from.installable(), to.installable()) {
-        (Some(a), Some(b)) => {
-            let drv = iets.diff(a, b)?;
-            (compare::verdict(&drv), Some(drv.a), Some(drv.b))
-        }
-        _ => {
-            let verdict = if from.out == to.out {
-                Verdict::Equal
-            } else {
-                Verdict::Different(vec![compare::Condition::OutputPath])
-            };
-            (verdict, from.drv(iets)?, to.drv(iets)?)
-        }
-    };
-    Ok(match verdict {
+    let drv = iets.diff(&from.installable, &to.installable)?;
+    Ok(match compare::verdict(&drv) {
         Verdict::Different(reasons) => Difference::Changed {
             reasons: computed(reasons),
             model: Box::new(computed(compare::model(
                 from.model(iets)?.as_ref(),
                 to.model(iets)?.as_ref(),
             ))),
-            from: from.reference(a),
-            to: to.reference(b),
+            from: from.reference(drv.a),
+            to: to.reference(drv.b),
         },
         _ => Difference::Same {
-            from: from.reference(a),
-            to: to.reference(b),
+            from: from.reference(drv.a),
+            to: to.reference(drv.b),
         },
     })
 }

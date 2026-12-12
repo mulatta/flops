@@ -107,8 +107,7 @@ read [`machines[].change`](json.md#diff) from `flops --json diff --all --to main
 
 The old `status --to` kept the other rows when one machine's comparison
 failed. `diff` stops at the first error and returns no partial results.
-For systems without `flops/model.json`, it resolves the current system
-through its revision or source link even when the output paths match.
+Even when the output paths match, `diff` needs both derivations.
 
 ## Reading a machine
 
@@ -210,16 +209,19 @@ Changing `attrPath` alone does not remove the machine.
 A store path is a path in `NIX_STORE_DIR`, or in `/nix/store` when that
 variable is not set. flops never compares with `/run/next-system`.
 
-When `diff` reads a model for an observed path, it skips evaluation of that
-system's revision. It asks `nix-store --query --deriver` on the machine for
-the derivation path. If the workstation has the derivation, `diff` can
+For machines on both sides, `diff` compares the toplevel derivations with
+`iets diff`. This lets it
 [ignore changes to the source link and revision](../design.md#two-systems-are-equal-when-they-differ-only-in-the-source-link).
-Otherwise it compares the output paths. A change to the revision alone can
-then produce a `changed` row with the reason `output paths differ`.
-Use `diff --from OLD --to NEW` to compare the derivations of two revisions.
 
-For a local store path or an observed path without a model file, flops
-evaluates the clean commit in `flops/revision` if the checkout has it.
+When `diff` reads `flops/model.json` over SSH, it also asks the machine for
+the derivation path with `nix-store --query --deriver`. If the workstation
+has that `.drv` file, `diff` uses it without evaluating the recorded revision.
+Otherwise it resolves the system through its source. In either case, it
+uses the model from the file.
+
+For an observed path without a model file or a local store path, flops
+also resolves the system through its source. It evaluates the clean commit
+in `flops/revision` if the checkout has it.
 Otherwise it uses the source tree at `flops/source`. It reports `unresolved`
 if neither is available or the evaluated output path differs from the given
 path. It uses the source inventory's `attrPath`, or the working tree's
