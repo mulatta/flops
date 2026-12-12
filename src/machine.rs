@@ -43,6 +43,16 @@ pub struct Observation {
     pub nixos: Option<Nixos>,
 }
 
+impl Observation {
+    pub fn generation(&self, path: &str) -> Option<u32> {
+        self.generations
+            .iter()
+            .rev()
+            .find(|g| g.link.out == path)
+            .map(|g| g.number)
+    }
+}
+
 const SCRIPT: &str = r#"s() { printf '@flops %s\n' "$1"; }
 s current; readlink /run/current-system
 s current-source; readlink /run/current-system/flops/source

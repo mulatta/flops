@@ -58,33 +58,39 @@ pub const COMMANDS: &[Entry] = &[
         effects: &[],
     },
     Entry {
+        name: "machines",
+        usage: "machines",
+        summary: "list the machines declared by the fleet",
+        effects: &[EvaluateFlake],
+    },
+    Entry {
         name: "status",
-        usage: "status [SELECTOR...] [--to REF]",
+        usage: "status [HOST...] [--all] [--to REF]",
         summary: "one line per machine, read over SSH",
         effects: &[EvaluateFlake, WriteLocalStore, ObserveTarget],
     },
     Entry {
         name: "show",
-        usage: "show HOST",
+        usage: "show [HOST]",
         summary: "the full state of one machine",
         effects: &[EvaluateFlake, ObserveTarget],
     },
     Entry {
+        name: "generations",
+        usage: "generations [HOST]",
+        summary: "list system profile generations and mark the current and booted systems",
+        effects: &[EvaluateFlake, ObserveTarget],
+    },
+    Entry {
         name: "diff",
-        usage: "diff HOST [--from REF] --to REF",
-        summary: "the model difference between two systems",
+        usage: "diff [HOST...] [--all] [--from REF] --to REF",
+        summary: "compare systems for each selected machine; --from compares local references without SSH",
         effects: &[EvaluateFlake, WriteLocalStore, ObserveTarget],
     },
     Entry {
-        name: "impact",
-        usage: "impact [SELECTOR...] --from REF --to REF",
-        summary: "the machines whose system changes",
-        effects: &[EvaluateFlake, WriteLocalStore],
-    },
-    Entry {
         name: "plan",
-        usage: "plan HOST --to REF [--boot | --test] [-o FILE]",
-        summary: "predict restarts by running the target's dry activation as root on the machine; keeps no GC root",
+        usage: "plan [HOST...] [--all] --to REF [--boot | --test] [-o FILE]",
+        summary: "run dry activation as root on each selected machine and save the plan with -o",
         effects: &[
             EvaluateFlake,
             WriteLocalStore,
@@ -107,7 +113,7 @@ const EXIT_CODES: &[Exit] = &[
     },
     Exit {
         code: 1,
-        meaning: "different: status, diff, or impact found a difference. It is not a failure, and the result is filled.",
+        meaning: "different: status or diff found a difference. It is not a failure, and the result is filled.",
     },
     Exit {
         code: 2,
@@ -127,7 +133,7 @@ const SYNOPSIS: &str =
     "flops [--flake PATH] [--impure] [--eval-batch N] [--json] [-v] COMMAND [ARGS]";
 
 const EXIT: &str =
-    "exit 1 from status, diff, or impact means different, not failed; --json still has the result";
+    "exit 1 from status or diff means different, not failed; --json still has the result";
 
 const OPTIONS: &str = "\
 options:

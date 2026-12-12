@@ -4,14 +4,14 @@ use std::fmt;
 
 use serde::Serialize;
 
-use crate::compare::{Changes, Condition, FirewallChanges, ModelDiff, UnitChanges, Verdict};
+use Evidence::{Computed, Observed};
+
+use crate::compare::{Condition, ModelDiff};
 use crate::eval::Source as System;
 use crate::fleet::{Class, Machine};
 use crate::machine::{Generation, Link, Listener, Observation};
 use crate::plan::{Bindings, Mode, Prediction};
 use crate::position::{Place, Position};
-
-pub const LEGEND: &str = "= computed  ~ observed  ! proven";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -111,6 +111,13 @@ impl<T> Obtained<T> {
         }
     }
 
+    fn display(&self, format: impl FnOnce(&T) -> String) -> String {
+        match self {
+            Self::Known(value) => format(&value.value),
+            Self::Unknown { reason, .. } => reason.clone(),
+        }
+    }
+
     fn known(&self) -> Option<&T> {
         match self {
             Obtained::Known(evidenced) => Some(&evidenced.value),
@@ -157,51 +164,33 @@ pub struct SystemRef {
     pub evidence: Evidence,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize)]
 pub struct DiffResult {
-    pub from: SystemRef,
-    pub to: SystemRef,
-    pub same_modulo_source: Evidenced<bool>,
-    pub units: Evidenced<UnitChanges>,
-    pub firewall: Evidenced<FirewallChanges>,
-    pub vhosts: Evidenced<Changes>,
-    pub state_dirs: Evidenced<Changes>,
-    #[serde(skip)]
-    pub verdict: Verdict,
+    pub machines: Vec<MachineDiff>,
 }
 
-impl DiffResult {
-    pub fn new(from: SystemRef, to: SystemRef, verdict: Verdict, model: ModelDiff) -> Self {
-        DiffResult {
-            from,
-            to,
-            same_modulo_source: computed(verdict.same_modulo_source()),
-            units: computed(model.units),
-            firewall: computed(model.firewall),
-            vhosts: computed(model.vhosts),
-            state_dirs: computed(model.state_dirs),
-            verdict,
-        }
-    }
+#[derive(Serialize)]
+pub struct MachineDiff {
+    pub name: String,
+    #[serde(flatten)]
+    pub difference: Difference,
 }
 
-#[derive(Debug, Serialize)]
-pub struct ImpactResult {
-    pub from: Revision,
-    pub to: Revision,
-    pub changed: Evidenced<Vec<String>>,
-    pub added: Evidenced<Vec<String>>,
-    pub removed: Evidenced<Vec<String>>,
-    pub units: Evidenced<BTreeMap<String, UnitChanges>>,
-}
-
-impl ImpactResult {
-    fn differs(&self) -> bool {
-        !(self.changed.value.is_empty()
-            && self.added.value.is_empty()
-            && self.removed.value.is_empty())
-    }
+#[derive(Serialize)]
+#[serde(tag = "change", rename_all = "lowercase")]
+pub enum Difference {
+    Added,
+    Removed,
+    Same {
+        from: SystemRef,
+        to: SystemRef,
+    },
+    Changed {
+        from: SystemRef,
+        to: SystemRef,
+        reasons: Evidenced<Vec<Condition>>,
+        model: Box<Evidenced<ModelDiff>>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -337,7 +326,6 @@ pub struct ShowResult {
     pub booted: Obtained<String>,
     pub source: Evidenced<Option<String>>,
     pub profile: Evidenced<Option<u32>>,
-    pub generations: Evidenced<Vec<Generation>>,
     pub failed_units: Obtained<Vec<String>>,
     pub listeners: Obtained<Vec<Listener>>,
 }
@@ -349,76 +337,157 @@ impl ShowResult {
             booted: nixos(observation, |n| n.booted.out.clone()),
             source: observed(observation.current.source.clone()),
             profile: observed(observation.profile),
-            generations: observed(observation.generations.clone()),
             failed_units: nixos(observation, |n| n.failed_units.clone()),
             listeners: nixos(observation, |n| n.listeners.clone()),
         }
     }
 }
 
-#[derive(Debug, Serialize)]
-pub struct Current {
-    #[serde(rename = "ref")]
-    pub reference: &'static str,
-    pub out: String,
-    pub generation: Option<u32>,
-    pub evidence: Evidence,
+#[derive(Serialize)]
+pub struct MarkedGeneration {
+    #[serde(flatten)]
+    generation: Generation,
+    current: bool,
+    booted: Option<bool>,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize)]
+pub struct Generations {
+    generations: Evidenced<Vec<MarkedGeneration>>,
+}
+
+impl Generations {
+    pub fn new(observation: Observation) -> Self {
+        let current = observation.generation(&observation.current.out);
+        let booted = observation
+            .nixos
+            .as_ref()
+            .map(|n| observation.generation(&n.booted.out));
+        let rows = observation
+            .generations
+            .into_iter()
+            .map(|generation| MarkedGeneration {
+                current: Some(generation.number) == current,
+                booted: booted.map(|n| Some(generation.number) == n),
+                generation,
+            })
+            .collect();
+        Self {
+            generations: observed(rows),
+        }
+    }
+
+    fn table(&self) -> Table {
+        let mut table = Table::new(
+            &["generation", "system", "current", "booted"].map(|name| (name, Some(Observed))),
+        );
+        for entry in &self.generations.value {
+            let mark = |active| if active { "yes" } else { "" }.into();
+            table.row([
+                entry.generation.number.to_string(),
+                store_label(&entry.generation.link.out),
+                mark(entry.current),
+                entry.booted.map(mark).unwrap_or_default(),
+            ]);
+        }
+        table
+    }
+}
+
+#[derive(Serialize)]
+pub struct PlanTarget {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub rev: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct MachinePlan {
+    pub bound: Bindings,
+    pub predict: Evidenced<Prediction>,
+}
+
+#[derive(Serialize)]
 pub struct PlanResult {
     pub flops: u8,
-    pub host: String,
     pub mode: Mode,
-    pub from: Current,
-    pub to: SystemRef,
-    pub bound: Bindings,
-    pub same_modulo_source: Obtained<bool>,
-    pub predict: Evidenced<Prediction>,
-    pub model: Obtained<ModelDiff>,
+    pub to: PlanTarget,
+    pub machines: BTreeMap<String, MachinePlan>,
+}
+
+#[derive(Serialize)]
+pub struct NamedMachine {
+    pub name: String,
+    #[serde(flatten)]
+    pub machine: Machine,
+}
+
+#[derive(Serialize)]
+pub struct Machines {
+    pub machines: Vec<NamedMachine>,
 }
 
 pub enum Report {
+    Machines(Machines),
     Help,
     Version,
     Status(StatusResult),
     Show(ShowResult),
-    Diff(Box<DiffResult>),
-    Impact(ImpactResult),
-    Plan(Box<PlanResult>),
+    Generations(Generations),
+    Diff(DiffResult),
+    Plan(PlanResult),
 }
 
 impl Report {
     pub fn exit_code(&self) -> u8 {
         match self {
-            Report::Help | Report::Version => 0,
+            Report::Machines(_) | Report::Help | Report::Version => 0,
             Report::Status(status) => {
                 let codes = status.machines.iter().map(MachineStatus::exit_code);
                 codes.max().unwrap_or(0)
             }
-            Report::Show(_) => 0,
-            Report::Diff(diff) => u8::from(!diff.same_modulo_source.value),
-            Report::Impact(impact) => u8::from(impact.differs()),
+            Report::Show(_) | Report::Generations(_) => 0,
+            Report::Diff(diff) => u8::from(
+                diff.machines
+                    .iter()
+                    .any(|m| !matches!(m.difference, Difference::Same { .. })),
+            ),
             Report::Plan(_) => 0,
         }
     }
 
     pub fn text(&self, style: &Style) -> String {
-        let mut out = vec![LEGEND.to_string()];
         match self {
             Report::Help => return crate::help::usage(),
             Report::Version => return format!("flops {}\n", env!("CARGO_PKG_VERSION")),
-            Report::Status(status) => {
-                out.clear();
-                status_text(status, style, &mut out)
+            Report::Machines(list) => {
+                let mut table = Table::new(
+                    &["name", "class", "system", "tags", "targetHost"]
+                        .map(|name| (name, Some(Computed))),
+                );
+                for entry in &list.machines {
+                    let machine = &entry.machine;
+                    table.row([
+                        entry.name.clone(),
+                        match machine.class {
+                            Class::Nixos => "nixos",
+                            Class::Darwin => "darwin",
+                        }
+                        .into(),
+                        machine.system.clone().unwrap_or_default(),
+                        machine.tags.join(", "),
+                        machine.target_host.clone().unwrap_or_default(),
+                    ]);
+                }
+                table
             }
-            Report::Show(show) => show_text(show, &mut out),
-            Report::Diff(diff) => diff_text(diff, &mut out),
-            Report::Impact(impact) => impact_text(impact, &mut out),
-            Report::Plan(plan) => plan_text(plan, &mut out),
+            Report::Status(status) => status_text(status, style),
+            Report::Show(show) => show_text(show),
+            Report::Generations(history) => history.table(),
+            Report::Diff(diff) => diff_text(diff),
+            Report::Plan(plan) => plan_text(plan),
         }
-        out.join("\n") + "\n"
+        .render(style)
     }
 }
 
@@ -434,10 +503,11 @@ pub fn json(report: Result<&Report, &Error>) -> String {
     match report {
         Ok(Report::Help) => text(crate::help::HELP),
         Ok(Report::Version) => text(serde_json::json!({ "version": env!("CARGO_PKG_VERSION") })),
+        Ok(Report::Machines(machines)) => text(machines),
         Ok(Report::Status(status)) => text(status),
+        Ok(Report::Generations(history)) => text(history),
         Ok(Report::Show(show)) => text(show),
         Ok(Report::Diff(diff)) => text(diff),
-        Ok(Report::Impact(impact)) => text(impact),
         Ok(Report::Plan(plan)) => text(plan),
         Err(error) => text(Failure { error }),
     }
@@ -554,7 +624,7 @@ fn source_cell(style: &Style, machine: &MachineStatus) -> (String, Tone) {
         ),
         Place::Unknown { .. } => match machine.current.known() {
             Some(current) => (
-                format!("unknown \u{b7} {}", label(&current.out)),
+                format!("unknown \u{b7} {}", store_label(&current.out)),
                 Tone::Grey,
             ),
             None => ("unknown".into(), Tone::Grey),
@@ -562,15 +632,18 @@ fn source_cell(style: &Style, machine: &MachineStatus) -> (String, Tone) {
     }
 }
 
-fn status_text(status: &StatusResult, style: &Style, out: &mut Vec<String>) {
-    let mut header = vec!["", "machine", "source", "boot", "failed"]
-        .into_iter()
-        .map(|h| (h.to_string(), Tone::Bold))
-        .collect::<Vec<_>>();
-    if let Some(to) = &status.to {
-        header.push((format!("to {}", to.get(..12).unwrap_or(to)), Tone::Bold));
+fn status_text(status: &StatusResult, style: &Style) -> Table {
+    let mut headers = vec![
+        ("", None),
+        ("machine", None),
+        ("source", Some(Computed)),
+        ("boot", Some(Observed)),
+        ("failed", Some(Observed)),
+    ];
+    if status.to.is_some() {
+        headers.push(("comparison", Some(Computed)));
     }
-    let mut rows = vec![header];
+    let mut table = Table::new(&headers);
     for machine in &status.machines {
         let (mark, tone) = match machine.state {
             State::Ok => ("\u{25cf}", Tone::Green),
@@ -609,9 +682,45 @@ fn status_text(status: &StatusResult, style: &Style, out: &mut Vec<String>) {
             None if status.to.is_some() => row.push((String::new(), Tone::Plain)),
             None => {}
         }
-        rows.push(row);
+        table.rows.push(row);
     }
-    table(style, &rows, out);
+    table
+}
+
+struct Table {
+    rows: Vec<Vec<(String, Tone)>>,
+}
+
+impl Table {
+    fn new(columns: &[(&str, Option<Evidence>)]) -> Self {
+        let mut evidence = columns.iter().filter_map(|(_, evidence)| *evidence);
+        let mixed = evidence
+            .next()
+            .is_some_and(|first| evidence.any(|other| first != other));
+        let header = columns
+            .iter()
+            .map(|(name, evidence)| {
+                let title = match (mixed, evidence) {
+                    (true, Some(Computed)) => format!("= {name}"),
+                    (true, Some(Observed)) => format!("~ {name}"),
+                    _ => name.to_string(),
+                };
+                (title, Tone::Bold)
+            })
+            .collect();
+        Self { rows: vec![header] }
+    }
+
+    fn row<const N: usize>(&mut self, cells: [String; N]) {
+        self.rows
+            .push(cells.into_iter().map(|s| (s, Tone::Plain)).collect());
+    }
+
+    fn render(&self, style: &Style) -> String {
+        let mut lines = Vec::new();
+        table(style, &self.rows, &mut lines);
+        lines.join("\n") + "\n"
+    }
 }
 
 fn table(style: &Style, rows: &[Vec<(String, Tone)>], out: &mut Vec<String>) {
@@ -644,64 +753,62 @@ fn table(style: &Style, rows: &[Vec<(String, Tone)>], out: &mut Vec<String>) {
     out.push(rule("\u{2570}", "\u{2534}", "\u{256f}"));
 }
 
-fn show_text(show: &ShowResult, out: &mut Vec<String>) {
-    out.push(format!("~ current {}", show.current.value));
-    if let Some(booted) = show.booted.known() {
-        out.push(format!("~ booted {booted}"));
-    }
-    out.push(match &show.source.value {
-        Some(source) => format!("~ source {source}"),
-        None => "~ no source link".to_string(),
-    });
-    out.push(match show.profile.value {
-        Some(n) => format!("~ profile generation {n}"),
-        None => "~ no system profile".to_string(),
-    });
-    for generation in &show.generations.value {
-        let link = &generation.link;
-        out.push(match &link.source {
-            Some(source) => format!(
-                "~ generation {} {} source {source}",
-                generation.number, link.out
-            ),
-            None => format!("~ generation {} {}", generation.number, link.out),
-        });
-    }
-    if let Some(units) = show.failed_units.known() {
-        out.push(match units.is_empty() {
-            true => "~ no failed units".to_string(),
-            false => format!("~ failed units {}", units.join(" ")),
-        });
-    }
-    if let Some(listeners) = show.listeners.known() {
-        let listeners: Vec<String> = listeners
-            .iter()
-            .map(|l| format!("{}:{}", l.address, l.port))
-            .collect();
-        out.push(format!("~ listening {}", listeners.join(" ")));
-    }
+fn store_label(path: &str) -> String {
+    let base = path.rsplit('/').next().unwrap_or(path);
+    let Some((hash, name)) = base.split_once('-') else {
+        return base.into();
+    };
+    let label = if name.starts_with("nixos-system-") || name.starts_with("darwin-system") {
+        label(path)
+    } else {
+        name.to_owned()
+    };
+    format!("{label} {}", short(hash))
 }
 
-fn revision(revision: &Revision) -> String {
-    let mut notes = Vec::new();
-    if let Some(rev) = &revision.rev {
-        notes.push(rev.chars().take(12).collect::<String>());
-    }
-    if revision.dirty {
-        notes.push("dirty".to_string());
-    }
-    match notes.is_empty() {
-        true => revision.reference.clone(),
-        false => format!("{} ({})", revision.reference, notes.join(", ")),
-    }
-}
-
-fn lines(out: &mut Vec<String>, what: &str, changes: &[(&str, &[String])]) {
-    for (verb, items) in changes {
-        if !items.is_empty() {
-            out.push(format!("= {what} {verb}: {}", items.join(", ")));
+fn show_list<T>(
+    table: &mut Table,
+    field: &str,
+    values: &Obtained<Vec<T>>,
+    display: impl Fn(&T) -> String,
+) {
+    match values {
+        Obtained::Known(entries) => {
+            let mut entries = entries.value.iter().map(display);
+            table.row([field.into(), entries.next().unwrap_or_default()]);
+            for entry in entries {
+                table.row([String::new(), entry]);
+            }
         }
+        Obtained::Unknown { reason, .. } => table.row([field.into(), reason.clone()]),
     }
+}
+
+fn show_text(show: &ShowResult) -> Table {
+    let mut table = Table::new(&[("field", None), ("value", Some(Observed))]);
+    let mut row = |field: &str, value: String| table.row([field.into(), value]);
+    row("current", store_label(&show.current.value));
+    row("booted", show.booted.display(|s| store_label(s)));
+    row(
+        "source",
+        show.source
+            .value
+            .as_deref()
+            .map(store_label)
+            .unwrap_or_else(|| "none".into()),
+    );
+    row(
+        "profile",
+        show.profile
+            .value
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "none".into()),
+    );
+    show_list(&mut table, "failed", &show.failed_units, String::clone);
+    show_list(&mut table, "listen", &show.listeners, |listener| {
+        format!("{}:{}", listener.address, listener.port)
+    });
+    table
 }
 
 fn reason(condition: &Condition) -> &'static str {
@@ -713,183 +820,102 @@ fn reason(condition: &Condition) -> &'static str {
     }
 }
 
-fn diff_text(diff: &DiffResult, out: &mut Vec<String>) {
-    for (side, system) in [("from", &diff.from), ("to", &diff.to)] {
-        let (mark, generation) = match (&system.evidence, system.generation) {
-            (Evidence::Computed, _) => ("=", String::new()),
-            (Evidence::Observed, Some(n)) => ("~", format!(" generation {n}")),
-            (Evidence::Observed, None) => ("~", String::new()),
-        };
-        out.push(format!(
-            "{mark} {side} {}{generation} {}",
-            revision(&system.revision),
-            system.out
-        ));
-    }
-    out.push(match &diff.verdict {
-        Verdict::Equal => "= same modulo source: yes, the same derivation".to_string(),
-        Verdict::EqualModuloSource => "= same modulo source: yes".to_string(),
-        Verdict::Different(failed) => {
-            let reasons: Vec<&str> = failed.iter().map(reason).collect();
-            format!("= same modulo source: no, {}", reasons.join("; "))
-        }
-    });
-    model_text(
-        &diff.units.value,
-        &diff.firewall.value,
-        &diff.vhosts.value,
-        &diff.state_dirs.value,
-        out,
-    );
-}
-
-fn model_text(
-    units: &UnitChanges,
-    firewall: &FirewallChanges,
-    vhosts: &Changes,
-    dirs: &Changes,
-    out: &mut Vec<String>,
-) {
-    lines(
-        out,
-        "units",
-        &[
-            ("changed", &units.changed),
-            ("added", &units.added),
-            ("removed", &units.removed),
-        ],
-    );
-    if firewall.enable.from != firewall.enable.to {
-        out.push(format!(
-            "= firewall enable: {} -> {}",
-            firewall.enable.from, firewall.enable.to
-        ));
-    }
-    lines(
-        out,
-        "firewall",
-        &[
-            ("opens", &firewall.opens),
-            ("closes", &firewall.closes),
-            ("unmodeled", &firewall.unmodeled),
-        ],
-    );
-    lines(
-        out,
-        "vhosts",
-        &[("added", &vhosts.added), ("removed", &vhosts.removed)],
-    );
-    lines(
-        out,
-        "state directories",
-        &[("added", &dirs.added), ("removed", &dirs.removed)],
-    );
-}
-
-fn impact_text(impact: &ImpactResult, out: &mut Vec<String>) {
-    out.push(format!(
-        "= from {} to {}",
-        revision(&impact.from),
-        revision(&impact.to)
-    ));
-    for name in &impact.changed.value {
-        let units = &impact.units.value[name];
-        let parts: Vec<String> = [
-            ("changed", &units.changed),
-            ("added", &units.added),
-            ("removed", &units.removed),
-        ]
-        .into_iter()
-        .filter(|(_, items)| !items.is_empty())
-        .map(|(verb, items)| format!("units {verb} {}", items.join(", ")))
-        .collect();
-        out.push(match parts.is_empty() {
-            true => format!("= changed {name}, no unit changed"),
-            false => format!("= changed {name}: {}", parts.join("; ")),
-        });
-    }
-    out.extend(
-        impact
-            .added
-            .value
-            .iter()
-            .map(|name| format!("= added {name}")),
-    );
-    out.extend(
-        impact
-            .removed
-            .value
-            .iter()
-            .map(|name| format!("= removed {name}")),
-    );
-    if !impact.differs() {
-        out.push("= no machine changes".to_string());
-    }
-}
-
-fn plan_text(plan: &PlanResult, out: &mut Vec<String>) {
-    let from = &plan.from;
-    out.push(match from.generation {
-        Some(n) => format!("~ from current generation {n} {}", from.out),
-        None => format!("~ from current {}", from.out),
-    });
-    out.push(format!(
-        "= to {} {}",
-        revision(&plan.to.revision),
-        plan.to.out
-    ));
-    out.push(match &plan.same_modulo_source {
-        Obtained::Known(same) => format!(
-            "= same modulo source: {}",
-            match same.value {
-                true => "yes",
-                false => "no",
+fn diff_text(diff: &DiffResult) -> Table {
+    let observed = diff
+        .machines
+        .iter()
+        .any(|machine| match &machine.difference {
+            Difference::Same { from, to } | Difference::Changed { from, to, .. } => {
+                from.evidence == Observed || to.evidence == Observed
             }
-        ),
-        Obtained::Unknown { reason, .. } => format!("  same modulo source: unknown, {reason}"),
-    });
-    match &plan.model {
-        Obtained::Known(model) => {
-            let model = &model.value;
-            model_text(
-                &model.units,
-                &model.firewall,
-                &model.vhosts,
-                &model.state_dirs,
-                out,
-            )
+            Difference::Added | Difference::Removed => false,
+        });
+    let system = if observed { Observed } else { Computed };
+    let mut table = Table::new(&[
+        ("machine", Some(system)),
+        ("kind", Some(Computed)),
+        ("change", Some(Computed)),
+        ("item", Some(Computed)),
+    ]);
+    for machine in &diff.machines {
+        let mut row = |kind: &str, change: &str, item: &str| {
+            table.row([
+                machine.name.clone(),
+                kind.into(),
+                change.into(),
+                item.into(),
+            ]);
+        };
+        match &machine.difference {
+            Difference::Added => row("machine", "added", ""),
+            Difference::Removed => row("machine", "removed", ""),
+            Difference::Same { .. } => row("system", "same", ""),
+            Difference::Changed { reasons, model, .. } => {
+                row(
+                    "system",
+                    "changed",
+                    &reasons
+                        .value
+                        .iter()
+                        .map(reason)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                );
+                let model = &model.value;
+                let firewall = &model.firewall;
+                if firewall.enable.from != firewall.enable.to {
+                    row(
+                        "firewall",
+                        if firewall.enable.to {
+                            "enabled"
+                        } else {
+                            "disabled"
+                        },
+                        "",
+                    );
+                }
+                for (kind, change, items) in [
+                    ("unit", "changed", &model.units.changed),
+                    ("unit", "added", &model.units.added),
+                    ("unit", "removed", &model.units.removed),
+                    ("firewall", "opens", &firewall.opens),
+                    ("firewall", "closes", &firewall.closes),
+                    ("firewall", "unmodeled", &firewall.unmodeled),
+                    ("vhost", "added", &model.vhosts.added),
+                    ("vhost", "removed", &model.vhosts.removed),
+                    ("state directory", "added", &model.state_dirs.added),
+                    ("state directory", "removed", &model.state_dirs.removed),
+                ] {
+                    for item in items {
+                        row(kind, change, item);
+                    }
+                }
+            }
         }
-        Obtained::Unknown { reason, .. } => out.push(format!("  model: unknown, {reason}")),
     }
-    let predict = &plan.predict.value;
-    for (verb, units) in [
-        ("stop", &predict.stop),
-        ("restart", &predict.restart),
-        ("reload", &predict.reload),
-        ("start", &predict.start),
-    ] {
-        if !units.is_empty() {
-            out.push(format!("~ would {verb}: {}", units.join(", ")));
+    table
+}
+
+fn plan_text(plan: &PlanResult) -> Table {
+    let mut table = Table::new(&[
+        ("machine", None),
+        ("would", Some(Observed)),
+        ("unit", Some(Observed)),
+    ]);
+    for (name, machine) in &plan.machines {
+        let prediction = &machine.predict.value;
+        for (action, units) in [
+            ("stop", &prediction.stop),
+            ("restart", &prediction.restart),
+            ("reload", &prediction.reload),
+            ("start", &prediction.start),
+        ] {
+            for unit in units {
+                table.row([name.clone(), action.into(), unit.clone()]);
+            }
         }
     }
-    out.extend(predict.other.iter().map(|line| format!("~ {line}")));
-    let bound = &plan.bound;
-    out.push(format!(
-        "  mode {}",
-        match plan.mode {
-            Mode::Switch => "switch",
-            Mode::Boot => "boot",
-            Mode::Test => "test",
-        }
-    ));
-    out.push(match &bound.host_key {
-        Some(key) => format!("~ host key {key}"),
-        None => "~ no host key, the machine is local".to_string(),
-    });
-    out.push(match &bound.profile {
-        Some(profile) => format!("~ profile {profile}"),
-        None => "~ no system profile".to_string(),
-    });
+    table
 }
 
 #[cfg(test)]
@@ -942,6 +968,8 @@ mod tests {
     fn declared(class: Class) -> Machine {
         Machine {
             attr_path: vec![],
+            system: None,
+            tags: vec![],
             class,
             target_host: None,
         }
@@ -1022,16 +1050,16 @@ mod tests {
         assert_eq!(
             text,
             "\
-╭───┬─────────┬──────────────────────────────────┬──────────┬──────────────────╮
-│   │ machine │ source                           │ boot     │ failed           │
-├───┼─────────┼──────────────────────────────────┼──────────┼──────────────────┤
-│ ● │ web1    │ main                             │ ok       │                  │
-│ ● │ web2    │ main~3 3f9a1c2 2d                │ required │                  │
-│ ✗ │ web3    │ not on main c41d9e0 2d           │ ok       │ nginx.service +2 │
-│ ? │ web4    │ unknown · nixos 26.11.20261127   │ ok       │                  │
-│ ● │ laptop  │ main                             │          │                  │
-│ ✗ │ gone    │ unreachable: Operation timed out │          │                  │
-╰───┴─────────┴──────────────────────────────────┴──────────┴──────────────────╯
+╭───┬─────────┬────────────────────────────────────────┬──────────┬──────────────────╮
+│   │ machine │ = source                               │ ~ boot   │ ~ failed         │
+├───┼─────────┼────────────────────────────────────────┼──────────┼──────────────────┤
+│ ● │ web1    │ main                                   │ ok       │                  │
+│ ● │ web2    │ main~3 3f9a1c2 2d                      │ required │                  │
+│ ✗ │ web3    │ not on main c41d9e0 2d                 │ ok       │ nginx.service +2 │
+│ ? │ web4    │ unknown · nixos 26.11.20261127 bbbbbbb │ ok       │                  │
+│ ● │ laptop  │ main                                   │          │                  │
+│ ✗ │ gone    │ unreachable: Operation timed out       │          │                  │
+╰───┴─────────┴────────────────────────────────────────┴──────────┴──────────────────╯
 "
         );
     }

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::cli::Target;
 use crate::output::Error;
 use crate::reference::Selector;
 
@@ -11,10 +12,14 @@ pub struct Fleet {
     pub tags: BTreeMap<String, Tag>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Machine {
+    #[serde(skip_serializing)]
     pub attr_path: Vec<String>,
+    pub system: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub class: Class,
     pub target_host: Option<String>,
 }
@@ -29,6 +34,46 @@ pub enum Class {
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct Tag {
     pub machines: Vec<String>,
+}
+
+impl Target {
+    pub fn resolve(&self, fleets: &[&Fleet]) -> Result<BTreeSet<String>, Error> {
+        match self {
+            Target::All => select(fleets, &[]),
+            Target::Hosts(selectors) => select(fleets, selectors),
+            Target::Here => {
+                let output = std::process::Command::new("uname")
+                    .arg("-n")
+                    .output()
+                    .map_err(|e| {
+                        Error::flops("tool-failed", format!("cannot read hostname: {e}"))
+                    })?;
+                if !output.status.success() {
+                    return Err(Error::flops("tool-failed", "uname -n failed"));
+                }
+                let name = String::from_utf8_lossy(&output.stdout)
+                    .trim_end()
+                    .to_string();
+                if !fleets
+                    .iter()
+                    .any(|fleet| fleet.machines.contains_key(&name))
+                {
+                    return Err(Error::usage(format!(
+                        "no fleet machine matches hostname '{name}'; specify HOST or use --all for fleet commands"
+                    )));
+                }
+                Ok(BTreeSet::from([name]))
+            }
+        }
+    }
+
+    pub fn one(&self, fleet: &Fleet) -> Result<String, Error> {
+        let mut names = self.resolve(&[fleet])?;
+        if names.len() != 1 {
+            return Err(Error::usage("select exactly one machine"));
+        }
+        Ok(names.pop_first().unwrap())
+    }
 }
 
 pub fn select(fleets: &[&Fleet], selectors: &[Selector]) -> Result<BTreeSet<String>, Error> {

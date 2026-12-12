@@ -17,28 +17,34 @@ pub struct Args {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub enum Target {
+    Here,
+    Hosts(Vec<Selector>),
+    All,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Help,
     Version,
+    Machines,
     Status {
-        selectors: Vec<Selector>,
+        target: Target,
         to: Option<Ref>,
     },
     Show {
-        host: String,
+        target: Target,
+    },
+    Generations {
+        target: Target,
     },
     Diff {
-        host: String,
-        from: Ref,
-        to: Ref,
-    },
-    Impact {
-        selectors: Vec<Selector>,
+        target: Target,
         from: Ref,
         to: Ref,
     },
     Plan {
-        host: String,
+        target: Target,
         to: Ref,
         mode: Mode,
         output: Option<PathBuf>,
@@ -69,6 +75,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
     let mut parser = lexopt::Parser::from_iter(std::iter::once("flops".to_string()).chain(args));
     let mut flake = PathBuf::from(".");
     let (mut impure, mut json, mut verbose) = (false, false, false);
+    let mut all = false;
     let mut eval_batch = 6;
     let mut command: Option<String> = None;
     let mut positionals: Vec<String> = Vec::new();
@@ -83,6 +90,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
     while let Some(arg) = parser.next().map_err(usage)? {
         match arg {
             Long("flake") => flake = parser.value().map_err(usage)?.into(),
+            Long("all") => all = true,
             Long("json") => json = true,
             Long("impure") => impure = true,
             Long("eval-batch") => {
@@ -121,52 +129,55 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
             })
             .collect()
     };
+    if all && !matches!(command.as_deref(), Some("status" | "diff" | "plan")) {
+        return Err(Error::usage("--all applies to status, diff and plan"));
+    }
+    let target = || match (all, positionals.is_empty()) {
+        (true, false) => Err(Error::usage("choose either HOST or --all")),
+        (true, true) => Ok(Target::All),
+        (false, true) => Ok(Target::Here),
+        (false, false) => Ok(Target::Hosts(selectors()?)),
+    };
     let command = match command.as_deref() {
         None | Some("help") => Command::Help,
         Some("version") => Command::Version,
-        Some("diff") => match &positionals[..] {
-            [host] => Command::Diff {
-                host: host.clone(),
-                from: from.clone().unwrap_or(Ref::Current),
-                to: required()?,
-            },
-            _ => return Err(Error::usage("diff takes one HOST")),
-        },
-        Some("status") => Command::Status {
-            selectors: selectors()?,
-            to: to.clone(),
-        },
-        Some("show") => match &positionals[..] {
-            [host] => Command::Show { host: host.clone() },
-            _ => return Err(Error::usage("show takes one HOST")),
-        },
-        Some("impact") => {
-            let from = from
-                .clone()
-                .ok_or_else(|| Error::usage("--from is required"))?;
+        Some("machines") if positionals.is_empty() => Command::Machines,
+        Some("machines") => return Err(Error::usage("machines takes no HOST")),
+        Some("diff") => {
             let to = required()?;
-            for reference in [&from, &to] {
-                if !matches!(reference, Ref::Rev(_) | Ref::WorkTree) {
-                    return Err(Error::usage(format!(
-                        "impact compares git revisions and wt, and '{reference}' is neither"
-                    )));
+            if let Some(start) = &from {
+                for reference in [start, &to] {
+                    if matches!(reference, Ref::Current | Ref::Booted | Ref::Generation(_)) {
+                        return Err(Error::usage(format!(
+                            "diff with --from requires local references; '{reference}' needs a machine"
+                        )));
+                    }
                 }
             }
-            Command::Impact {
-                selectors: selectors()?,
-                from,
+            Command::Diff {
+                target: target()?,
+                from: from.unwrap_or(Ref::Current),
                 to,
             }
         }
-        Some("plan") => match (&positionals[..], &modes[..]) {
-            ([host], [] | [_]) => Command::Plan {
-                host: host.clone(),
+        Some("status") => Command::Status {
+            target: target()?,
+            to: to.clone(),
+        },
+        Some("generations") if positionals.len() <= 1 => Command::Generations { target: target()? },
+        Some("generations") => return Err(Error::usage("generations takes one HOST")),
+        Some("show") => match &positionals[..] {
+            [] | [_] => Command::Show { target: target()? },
+            _ => return Err(Error::usage("show takes one HOST")),
+        },
+        Some("plan") => match &modes[..] {
+            [] | [_] => Command::Plan {
+                target: target()?,
                 to: required()?,
                 mode: modes.first().copied().unwrap_or(Mode::Switch),
                 output,
             },
-            ([_], _) => return Err(Error::usage("plan takes one of --boot and --test")),
-            _ => return Err(Error::usage("plan takes one HOST")),
+            _ => return Err(Error::usage("plan takes one of --boot and --test")),
         },
         Some(name) if PLANNED.contains(&name) => {
             return Err(Error::usage(format!("flops {name} is not implemented yet")));
@@ -196,10 +207,11 @@ mod tests {
         let lines = [
             "help",
             "version",
+            "machines",
             "status",
             "show web1",
+            "generations web1",
             "diff web1 --to main",
-            "impact --from main --to wt",
             "plan web1 --to main",
         ];
         for line in lines {
@@ -211,16 +223,16 @@ mod tests {
     }
 
     #[test]
-    fn impact_takes_selectors_and_both_references() {
-        let parsed = args("--json impact web1 @server --from main --to wt").unwrap();
+    fn diff_takes_selectors_and_both_references() {
+        let parsed = args("--json diff web1 @server --from main --to wt").unwrap();
         assert!(parsed.json);
         assert_eq!(
             parsed.command,
-            Command::Impact {
-                selectors: vec![
+            Command::Diff {
+                target: Target::Hosts(vec![
                     Selector::Machine("web1".into()),
                     Selector::Tag("server".into())
-                ],
+                ]),
                 from: Ref::Rev("main".into()),
                 to: Ref::WorkTree,
             }
@@ -235,7 +247,7 @@ mod tests {
         let error = args("--eval-batch x status").unwrap_err().error;
         assert_eq!(error.code, "usage");
         assert!(error.message.contains("--eval-batch"), "{}", error.message);
-        let rejected = args("--json --eval-batch x impact --from a --to b").unwrap_err();
+        let rejected = args("--json --eval-batch x diff --from a --to b").unwrap_err();
         assert!(rejected.json);
     }
 
@@ -244,14 +256,14 @@ mod tests {
         assert_eq!(
             args("status").unwrap().command,
             Command::Status {
-                selectors: vec![],
+                target: Target::Here,
                 to: None
             }
         );
         assert_eq!(
             args("status @server --to main").unwrap().command,
             Command::Status {
-                selectors: vec![Selector::Tag("server".into())],
+                target: Target::Hosts(vec![Selector::Tag("server".into())]),
                 to: Some(Ref::Rev("main".into())),
             }
         );
@@ -263,7 +275,7 @@ mod tests {
         assert_eq!(
             parsed.command,
             Command::Diff {
-                host: "web1".into(),
+                target: Target::Hosts(vec![Selector::Machine("web1".into())]),
                 from: Ref::Current,
                 to: Ref::Rev("HEAD".into()),
             }
@@ -275,7 +287,7 @@ mod tests {
         assert_eq!(
             args("plan web1 --to main").unwrap().command,
             Command::Plan {
-                host: "web1".into(),
+                target: Target::Hosts(vec![Selector::Machine("web1".into())]),
                 to: Ref::Rev("main".into()),
                 mode: Mode::Switch,
                 output: None,
@@ -286,7 +298,7 @@ mod tests {
                 .unwrap()
                 .command,
             Command::Plan {
-                host: "web1".into(),
+                target: Target::Hosts(vec![Selector::Machine("web1".into())]),
                 to: Ref::Generation(3),
                 mode: Mode::Boot,
                 output: Some("web1.plan".into()),
@@ -305,23 +317,21 @@ mod tests {
     #[test]
     fn missing_or_malformed_arguments_are_usage_errors() {
         for line in [
-            "impact --to main",
-            "impact --from main",
-            "diff --to main",
-            "diff a b --to main",
+            "diff --from main",
+            "diff --all web1 --to main",
             "diff web1 --to gen:x",
-            "impact @ --from a --to b",
+            "diff @ --from a --to b",
             "frobnicate",
             "plan web1",
-            "plan --to main",
-            "plan a b --to main",
+            "plan web1 --all --to main",
             "plan web1 --to main --boot --test",
             "plan web1 --to main -o",
             "apply web1.plan",
-            "show",
+            "show --all",
+            "status web1 --all",
             "show a b",
-            "impact --from /nix/store/00000000000000000000000000000000-a --to main",
-            "impact --from main --to current",
+            "diff --from booted --to main",
+            "diff --from main --to current",
             "status @",
             "--bogus",
             "--color always status",
