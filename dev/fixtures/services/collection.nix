@@ -26,6 +26,21 @@ let
       };
     };
   };
+  packaged = proxy // {
+    interfaces.site.type.options = {
+      upstream = lib.mkOption { type = lib.types.str; };
+      package = lib.mkOption { type = lib.types.package; };
+    };
+  };
+  deepPackage =
+    derivation {
+      name = "site";
+      system = "x86_64-linux";
+      builder = "/bin/sh";
+    }
+    // {
+      passthru = lib.foldl (inner: _: { inherit inner; }) { } (lib.range 1 20000);
+    };
   one.east = {
     service = proxy;
     roles.edge.machines.web1 = { };
@@ -171,6 +186,17 @@ let
               smuggled = 42;
             }
           ];
+        };
+      };
+    };
+    package = one // {
+      east = one.east // {
+        service = packaged;
+      };
+      web = lib.recursiveUpdate web {
+        roles.server.machines.alpha.settings.value = {
+          upstream = "blue";
+          package = deepPackage;
         };
       };
     };

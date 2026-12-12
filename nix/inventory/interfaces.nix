@@ -88,9 +88,23 @@ let
       };
 
   deliveries = lib.zipAttrsWith (interface: lib.zipAttrsWith (route interface)) published;
+
+  force =
+    value:
+    if lib.isDerivation value then
+      true
+    else if builtins.isAttrs value then
+      lib.all force (lib.attrValues (removeAttrs value [ "_module" ]))
+    else if builtins.isList value then
+      lib.all force value
+    else
+      builtins.seq value true;
 in
 {
-  check = builtins.deepSeq [ receivers deliveries ] true;
+  check = force [
+    receivers
+    deliveries
+  ];
 
   received = lib.mapAttrs (
     name: instance:

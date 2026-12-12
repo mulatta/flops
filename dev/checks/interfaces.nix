@@ -39,6 +39,8 @@ in
     assert selected.west.edge.interfaces == east;
     assert selected.east.edge.interfaces == { site = { }; };
     assert (received "defaults").east.edge.interfaces.site.web.value.upstream == "gray";
+    assert (received "package").east.edge.interfaces.site.web.value.package.name == "site";
+    assert (fleet "package").flops.data ? machines;
     assert mixed.east.edge.interfaces == east;
     assert
       mixed.north.store.interfaces == {
