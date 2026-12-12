@@ -369,6 +369,135 @@ fn an_evaluation_error_keeps_the_code_of_iets() {
     assert_eq!(value["error"]["source"], json!("iets"));
 }
 
+fn failing_inventory() -> String {
+    flake(&[broken("web1")]).replace(
+        "flops.data = {",
+        r#"flops.data = {
+          assertions = [
+            { name = "unreachable"; message = "A server needs a peer."; }
+            { name = "binding-changed"; message = "Server tags must match."; }
+          ];"#,
+    )
+}
+
+fn assert_inventory_error((code, value): (i32, Value)) {
+    assert_eq!(code, 2, "{value}");
+    let error = &value["error"];
+    assert_eq!(error["source"], "flops", "{value}");
+    assert_eq!(error["code"], "inventory-assertion", "{value}");
+    assert_eq!(
+        error["failures"],
+        json!([
+            {"name": "unreachable", "message": "A server needs a peer."},
+            {"name": "binding-changed", "message": "Server tags must match."}
+        ])
+    );
+}
+
+#[test]
+fn passing_assertions_leave_machine_errors_to_iets() {
+    let repo = Repo::new("passing-assertions");
+    let text =
+        flake(&[broken("web1")]).replace("flops.data = {", "flops.data = { assertions = [];");
+    repo.commit(&[("flake.nix", &text)]);
+    repo.reply("root@web1.test", &sections(&nixos(B, "", A, "")));
+    assert_eq!(repo.json(&["machines"]).0, 0);
+    let (code, value) = repo.json(&["plan", "web1", "--to", "wt"]);
+    assert_eq!(code, 2, "{value}");
+    assert_eq!(value["error"]["source"], "iets");
+    assert_eq!(value["error"]["code"], "throw");
+    assert!(!repo.root.join("plan.script").exists());
+}
+
+#[test]
+fn machines_and_plan_report_all_current_assertions_before_ssh() {
+    let repo = Repo::new("current-assertions");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.write("flake.nix", &failing_inventory());
+    assert_inventory_error(repo.json(&["machines"]));
+    assert_inventory_error(repo.json(&["plan", "web1", "--to", &rev]));
+    let text = String::from_utf8(repo.flops(&["machines"]).stderr).unwrap();
+    assert!(
+        text.contains("unreachable: A server needs a peer."),
+        "{text}"
+    );
+    assert!(
+        text.contains("binding-changed: Server tags must match."),
+        "{text}"
+    );
+    assert_eq!(repo.recorded("ssh"), "");
+    assert_eq!(repo.recorded("nix"), "");
+}
+
+#[test]
+fn plan_and_diff_check_local_target_assertions_before_ssh() {
+    let repo = Repo::new("target-assertions");
+    let rev = repo.commit(&[("flake.nix", &failing_inventory())]);
+    let out = repo.store.join("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-system");
+    std::fs::create_dir_all(out.join("flops")).unwrap();
+    std::fs::write(out.join("flops/revision"), &rev).unwrap();
+    repo.commit(&[("flake.nix", &flake(&[host("web1", "nixos")]))]);
+    for target in [rev.as_str(), out.to_str().unwrap()] {
+        for command in ["plan", "diff"] {
+            assert_inventory_error(repo.json(&[command, "web1", "--to", target]));
+        }
+    }
+    assert_eq!(repo.recorded("ssh"), "");
+    assert_eq!(repo.recorded("nix"), "");
+}
+
+#[test]
+fn plan_checks_all_observed_assertions_before_copy_or_dry_activation() {
+    let repo = Repo::new("observed-assertions");
+    let bad = repo.commit(&[("flake.nix", &failing_inventory())]);
+    let good = repo.commit(&[(
+        "flake.nix",
+        &flake(&[machine("web1", "web1", &[]), host("web2", "nixos")]),
+    )]);
+    let out = repo.out(&good);
+    std::fs::create_dir_all(&out).unwrap();
+    repo.reply_plan("root@web1.test", &planned(&out, &out, ""));
+    for (name, current, rev) in [("web1", out.as_str(), &good), ("web2", B, &bad)] {
+        let mut reply = nixos(current, "", A, "");
+        reply.push(("current-revision", format!("{rev}\n")));
+        repo.reply(&format!("root@{name}.test"), &sections(&reply));
+    }
+    let file = repo.root.join("inventory.plan");
+    assert_inventory_error(repo.json(&[
+        "plan",
+        "--all",
+        "--to",
+        "current",
+        "-o",
+        file.to_str().unwrap(),
+    ]));
+    assert_eq!(repo.recorded("ssh").lines().count(), 2);
+    assert_eq!(repo.recorded("nix"), "");
+    assert!(!repo.root.join("plan.script").exists());
+    assert!(!file.exists());
+}
+
+#[test]
+fn an_error_inside_a_historical_inventory_keeps_the_iets_code() {
+    let repo = Repo::new("historical-error");
+    let text = flake(&[machine("web1", "web1", &[])]);
+    repo.commit(&[("flake.nix", &text)]);
+    for (hash, expression, expected) in [
+        ('1', r#"throw "invalid inventory""#, "throw"),
+        ('2', "{}.missing", "missing-attr"),
+    ] {
+        let source = repo.source(hash, &text.replacen("inventory.machines", expression, 1));
+        repo.reply("root@web1.test", &sections(&nixos(B, &source, A, "")));
+        let (code, value) = repo.json(&["plan", "web1", "--to", "current"]);
+        assert_eq!(code, 2, "{value}");
+        assert_eq!(value["error"]["source"], "iets", "{value}");
+        assert_eq!(value["error"]["code"], expected, "{value}");
+        assert!(value["error"].get("failures").is_none());
+    }
+    assert_eq!(repo.recorded("nix"), "");
+    assert!(!repo.root.join("plan.script").exists());
+}
+
 fn broken(name: &str) -> String {
     format!(
         r#"

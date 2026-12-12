@@ -96,6 +96,7 @@ as a module argument.
 |---|---|---|---|
 | `tags.<name>` | string | none | Declares a tag, with a one-line description |
 | `machines.<name>` | machine | none | See [Machines](#machines) |
+| `assertions` | list of assertions | `[ ]` | See [Inventory assertions](#inventory-assertions) |
 | `instances.<name>` | service instance | none | See [Service instances](#service-instances) |
 | `nixpkgs` | flake | `inputs.nixpkgs` | Provides `lib.nixosSystem` |
 | `nix-darwin` | null or flake | `inputs.nix-darwin`, or `null` when the input does not exist | Provides `lib.darwinSystem`. Required when a machine has `class = "darwin"` and `external = false`: while it is `null`, evaluating that machine's configuration fails with "flops: a machine has class darwin, so the inventory needs nix-darwin". `flops.data` does not read it. |
@@ -171,6 +172,34 @@ Evaluation fails when:
 
 A declared tag that no machine has is a warning.
 
+## Inventory assertions
+
+Use `assertions` for rules that depend on more than one machine. An inventory
+module can read the merged declaration through `config`.
+
+```nix
+{ config, lib, ... }:
+{
+	assertions = [
+		{
+			name = "retired-monitored";
+			assertion = lib.all
+				(machine: !(lib.elem "retired" machine.tags && lib.elem "monitored" machine.tags))
+				(lib.attrValues config.machines);
+			message = "Remove retired machines from monitoring.";
+		}
+	];
+}
+```
+
+Each assertion requires a string `name`, a Boolean `assertion`, and a string
+`message`. Names must be unique across inventory modules. Duplicate names
+fail evaluation even when both rules pass.
+
+`flops.data.assertions` lists the rules whose `assertion` is false. A direct
+build stops during evaluation and prints each failed rule's name and message.
+This also applies to a configuration that imports `flops.externalModules.<machine>`.
+
 ## Service instances
 
 `instances.<name>.service` names the service module. The instance applies
@@ -218,7 +247,7 @@ role's whole value for that option, including an `attrsOf` or a list:
 | `nixosConfigurations.<machine>` | For each machine with `class = "nixos"` and `external = false`: `nixpkgs.lib.nixosSystem` with the machine's `modules`, the machine module, `flops.flake`, `flops.revision`, the [`inventory` module argument](module.md#the-inventory-argument), the modules that the machine's services contribute, and `specialArgs` |
 | `darwinConfigurations.<machine>` | The same for `class = "darwin"`, with `nix-darwin.lib.darwinSystem` |
 | `flops.externalModules.<machine>` | For each machine with `external = true`: one module of the machine's class with the machine module, `flops.flake`, `flops.revision`, the `inventory` module argument, the internal option `flops.machine` set to the machine's name, and the service modules |
-| `flops.data` | Plain data for the CLI: `machines` and `tags`, as [`flops.data`](#flopsdata) describes. It contains no configuration and no module. |
+| `flops.data` | The [inventory data](#flopsdata) that the CLI reads. It contains no configuration and no module. |
 | `flops.checks.<system>` | For each system in `lib.systems.flakeExposed`, a derivation `flops-<machine>` per machine that fails when a check in [Checks](#checks) fails for that machine |
 
 Each output is computed per machine on demand. Evaluating one machine calls
@@ -232,12 +261,13 @@ inventory, and the inventory does not depend on them.
 
 ### `flops.data`
 
-`nix eval --json .#flops.data` prints an object with two keys:
+`nix eval --json .#flops.data` prints an object with these keys.
 
 | Key | Content |
 |---|---|
 | `machines.<name>` | `class`, `system`, `targetHost`, `tags`, `external`, `attrPath`, `confirmTimeout`, and `facts` of the machine. `tags` lists the declared tags that the machine lists, without built-in tags. `facts` is an object of the fields in [Machine facts](#machine-facts), and `{ }` when no inventory module adds a field. |
 | `tags.<name>` | Every declared and built-in tag, with its `description` and the sorted names of its `machines` |
+| `assertions` | The `name` and `message` of each failed [inventory assertion](#inventory-assertions) in list order. The list is empty when all assertions pass. |
 
 The CLI resolves `@tag` through `tags`, so a tag that is missing there is a
 usage error.

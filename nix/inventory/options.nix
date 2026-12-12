@@ -10,6 +10,39 @@ let
 in
 {
   options = {
+    assertions = mkOption {
+      default = [ ];
+      description = "Named rules that the inventory must satisfy.";
+      type = types.listOf (
+        types.submodule {
+          options = {
+            name = mkOption {
+              type = types.str;
+              description = "A name unique across all inventory assertions.";
+            };
+            assertion = mkOption {
+              type = types.bool;
+              description = "Whether the inventory satisfies the rule.";
+            };
+            message = mkOption {
+              type = types.str;
+              description = "What to report when the rule fails.";
+            };
+          };
+        }
+      );
+      apply =
+        assertions:
+        let
+          byName = builtins.groupBy (rule: rule.name) assertions;
+          duplicates = lib.attrNames (lib.filterAttrs (_: rules: lib.length rules > 1) byName);
+        in
+        if duplicates == [ ] then
+          assertions
+        else
+          throw "flops: duplicate inventory assertion names: ${lib.concatStringsSep ", " duplicates}";
+    };
+
     tags = mkOption {
       type = types.attrsOf types.str;
       default = { };

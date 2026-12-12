@@ -50,7 +50,7 @@ fn main() -> ExitCode {
         Command::Help => Ok(Report::Help),
         Command::Version => Ok(Report::Version),
         Command::Machines => Flake::open(&args.flake).and_then(|flake| {
-            let inventory = inventory(&iets, &flake.resolve(&Ref::WorkTree)?)?;
+            let inventory = iets.inventory(&flake.resolve(&Ref::WorkTree)?)?;
             Ok(Report::Machines(output::Machines {
                 machines: inventory
                     .machines
@@ -64,7 +64,7 @@ fn main() -> ExitCode {
         }
         Command::Show { target } | Command::Generations { target } => Flake::open(&args.flake)
             .and_then(|flake| {
-                let inventory = inventory(&iets, &flake.resolve(&Ref::WorkTree)?)?;
+                let inventory = iets.inventory(&flake.resolve(&Ref::WorkTree)?)?;
                 let host = target.one(&inventory)?;
                 let observation =
                     machine::observe(&host, &inventory.machines[&host], iets.verbose)?;
@@ -150,111 +150,122 @@ struct System {
     evidence: Evidence,
 }
 
-fn inventory(iets: &Iets, source: &Source) -> Result<Inventory, Error> {
-    iets.eval(&source.installable(&["flops".into(), "data".into()]))
-}
-
-fn declared(iets: &Iets, source: &Source, host: &str) -> Result<Machine, Error> {
-    let mut inventory = inventory(iets, source)?;
-    inventory.machines.remove(host).ok_or_else(|| {
-        let reference = &source.reference;
-        Error::usage(format!(
-            "the inventory at {reference} declares no machine '{host}'"
-        ))
-    })
-}
-
-struct Host<'a> {
-    machine: &'a Machine,
-    observation: Option<&'a Observation>,
-}
-
 enum Side {
-    Tree(Source),
-    Path(Ref),
+    Tree(Source, Inventory),
+    Store(Stored),
+    OnMachine(Ref),
 }
 
 impl Side {
-    fn new(flake: &Flake, reference: &Ref) -> Result<Side, Error> {
+    fn new(flake: &Flake, iets: &Iets, reference: &Ref) -> Result<Side, Error> {
         match reference {
-            Ref::Rev(_) | Ref::WorkTree => Ok(Side::Tree(flake.resolve(reference)?)),
-            path => Ok(Side::Path(path.clone())),
+            Ref::Rev(_) | Ref::WorkTree => {
+                let source = flake.resolve(reference)?;
+                let inventory = iets.inventory(&source)?;
+                Ok(Side::Tree(source, inventory))
+            }
+            Ref::StorePath(path) => Ok(Side::Store(Stored::resolve(
+                flake,
+                iets,
+                reference,
+                resolve::in_store(path)?,
+                None,
+            )?)),
+            other => Ok(Side::OnMachine(other.clone())),
         }
     }
 
-    fn on_machine(&self) -> bool {
-        matches!(
-            self,
-            Side::Path(Ref::Current | Ref::Booted | Ref::Generation(_))
-        )
+    fn system(
+        &self,
+        flake: &Flake,
+        iets: &Iets,
+        host: &str,
+        local: &Machine,
+        observation: Option<&Observation>,
+    ) -> Result<System, Error> {
+        match self {
+            Side::Tree(source, inventory) => {
+                let machine = inventory.machines.get(host).ok_or_else(|| {
+                    let reference = &source.reference;
+                    Error::usage(format!(
+                        "the inventory at {reference} declares no machine '{host}'"
+                    ))
+                })?;
+                System::evaluate(iets, source, machine)
+            }
+            Side::Store(stored) => stored.system(iets, host, local),
+            Side::OnMachine(reference) => {
+                let observation = observation.expect("a machine reference needs an observation");
+                let observed = resolve::on_machine(host, observation, reference)?;
+                Stored::resolve(flake, iets, reference, observed, Some(local))?
+                    .system(iets, host, local)
+            }
+        }
     }
 }
 
-fn system(
-    flake: &Flake,
-    iets: &Iets,
-    host: &str,
-    side: &Side,
-    local: Option<&Host<'_>>,
-) -> Result<System, Error> {
-    let (reference, observed, remote) = match (side, local) {
-        (Side::Tree(source), _) => {
-            let source = source.clone();
-            let machine = declared(iets, &source, host)?;
-            let out = iets.eval(&source.installable(&path(
-                &machine,
-                &["config", "system", "build", "toplevel", "outPath"],
-            )))?;
-            return Ok(System {
-                source,
-                machine,
-                out,
-                generation: None,
-                evidence: Evidence::Computed,
-            });
-        }
-        (Side::Path(reference @ Ref::StorePath(path)), _) => {
-            (reference, resolve::in_store(path)?, None)
-        }
-        (
-            Side::Path(reference),
-            Some(Host {
-                machine,
-                observation: Some(observation),
-            }),
-        ) => (
-            reference,
-            resolve::on_machine(host, observation, reference)?,
-            Some(machine),
-        ),
-        (Side::Path(_), _) => unreachable!("a machine reference is read before it is resolved"),
-    };
-    let source = match resolve::origin(reference, &observed.link, |rev| flake.has_commit(rev))? {
-        resolve::Origin::Commit(rev) => flake.at_commit(reference, rev)?,
-        resolve::Origin::Link(path) => {
-            if let Some(machine) = remote {
-                machine::fetch(machine, path, iets.verbose)?;
+struct Stored {
+    source: Source,
+    inventory: Option<Inventory>,
+    observed: resolve::Observed,
+}
+
+impl Stored {
+    fn resolve(
+        flake: &Flake,
+        iets: &Iets,
+        reference: &Ref,
+        observed: resolve::Observed,
+        remote: Option<&Machine>,
+    ) -> Result<Self, Error> {
+        let source = match resolve::origin(reference, &observed.link, |rev| flake.has_commit(rev))?
+        {
+            resolve::Origin::Commit(rev) => flake.at_commit(reference, rev)?,
+            resolve::Origin::Link(path) => {
+                if let Some(machine) = remote {
+                    machine::fetch(machine, path, iets.verbose)?;
+                }
+                Source::tree(reference.clone(), path)
             }
-            Source::tree(reference.clone(), path)
-        }
-    };
-    let machine = match (declared(iets, &source, host), local) {
-        (Ok(machine), _) => machine,
-        (Err(_), Some(local)) => local.machine.clone(),
-        (Err(error), None) => return Err(error),
-    };
-    let out: String = iets.eval(&source.installable(&path(
-        &machine,
-        &["config", "system", "build", "toplevel", "outPath"],
-    )))?;
-    resolve::accept(reference, &observed.link, &out)?;
-    Ok(System {
-        source,
-        machine,
-        out,
-        generation: observed.generation,
-        evidence: observed.evidence,
-    })
+        };
+        let inventory = iets.historical_inventory(&source)?;
+        Ok(Self {
+            source,
+            inventory,
+            observed,
+        })
+    }
+
+    fn system(&self, iets: &Iets, host: &str, local: &Machine) -> Result<System, Error> {
+        let machine = self
+            .inventory
+            .as_ref()
+            .and_then(|inventory| inventory.machines.get(host))
+            .unwrap_or(local);
+        let system = System::evaluate(iets, &self.source, machine)?;
+        resolve::accept(&self.source.reference, &self.observed.link, &system.out)?;
+        Ok(System {
+            generation: self.observed.generation,
+            evidence: self.observed.evidence,
+            ..system
+        })
+    }
+}
+
+impl System {
+    fn evaluate(iets: &Iets, source: &Source, machine: &Machine) -> Result<System, Error> {
+        let out = iets.eval(&source.installable(&path(
+            machine,
+            &["config", "system", "build", "toplevel", "outPath"],
+        )))?;
+        Ok(System {
+            source: source.clone(),
+            machine: machine.clone(),
+            out,
+            generation: None,
+            evidence: Evidence::Computed,
+        })
+    }
 }
 
 impl From<(&System, &str)> for SystemRef {
@@ -276,12 +287,11 @@ fn diff(
     from: &Ref,
     to: &Ref,
 ) -> Result<Report, Error> {
-    let from = Side::new(flake, from)?;
-    let to = Side::new(flake, to)?;
+    let from = Side::new(flake, iets, from)?;
+    let to = Side::new(flake, iets, to)?;
     let mut machines = Vec::new();
-    if let (Side::Tree(a), Side::Tree(b)) = (&from, &to) {
-        let (old, new) = (inventory(iets, a)?, inventory(iets, b)?);
-        let names = target.resolve(&[&old, &new])?;
+    if let (Side::Tree(a, old), Side::Tree(b, new)) = (&from, &to) {
+        let names = target.resolve(&[old, new])?;
         let (left, right): (Vec<_>, Vec<_>) = names
             .iter()
             .filter_map(|name| old.machines.get(name).zip(new.machines.get(name)))
@@ -290,33 +300,27 @@ fn diff(
         iets.batch(a, &left);
         iets.batch(b, &right);
         for name in names {
-            let difference = match (
-                old.machines.contains_key(&name),
-                new.machines.contains_key(&name),
-            ) {
-                (false, true) => Difference::Added,
-                (true, false) => Difference::Removed,
-                _ => compare_systems(
+            let difference = match (old.machines.get(&name), new.machines.get(&name)) {
+                (None, _) => Difference::Added,
+                (_, None) => Difference::Removed,
+                (Some(left), Some(right)) => compare_systems(
                     iets,
-                    system(flake, iets, &name, &from, None)?,
-                    system(flake, iets, &name, &to, None)?,
+                    System::evaluate(iets, a, left)?,
+                    System::evaluate(iets, b, right)?,
                 )?,
             };
             machines.push(MachineDiff { name, difference });
         }
     } else {
-        let inventory = inventory(iets, &flake.resolve(&Ref::WorkTree)?)?;
+        let inventory = iets.inventory(&flake.resolve(&Ref::WorkTree)?)?;
         for name in target.resolve(&[&inventory])? {
             let machine = &inventory.machines[&name];
-            let observation = (from.on_machine() || to.on_machine())
-                .then(|| machine::observe(&name, machine, iets.verbose))
-                .transpose()?;
-            let local = Host {
-                machine,
-                observation: observation.as_ref(),
-            };
-            let to = system(flake, iets, &name, &to, Some(&local))?;
-            let from = system(flake, iets, &name, &from, Some(&local))?;
+            let observation = (matches!(from, Side::OnMachine(_))
+                || matches!(to, Side::OnMachine(_)))
+            .then(|| machine::observe(&name, machine, iets.verbose))
+            .transpose()?;
+            let to = to.system(flake, iets, &name, machine, observation.as_ref())?;
+            let from = from.system(flake, iets, &name, machine, observation.as_ref())?;
             let difference = compare_systems(iets, from, to)?;
             machines.push(MachineDiff { name, difference });
         }
@@ -351,7 +355,7 @@ fn compare_systems(iets: &Iets, from: System, to: System) -> Result<Difference, 
 }
 
 fn status(flake: &Flake, iets: &Iets, target: &Target) -> Result<Report, Error> {
-    let inventory = inventory(iets, &flake.resolve(&Ref::WorkTree)?)?;
+    let inventory = iets.inventory(&flake.resolve(&Ref::WorkTree)?)?;
     let names = target.resolve(&[&inventory])?;
     let checkout = flake.checkout();
     let reference = checkout.and_then(position::reference);
@@ -396,7 +400,7 @@ fn plan(
     mode: Mode,
     file: Option<&std::path::Path>,
 ) -> Result<Report, Error> {
-    let inventory = inventory(iets, &flake.resolve(&Ref::WorkTree)?)?;
+    let inventory = iets.inventory(&flake.resolve(&Ref::WorkTree)?)?;
     let names = target.resolve(&[&inventory])?;
     if let Some(name) = names
         .iter()
@@ -407,21 +411,23 @@ fn plan(
             format!("{name} is a darwin machine, and flops plans NixOS machines only"),
         ));
     }
-    let side = Side::new(flake, to)?;
+    let side = Side::new(flake, iets, to)?;
     let revision = match &side {
-        Side::Tree(source) => source.rev.clone(),
-        Side::Path(_) => None,
+        Side::Tree(source, _) => source.rev.clone(),
+        Side::Store(_) | Side::OnMachine(_) => None,
     };
-    let mut machines = std::collections::BTreeMap::new();
+    let mut targets = Vec::new();
     for name in names {
         let machine = &inventory.machines[&name];
         let observation = machine::observe(&name, machine, iets.verbose)?;
-        let local = Host {
-            machine,
-            observation: Some(&observation),
-        };
-        let out = system(flake, iets, &name, &side, Some(&local))?.out;
-        let reading = plan::read(&name, machine, &out, &observation.current.out, iets.verbose)?;
+        let out = side
+            .system(flake, iets, &name, machine, Some(&observation))?
+            .out;
+        targets.push((name, machine, out, observation.current.out));
+    }
+    let mut machines = std::collections::BTreeMap::new();
+    for (name, machine, out, current) in targets {
+        let reading = plan::read(&name, machine, &out, &current, iets.verbose)?;
         machines.insert(
             name,
             MachinePlan {
