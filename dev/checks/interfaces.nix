@@ -92,7 +92,9 @@ in
       "has no value defined"
     ])
     (rejects "reserved" "interface local is reserved")
-    (rejects "override" "attribute set without _module")
+    (rejects "override" "flops: an exported value must not contain _module")
+    (rejects "overrideNested" "flops: an exported value must not contain _module")
+    (rejects "overrideInList" "flops: an exported value must not contain _module")
     (rejects "missingValue" [
       "site.web.value"
       "has no value defined"

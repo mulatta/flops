@@ -130,7 +130,7 @@ Return an attribute set keyed by interface name and then by key.
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `<interface>.<key>.value` | attribute set | Required. flops checks the fields against the receiver's `type` and applies its defaults. The sender cannot set `_module`. |
+| `<interface>.<key>.value` | attribute set | Required. flops checks the fields against the receiver's `type` and applies its defaults. The sender cannot set `_module` at any depth. |
 | `<interface>.<key>.to` | string or null | The receiving instance. Omit it or use `null` if there is only one candidate. |
 | `local.<name>` | any value | Available to `perInstance` in this instance only |
 

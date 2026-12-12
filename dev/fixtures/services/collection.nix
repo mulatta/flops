@@ -11,6 +11,21 @@ let
     };
     roles.edge.perInstance = record "edge";
   };
+  nested = proxy // {
+    interfaces.site.type.options = {
+      upstream = lib.mkOption { type = lib.types.str; };
+      labels = lib.mkOption {
+        type = lib.types.submodule { options.env = lib.mkOption { type = lib.types.str; }; };
+        default.env = "none";
+      };
+      items = lib.mkOption {
+        type = lib.types.listOf (
+          lib.types.submodule { options.env = lib.mkOption { type = lib.types.str; }; }
+        );
+        default = [ ];
+      };
+    };
+  };
   one.east = {
     service = proxy;
     roles.edge.machines.web1 = { };
@@ -124,6 +139,38 @@ let
           upstream = "blue";
           _module.freeformType = lib.types.attrsOf lib.types.str;
           extra = "green";
+        };
+      };
+    };
+    overrideNested = one // {
+      east = one.east // {
+        service = nested;
+      };
+      web = lib.recursiveUpdate web {
+        roles.server.machines.alpha.settings.value = {
+          upstream = "blue";
+          labels = {
+            env = "p";
+            _module.freeformType = lib.types.attrsOf lib.types.raw;
+            smuggled = 42;
+          };
+        };
+      };
+    };
+    overrideInList = one // {
+      east = one.east // {
+        service = nested;
+      };
+      web = lib.recursiveUpdate web {
+        roles.server.machines.alpha.settings.value = {
+          upstream = "blue";
+          items = [
+            {
+              env = "p";
+              _module.freeformType = lib.types.attrsOf lib.types.raw;
+              smuggled = 42;
+            }
+          ];
         };
       };
     };

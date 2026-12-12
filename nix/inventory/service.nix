@@ -2,16 +2,29 @@
 let
   inherit (lib) types mkOption;
 
+  hasModule =
+    value:
+    if lib.isDerivation value then
+      false
+    else if builtins.isAttrs value then
+      value ? _module || lib.any hasModule (lib.attrValues value)
+    else if builtins.isList value then
+      lib.any hasModule value
+    else
+      false;
+
   export = types.submodule {
     options = {
       value = mkOption {
         type = types.raw;
         apply =
           value:
-          if builtins.isAttrs value && !(value ? _module) then
-            value
+          if !builtins.isAttrs value then
+            throw "flops: an exported value must be an attribute set"
+          else if hasModule value then
+            throw "flops: an exported value must not contain _module"
           else
-            throw "flops: an exported value must be an attribute set without _module";
+            value;
         description = "The value to check against the receiving service's interface.";
       };
       to = mkOption {
