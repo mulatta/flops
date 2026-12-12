@@ -65,9 +65,9 @@ pub const COMMANDS: &[Entry] = &[
     },
     Entry {
         name: "status",
-        usage: "status [HOST...] [--all] [--to REF]",
-        summary: "one line per machine, read over SSH",
-        effects: &[EvaluateFlake, WriteLocalStore, ObserveTarget],
+        usage: "status [HOST...] [--all]",
+        summary: "show each machine's source, reboot requirement, and failed units",
+        effects: &[EvaluateFlake, ObserveTarget],
     },
     Entry {
         name: "show",
@@ -106,6 +106,8 @@ struct Exit {
     meaning: &'static str,
 }
 
+const DIFFERENT: &str = "diff succeeded and found a difference. --json includes the result";
+
 const EXIT_CODES: &[Exit] = &[
     Exit {
         code: 0,
@@ -113,11 +115,11 @@ const EXIT_CODES: &[Exit] = &[
     },
     Exit {
         code: 1,
-        meaning: "different: status or diff found a difference. It is not a failure, and the result is filled.",
+        meaning: DIFFERENT,
     },
     Exit {
         code: 2,
-        meaning: "a usage error, an evaluation error, an unsupported platform, a status --to comparison without an answer, or output that flops could not write to stdout",
+        meaning: "a usage error, an evaluation error, an unsupported platform, or output that flops could not write to stdout",
     },
     Exit {
         code: 3,
@@ -131,9 +133,6 @@ const EXIT_CODES: &[Exit] = &[
 
 const SYNOPSIS: &str =
     "flops [--flake PATH] [--impure] [--eval-batch N] [--json] [-v] COMMAND [ARGS]";
-
-const EXIT: &str =
-    "exit 1 from status or diff means different, not failed; --json still has the result";
 
 const OPTIONS: &str = "\
 options:
@@ -168,5 +167,5 @@ pub fn usage() -> String {
         .iter()
         .map(|entry| format!("  {}\n    {}\n", entry.usage, entry.summary))
         .collect();
-    format!("usage: {SYNOPSIS}\n\ncommands:\n{commands}\n{EXIT}\n\n{OPTIONS}")
+    format!("usage: {SYNOPSIS}\n\ncommands:\n{commands}\nexit 1 means {DIFFERENT}\n\n{OPTIONS}")
 }

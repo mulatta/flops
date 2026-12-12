@@ -549,6 +549,9 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
             let name = command["name"].as_str().unwrap();
             let usage = command["usage"].as_str().unwrap();
             assert!(usage.starts_with(name), "{command}");
+            if name == "status" {
+                assert_eq!(usage, "status [HOST...] [--all]");
+            }
             assert!(!command["summary"].as_str().unwrap().contains('\n'));
             let effects = command["effects"].as_array().unwrap();
             (name, effects.iter().map(|e| e.as_str().unwrap()).collect())
@@ -560,10 +563,7 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
             ("help", vec![]),
             ("version", vec![]),
             ("machines", vec!["evaluate-flake"]),
-            (
-                "status",
-                vec!["evaluate-flake", "write-local-store", "observe-target"]
-            ),
+            ("status", vec!["evaluate-flake", "observe-target"]),
             ("show", vec!["evaluate-flake", "observe-target"]),
             ("generations", vec!["evaluate-flake", "observe-target"]),
             (
@@ -585,7 +585,11 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|exit| exit["code"].as_u64().unwrap())
+        .map(|exit| {
+            let meaning = exit["meaning"].as_str().unwrap();
+            assert!(!meaning.contains("status"), "{meaning}");
+            exit["code"].as_u64().unwrap()
+        })
         .collect();
     assert_eq!(codes, [0, 1, 2, 3, 75]);
 
@@ -605,14 +609,8 @@ fn the_usage_says_in_one_line_that_exit_1_is_a_difference_with_a_result() {
     let text = String::from_utf8(output.stdout).unwrap();
     let lines: Vec<&str> = text.lines().filter(|l| l.contains("exit 1")).collect();
     let [line] = lines[..] else { panic!("{text}") };
-    for word in [
-        "status",
-        "diff",
-        "different",
-        "not failed",
-        "--json",
-        "result",
-    ] {
+    assert!(!line.contains("status"), "{line}");
+    for word in ["diff succeeded", "difference", "--json", "result"] {
         assert!(line.contains(word), "{word}: {line}");
     }
     let output = repo.flops(&["--bogus"]);
@@ -695,6 +693,16 @@ fn sections<'a>(list: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a st
 }
 
 #[test]
+fn status_rejects_to_before_reading_machines() {
+    let repo = Repo::new("status-to");
+    repo.commit(&[("flake.nix", &flake(&[host("web1", "nixos")]))]);
+    let (code, value) = repo.json(&["status", "--all", "--to", "wt"]);
+    assert_eq!(code, 2, "{value}");
+    assert_eq!(value["error"]["code"], "usage");
+    assert!(repo.recorded("ssh").is_empty());
+}
+
+#[test]
 fn status_prints_what_each_machine_reports() {
     let repo = Repo::new("status");
     repo.commit(&[(
@@ -737,7 +745,6 @@ fn status_prints_what_each_machine_reports() {
         machines[1]["failedUnits"],
         json!({ "value": ["nginx.service"], "evidence": "observed" })
     );
-    assert_eq!(machines[1]["differs"], json!(null));
 
     let output = repo.flops(&["status", "--all"]);
     let text = String::from_utf8(output.stdout).unwrap();
@@ -825,8 +832,12 @@ fn status_json_carries_every_detail_for_agents() {
     web1.push(("boot-parts", "kernel\n".into()));
     repo.reply("root@web1.test", &sections(&web1));
 
-    let (_, value) = repo.json(&["status", "--all"]);
-    let result = &value;
+    let (code, result) = repo.json(&["status", "--all"]);
+    assert_eq!(code, 75, "{result}");
+    assert_eq!(keys(&result), ["machines", "observedAt", "ref", "version"]);
+    for machine in result["machines"].as_array().unwrap() {
+        assert!(machine.get("differs").is_none(), "{machine}");
+    }
     assert_eq!(result["version"], json!(1));
     assert!(result["observedAt"].as_i64().unwrap() > 1_700_000_000);
     let gone = &result["machines"][0];
@@ -855,19 +866,23 @@ fn status_json_carries_every_detail_for_agents() {
 }
 
 #[test]
-fn status_text_names_an_unreachable_machine_and_the_comparison() {
+fn status_text_keeps_reachable_and_unreachable_machines() {
     let repo = Repo::new("status-text");
-    let rev = repo.commit(&[(
+    repo.commit(&[(
         "flake.nix",
         &flake(&[host("web1", "nixos"), host("gone", "nixos")]),
     )]);
     repo.reply("root@web1.test", &sections(&nixos(A, S, A, "")));
 
-    let output = repo.flops(&["status", "--all", "--to", &rev]);
+    let output = repo.flops(&["status", "--all"]);
+    assert_eq!(output.status.code(), Some(75));
     let text = String::from_utf8(output.stdout).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 6, "{text}");
-    assert!(lines[1].contains("= comparison"), "{text}");
+    assert_eq!(
+        cells(lines[1]),
+        ["", "machine", "= source", "~ boot", "~ failed"]
+    );
     assert!(
         lines[3].starts_with("\u{2502} \u{2717} \u{2502} gone    \u{2502} unreachable: "),
         "{text}"
@@ -1087,18 +1102,9 @@ fn diff_from_a_machine_resolves_its_source() {
         "{text}"
     );
 
-    let (code, value) = repo.json(&["status", "--all", "--to", &rev]);
-    assert_eq!(code, 0, "{value}");
-    assert_eq!(
-        value["machines"][0]["differs"],
-        json!({ "value": false, "evidence": "computed" })
-    );
-    let (code, value) = repo.json(&["status", "--all", "--to", &changed]);
+    let (code, value) = repo.json(&["diff", "web1", "--to", &changed]);
     assert_eq!(code, 1, "{value}");
-    assert_eq!(
-        value["machines"][0]["differs"],
-        json!({ "value": true, "evidence": "computed" })
-    );
+    assert_eq!(value["machines"][0]["change"], "changed");
 
     let ssh = repo.recorded("ssh");
     assert!(
@@ -1122,12 +1128,9 @@ fn a_source_that_evaluates_to_another_path_is_unresolved() {
         assert_eq!(code, 2, "{link}: {value}");
         assert_eq!(value["error"]["code"], json!("unresolved"), "{link}");
 
-        let (code, value) = repo.json(&["status", "--all", "--to", &rev]);
-        assert_eq!(code, 2, "{value}");
-        assert_eq!(
-            value["machines"][0]["differs"],
-            json!({ "value": null, "evidence": null, "reason": "unresolved" })
-        );
+        let (code, value) = repo.json(&["status", "--all"]);
+        assert_eq!(code, 0, "{value}");
+        assert_eq!(value["machines"][0]["current"]["value"]["out"], B);
     }
     assert_eq!(repo.recorded("nix"), "");
 }
@@ -1535,7 +1538,7 @@ fn an_observed_system_without_a_usable_revision_or_link_is_unresolved() {
 }
 
 #[test]
-fn all_compares_every_machine() {
+fn diff_all_returns_every_comparison_or_one_error() {
     let repo = Repo::new("all-diff");
     let rev = repo.commit(&[(
         "flake.nix",
@@ -1550,6 +1553,18 @@ fn all_compares_every_machine() {
         .map(|m| m["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["one", "two"]);
+
+    let out = result["machines"][0]["to"]["out"].as_str().unwrap();
+    let mut one = nixos(out, "", out, "");
+    one.push(("current-revision", format!("{rev}\n")));
+    repo.reply("root@one.test", &sections(&one));
+    let two = result["machines"][1]["to"]["out"].as_str().unwrap();
+    repo.reply("root@two.test", &sections(&nixos(two, "", two, "")));
+    let (code, error) = repo.json(&["diff", "--all", "--to", &rev]);
+    assert_eq!(code, 2, "{error}");
+    assert_eq!(keys(&error), ["error"]);
+    assert_eq!(error["error"]["code"], "unresolved");
+    assert!(repo.recorded("ssh").contains("root@two.test"));
 }
 
 #[test]

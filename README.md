@@ -42,7 +42,7 @@ Import it in `flake.nix`:
 flops builds `nixosConfigurations.web1`. Then:
 
 ```sh
-flops status
+flops status web1
 flops diff web1 --to main
 flops plan web1 --to main -o web1.plan
 flops apply web1.plan

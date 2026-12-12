@@ -16,7 +16,7 @@ machine's configuration at the machine's `attrPath`.
 |---|---|---|
 | `--flake PATH` | `.` | The local flake that declares the fleet. iets evaluates local flakes only. |
 | `--impure` | off | Pass `--impure` to every `iets eval`, `iets eval-jobs`, and `iets diff`. Pure mode refuses a `path:` or `git+file:` input outside the flake, such as a local checkout of flops. An impure evaluation can read the environment, so its result holds for this workstation only. |
-| `--eval-batch N` | `6` | Evaluate the systems of up to N machines of one revision in one `iets eval-jobs` process, for revision comparisons with `diff` and for `status --to` a git revision or `wt`. `0` evaluates each value in its own `iets` process. A batch writes the `.drv` files it evaluates to the local store through the daemon, and the comparisons then read them. When a batch fails, the rest of the command evaluates one value per process. |
+| `--eval-batch N` | `6` | When both references are git revisions or `wt`, `diff` evaluates up to N machines per `iets eval-jobs` process. `0` evaluates each value in its own `iets` process. A batch writes the `.drv` files it evaluates to the local store through the daemon, and the comparisons then read them. When a batch fails, the rest of the command evaluates one value per process. |
 | `--json` | off | Print JSON on stdout. The format is in [JSON output](json.md). |
 | `-v` | off | Print each `iets`, `ssh`, and `nix` command before it runs |
 
@@ -37,7 +37,7 @@ that CI builds from git.
 | `help` | This list. With `--json`, the format version, the commands with the tags of their effects, and the exit codes, as in [help](json.md#help) | None |
 | `version` | The version of flops. With `--json`, `{"version": "…"}`. | None |
 | `machines` | List each machine's name, class, system, tags, and targetHost. | None |
-| `status [HOST…] [--all] [--to REF]` | A boxed table with one row per machine: a state mark, the machine, its source, whether a reboot is required, and its failed units. With `--to`, a last column says whether the machine is `same` as `REF`, `differs`, or is `unknown`. See [Status table](#status-table). | Read |
+| `status [HOST…] [--all]` | One row per machine with its state, name, source, reboot requirement, and failed units. See [Status table](#status-table). | Read |
 | `show [HOST]` | The active system, profile, failed services, and listening ports. See [Show table](#show-table). | Read |
 | `generations [HOST]` | One row per generation. The newest generation with the current or booted path carries the corresponding mark. | Read |
 | `diff [HOST…] [--all] [--from REF] --to REF` | One row per system or model change. An unchanged machine has one `same` row. | Read without `--from` |
@@ -89,6 +89,20 @@ In the default mode and with `--test`, `apply` waits `confirmTimeout`
 seconds for confirmation and activates the previous system again when none
 arrives.
 
+## Migrating from `status --to`
+
+`status --to REF` now exits 2 with a usage error. Use `flops status --all`
+to read the fleet's current state. To compare it with `main`, run
+`flops diff --all --to main`.
+
+The `status` JSON no longer includes `to` or `machines[].differs`. In scripts,
+read [`machines[].change`](json.md#diff) from `flops --json diff --all --to main`.
+
+The old `status --to` kept the other rows when one machine's comparison
+failed. `diff` stops at the first error and returns no partial results.
+It resolves the current system through its revision or source link even
+when the output paths match.
+
 ## Reading a machine
 
 flops reads a machine with one `ssh` call and sends the commands on standard
@@ -123,13 +137,9 @@ and passes the `ssh` options above in `NIX_SSHOPTS`. A `targetHost` that is
 not a plain `[user@]host` is a usage error here, because it would change the
 store URL.
 
-`status` exits with the largest code of its machines. A machine that `ssh`
-cannot connect or log in to gives 75. A machine whose comparison with `--to`
-has no answer, for example because its system is `unresolved`, gives 2. A
-machine that differs from `REF` gives 1. Failed units do not change the exit
-code. When the current path is exactly the out path of `REF`, `status --to`
-reports that the machine does not differ without resolving its source, and
-`diff` resolves its source through the recorded revision or source link.
+`status` keeps a row for every selected machine and returns the highest
+exit code among them. An SSH connection or login failure gives 75.
+Failed units change the state mark but leave the exit code unchanged.
 
 ## Platforms
 
@@ -249,7 +259,7 @@ the others.
 | Mark | Color | State |
 |---|---|---|
 | `●` | green | Nothing to do |
-| `●` | yellow | Behind the branch, built from a dirty tree on the branch, a reboot required, or different from `--to` |
+| `●` | yellow | Behind the branch, built from a dirty tree on the branch, or a reboot required |
 | `✗` | red | Failed units, not on the branch, or unreachable |
 | `?` | grey | The place of the commit is unknown |
 
@@ -279,8 +289,9 @@ machine.
 | 3 | `apply` refused the plan: a binding changed, or another deploy holds the machine. `plan` refused to write a plan because `current` changed while it ran. |
 | 75 | A network or SSH failure. A retry may succeed. |
 
-Exit code 1 from `status` and `diff` reports a difference, and with `--json` the result is filled as with exit code 0. The usage
-text says so in one line, and `flops help --json` lists every code.
+`diff` exits 0 when all selected systems match and 1 when it finds a
+difference. Both codes include the full result with `--json`.
+`flops help --json` lists every code.
 
 When flops cannot write standard output, as with a closed pipe or a full
 disk, it prints the error `tool-failed` on standard error and exits 2,

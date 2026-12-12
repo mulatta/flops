@@ -313,15 +313,12 @@ impl Iets {
         })
     }
 
-    pub fn batch(&self, source: &Source, machines: &[&[String]], model: bool) {
+    pub fn batch(&self, source: &Source, machines: &[&[String]]) {
         let size = self.batch.get();
         if size == 0 {
             return;
         }
-        let value = match model {
-            true => "c.config.system.build.toplevel // { flopsModel = c.config.flops.model; }",
-            false => "c.config.system.build.toplevel",
-        };
+        let value = "c.config.system.build.toplevel // { flopsModel = c.config.flops.model; }";
         for chunk in machines.chunks(size) {
             if self.batch.get() == 0 {
                 return;
@@ -336,7 +333,7 @@ impl Iets {
                 "f: builtins.mapAttrs (_: path: let c = builtins.foldl' (v: k: v.${{k}}) f.outputs path; in {value}) (builtins.fromJSON {})",
                 nix_string(&jobs)
             );
-            let mut args = vec![
+            match self.run(&[
                 "eval-jobs",
                 "--flake",
                 &source.url,
@@ -344,11 +341,9 @@ impl Iets {
                 "0",
                 "--select",
                 &select,
-            ];
-            if model {
-                args.extend(["--apply", "d: { model = d.flopsModel; }"]);
-            }
-            match self.run(&args) {
+                "--apply",
+                "d: { model = d.flopsModel; }",
+            ]) {
                 Ok(output) => {
                     self.record(source, chunk, &output.stdout);
                     if !output.status.success() {

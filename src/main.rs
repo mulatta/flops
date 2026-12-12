@@ -21,9 +21,8 @@ use eval::{Flake, Iets, Source};
 use fleet::{Class, Fleet, Machine};
 use machine::Observation;
 use output::{
-    DiffResult, Difference, Error, Evidence, MachineDiff, MachinePlan, MachineStatus, Obtained,
-    PlanResult, PlanTarget, Report, Revision, ShowResult, StatusResult, SystemRef, computed,
-    observed,
+    DiffResult, Difference, Error, Evidence, MachineDiff, MachinePlan, MachineStatus, PlanResult,
+    PlanTarget, Report, Revision, ShowResult, StatusResult, SystemRef, computed, observed,
 };
 use plan::Mode;
 use reference::Ref;
@@ -60,8 +59,8 @@ fn main() -> ExitCode {
                     .collect(),
             }))
         }),
-        Command::Status { target, to } => {
-            Flake::open(&args.flake).and_then(|flake| status(&flake, &iets, target, to.as_ref()))
+        Command::Status { target } => {
+            Flake::open(&args.flake).and_then(|flake| status(&flake, &iets, target))
         }
         Command::Show { target } | Command::Generations { target } => Flake::open(&args.flake)
             .and_then(|flake| {
@@ -287,8 +286,8 @@ fn diff(
             .filter_map(|name| old.machines.get(name).zip(new.machines.get(name)))
             .map(|(a, b)| (a.attr_path.as_slice(), b.attr_path.as_slice()))
             .unzip();
-        iets.batch(a, &left, true);
-        iets.batch(b, &right, true);
+        iets.batch(a, &left);
+        iets.batch(b, &right);
         for name in names {
             let difference = match (
                 old.machines.contains_key(&name),
@@ -350,107 +349,42 @@ fn compare_systems(iets: &Iets, from: System, to: System) -> Result<Difference, 
     })
 }
 
-fn status(flake: &Flake, iets: &Iets, target: &Target, to: Option<&Ref>) -> Result<Report, Error> {
+fn status(flake: &Flake, iets: &Iets, target: &Target) -> Result<Report, Error> {
     let fleet = fleet(iets, &flake.resolve(&Ref::WorkTree)?)?;
     let names = target.resolve(&[&fleet])?;
     let checkout = flake.checkout();
     let reference = checkout.and_then(position::reference);
-    let side = to.map(|to| Side::new(flake, to)).transpose()?;
+    let position = |observation: &Observation| {
+        position::position(
+            checkout,
+            reference.as_deref(),
+            observation.current.revision.as_deref(),
+        )
+    };
     let verbose = iets.verbose;
-    let observations: Vec<(&String, Result<Observation, Error>)> = std::thread::scope(|scope| {
+    let machines = std::thread::scope(|scope| {
         let reads: Vec<_> = names
             .iter()
             .map(|name| {
                 let machine = &fleet.machines[name];
-                (
-                    name,
-                    scope.spawn(move || machine::observe(name, machine, verbose)),
-                )
+                let read = scope.spawn(move || machine::observe(name, machine, verbose));
+                (name, machine, read)
             })
             .collect();
         reads
             .into_iter()
-            .map(|(name, read)| (name, read.join().expect("a read does not panic")))
+            .map(|(name, machine, read)| {
+                let observation = read.join().expect("a read does not panic");
+                MachineStatus::new(name, machine, observation.as_ref(), position)
+            })
             .collect()
     });
-    if let Some(Side::Tree(source)) = &side
-        && observations
-            .iter()
-            .any(|(_, observation)| observation.is_ok())
-        && let Ok(to) = crate::fleet(iets, source)
-    {
-        let paths: Vec<&[String]> = observations
-            .iter()
-            .filter(|(_, observation)| observation.is_ok())
-            .filter_map(|(name, _)| to.machines.get(*name))
-            .map(|machine| machine.attr_path.as_slice())
-            .collect();
-        iets.batch(source, &paths, false);
-    }
-    let machines = observations
-        .into_iter()
-        .map(|(name, observation)| {
-            let differs = match (&side, &observation) {
-                (Some(side), Ok(observation)) => {
-                    let local = Host {
-                        machine: &fleet.machines[name],
-                        observation: Some(observation),
-                    };
-                    Some(
-                        match differs(flake, iets, name, side, &local, observation) {
-                            Ok(differs) => Obtained::Known(computed(differs)),
-                            Err(error) => {
-                                eprintln!("flops: {name}: {error}");
-                                Obtained::unknown(&error.code)
-                            }
-                        },
-                    )
-                }
-                (Some(_), Err(error)) => Some(Obtained::unknown(&error.code)),
-                (None, _) => None,
-            };
-            MachineStatus::new(
-                name,
-                &fleet.machines[name],
-                observation.as_ref(),
-                differs,
-                |observation| {
-                    position::position(
-                        checkout,
-                        reference.as_deref(),
-                        observation.current.revision.as_deref(),
-                    )
-                },
-            )
-        })
-        .collect();
     Ok(Report::Status(StatusResult {
         version: 1,
         observed_at: now(),
         reference,
-        to: to.map(Ref::to_string),
         machines,
     }))
-}
-
-fn differs(
-    flake: &Flake,
-    iets: &Iets,
-    host: &str,
-    to: &Side,
-    local: &Host<'_>,
-    observation: &Observation,
-) -> Result<bool, Error> {
-    let to = system(flake, iets, host, to, Some(local))?;
-    if observation.current.out == to.out {
-        return Ok(false);
-    }
-    let current = system(flake, iets, host, &Side::Path(Ref::Current), Some(local))?;
-    let drv = iets.diff(
-        &toplevel(&current.source, &current.machine),
-        &toplevel(&to.source, &to.machine),
-    )?;
-    Ok(!compare::verdict(&drv).same_modulo_source())
 }
 
 fn plan(

@@ -48,8 +48,8 @@ has this shape:
 { "value": ["telegraf.service"], "evidence": "computed" }
 ```
 
-A value that flops could not obtain is `{ "value": null, "evidence": null,
-"reason": "unresolved" }`.
+When SSH cannot reach a machine, `status` reports each missing value as
+`{ "value": null, "evidence": null, "reason": "unreachable" }`.
 
 ## Results
 
@@ -58,7 +58,7 @@ A value that flops could not obtain is `{ "value": null, "evidence": null,
 | `help` | `format`, `usage`, `commands`, `effects`, `exitCodes`. See [help](#help). |
 | `version` | `version`: the version of flops |
 | `machines` | `machines`: one object per declared machine with `name`, `class`, `system`, `tags`, and `targetHost`. |
-| `status` | `machines`: one object per machine. See [status](#status). |
+| `status` | `version`, `observedAt`, `ref`, and `machines`. See [status](#status). |
 | `show` | `current`, `booted`, `source`, `revision`, `profile`, `failedUnits`, `listeners`. See [show](#show). |
 | `generations` | `generations`: the observed system profile generations. See [generations](#generations). |
 | `diff` | `machines`: one comparison per selected machine. See [diff](#diff). |
@@ -69,15 +69,15 @@ A value that flops could not obtain is `{ "value": null, "evidence": null,
 
 ### `status`
 
-The result carries every value that flops read or computed, for a program to
-use. The [status table](cli.md#status-table) shows a part of it.
+`machines` contains one entry per selected machine. If flops cannot read a
+machine, its entry contains the error and the other entries remain available.
+The [status table](cli.md#status-table) shows a subset of these fields.
 
 ```json
 {
   "version": 1,
   "observedAt": 1700172800,
   "ref": "origin/main",
-  "to": null,
   "machines": [
     {
       "name": "web1",
@@ -103,8 +103,7 @@ use. The [status table](cli.md#status-table) shows a part of it.
       "position": {
         "value": { "ref": "origin/main", "rev": "3f9a1c2…", "dirty": false, "committed": 1700000000, "place": "onRef", "behind": 3 },
         "evidence": "computed"
-      },
-      "differs": null
+      }
     }
   ]
 }
@@ -113,9 +112,8 @@ use. The [status table](cli.md#status-table) shows a part of it.
 | Field | Meaning |
 |---|---|
 | `version` | The version of this format |
-| `observedAt` | Seconds since the epoch when flops started reading the machines |
+| `observedAt` | Seconds since the epoch when flops finished reading the machines |
 | `ref` | The reference branch of the `--flake` checkout: `origin/HEAD` or `main`. `null` when there is neither. |
-| `to` | The `--to` reference, or `null` |
 | `name`, `class`, `targetHost` | The machine as the fleet declares it |
 | `reachable` | `false` when `ssh` could not connect |
 | `error` | `null`, or an [error](#errors) when flops could not read the machine. The fields that report a value then have the error's code as their `reason`. |
@@ -127,7 +125,6 @@ use. The [status table](cli.md#status-table) shows a part of it.
 | `bootParts` | The parts among `kernel`, `initrd`, and `kernel-modules` that differ between the booted and current systems |
 | `bootRequired` | `true` when `bootParts` is not empty |
 | `position` | Where the commit in `current.revision` sits against `ref`. `place` is `onRef` with `behind`, `notOnRef`, `notInCheckout`, or `unknown` with a `reason`: `no-revision`, `not-a-git-checkout`, `no-reference`, or `git-failed`. For a dirty tree, `rev` is the commit under it and `dirty` is `true`. `committed` is the commit time in seconds since the epoch, read from the checkout, or `null` when the checkout lacks the commit. |
-| `differs` | `null` without `--to`. With `--to`, `true` when `current` and `REF` are not equal modulo source, and `false` without resolving the source when `current` is the out path of `REF`. The reason is `unresolved` when `current` or `REF` could not be resolved through its revision or source link. |
 
 On a darwin machine, `booted`, `bootParts`, and `bootRequired`
 have the reason `unsupported-platform`.
@@ -200,17 +197,18 @@ table, so the two always list the same commands.
   "usage": "flops [--flake PATH] [--impure] [--eval-batch N] [--json] [-v] COMMAND [ARGS]",
   "commands": [
     {
-      "name": "machines",
-      "usage": "machines",
-      "summary": "list the machines declared by the fleet",
-      "effects": ["evaluate-flake"]
+      "name": "status",
+      "usage": "status [HOST...] [--all]",
+      "summary": "show each machine's source, reboot requirement, and failed units",
+      "effects": ["evaluate-flake", "observe-target"]
     }
   ],
   "effects": [
-    { "name": "evaluate-flake", "meaning": "evaluates the checkout's flake with iets on this workstation; …" }
+    { "name": "evaluate-flake", "meaning": "evaluates the checkout's flake with iets on this workstation; …" },
+    { "name": "observe-target", "meaning": "logs in to the target as its targetHost says, …" }
   ],
   "exitCodes": [
-    { "code": 1, "meaning": "different: status or diff found a difference. It is not a failure, and the result is filled." }
+    { "code": 1, "meaning": "diff succeeded and found a difference. --json includes the result" }
   ]
 }
 ```
@@ -220,14 +218,14 @@ table, so the two always list the same commands.
 | `format` | The version of the JSON output of every command. A reader refuses a version newer than it knows. |
 | `usage` | The synopsis. A command's `usage` takes the place of `COMMAND [ARGS]`. |
 | `commands` | One object per implemented command, in the order of the usage text |
-| `commands[].effects` | The effects that the command may have, from the closed set below. The list is an upper bound over every option and reference the command takes; a run can do less, as `status` without `--to` adds nothing to the local store. A command with an empty list only prints. |
+| `commands[].effects` | All effects the command can have across its options and references. A single run can do less. For example, `diff --from main --to wt` reads no target. A command with an empty list only prints. |
 | `effects` | Every effect with its meaning, in the order of the table below |
 | `exitCodes` | Every exit code with its meaning, as in [Exit status](cli.md#exit-status) |
 
 | Effect | Meaning | Commands |
 |---|---|---|
 | `evaluate-flake` | Evaluates the checkout's flake with `iets` on this workstation. Import-from-derivation may build, and the `iets` cache under `XDG_CACHE_HOME` gets the flake inputs and the results. | `machines`, `status`, `show`, `generations`, `diff`, `plan` |
-| `write-local-store` | Adds paths to this workstation's Nix store: the `.drv` files of a batch evaluation (`--eval-batch`) with their inputs, and a target's flake source that `nix copy --from` copies from it | `status`, `diff`, `plan` |
+| `write-local-store` | Adds paths to this workstation's Nix store: the `.drv` files of a batch evaluation (`--eval-batch`) with their inputs, and a target's flake source that `nix copy --from` copies from it | `diff`, `plan` |
 | `observe-target` | Logs in to the target as its `targetHost` says, which may be as root, and reads its state. With a `null` `targetHost` it runs on this workstation as the current user. See [Reading a machine](cli.md#reading-a-machine). | `status`, `show`, `generations`, `diff`, `plan` |
 | `run-target-code-as-root` | Puts the target system into the target's store and runs that system's code, `switch-to-configuration dry-activate`, as root. flops does not bound what that code writes. It requests no switch, no profile change, and no GC root. | `plan` |
 

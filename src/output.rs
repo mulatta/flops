@@ -193,7 +193,6 @@ pub struct MachineStatus {
     pub name: String,
     pub error: Option<Error>,
     pub profile: Obtained<Option<u32>>,
-    pub differs: Option<Obtained<bool>>,
     pub failed_units: Obtained<Vec<String>>,
     pub position: Obtained<Position>,
     pub boot_required: Obtained<bool>,
@@ -228,7 +227,6 @@ impl MachineStatus {
         name: &str,
         machine: &Machine,
         observation: Result<&Observation, &Error>,
-        differs: Option<Obtained<bool>>,
         position: impl FnOnce(&Observation) -> Position,
     ) -> Self {
         match observation {
@@ -236,7 +234,6 @@ impl MachineStatus {
                 error: None,
                 booted: nixos(observation, |n| n.booted.clone()),
                 profile: Obtained::Known(observed(observation.profile)),
-                differs,
                 failed_units: Obtained::Known(observed(observation.failed_units.clone())),
                 position: Obtained::Known(computed(position(observation))),
                 boot_required: nixos(observation, |n| boot_required(observation, n)),
@@ -255,7 +252,6 @@ impl MachineStatus {
                 current: Obtained::unknown(&error.code),
                 booted: Obtained::unknown(&error.code),
                 profile: Obtained::unknown(&error.code),
-                differs,
                 failed_units: Obtained::unknown(&error.code),
                 position: Obtained::unknown(&error.code),
                 boot_required: Obtained::unknown(&error.code),
@@ -281,24 +277,14 @@ impl MachineStatus {
             .is_none_or(|p| matches!(p.place, Place::NotInCheckout | Place::Unknown { .. }));
         let behind = position
             .is_some_and(|p| p.dirty || matches!(p.place, Place::OnRef { behind } if behind > 0));
-        let differs = matches!(&self.differs, Some(Obtained::Known(d)) if d.value);
         let reboot = self.boot_required.known() == Some(&true);
         self.state = match () {
             _ if failed || off => State::Problem,
             _ if unplaced => State::Unknown,
-            _ if behind || differs || reboot => State::Pending,
+            _ if behind || reboot => State::Pending,
             _ => State::Ok,
         };
         self
-    }
-
-    fn exit_code(&self) -> u8 {
-        match (&self.error, &self.differs) {
-            (Some(error), _) => error.exit_code(),
-            (None, Some(Obtained::Unknown { .. })) => 2,
-            (None, Some(Obtained::Known(differs))) => u8::from(differs.value),
-            (None, None) => 0,
-        }
     }
 }
 
@@ -309,7 +295,6 @@ pub struct StatusResult {
     pub observed_at: i64,
     #[serde(rename = "ref")]
     pub reference: Option<String>,
-    pub to: Option<String>,
     pub machines: Vec<MachineStatus>,
 }
 
@@ -438,10 +423,13 @@ impl Report {
     pub fn exit_code(&self) -> u8 {
         match self {
             Report::Machines(_) | Report::Help | Report::Version => 0,
-            Report::Status(status) => {
-                let codes = status.machines.iter().map(MachineStatus::exit_code);
-                codes.max().unwrap_or(0)
-            }
+            Report::Status(status) => status
+                .machines
+                .iter()
+                .filter_map(|machine| machine.error.as_ref())
+                .map(Error::exit_code)
+                .max()
+                .unwrap_or(0),
             Report::Show(_) | Report::Generations(_) => 0,
             Report::Diff(diff) => u8::from(
                 diff.machines
@@ -629,17 +617,13 @@ fn source_cell(style: &Style, machine: &MachineStatus) -> (String, Tone) {
 }
 
 fn status_text(status: &StatusResult, style: &Style) -> Table {
-    let mut headers = vec![
+    let mut table = Table::new(&[
         ("", None),
         ("machine", None),
         ("source", Some(Computed)),
         ("boot", Some(Observed)),
         ("failed", Some(Observed)),
-    ];
-    if status.to.is_some() {
-        headers.push(("comparison", Some(Computed)));
-    }
-    let mut table = Table::new(&headers);
+    ]);
     for machine in &status.machines {
         let (mark, tone) = match machine.state {
             State::Ok => ("\u{25cf}", Tone::Green),
@@ -662,23 +646,13 @@ fn status_text(status: &StatusResult, style: &Style) -> Table {
             }
             _ => (String::new(), Tone::Plain),
         };
-        let mut row = vec![
+        table.rows.push(vec![
             (mark.to_string(), tone),
             (machine.name.clone(), Tone::Plain),
             source_cell(style, machine),
             boot,
             failed,
-        ];
-        match &machine.differs {
-            Some(Obtained::Known(differs)) if differs.value => {
-                row.push(("differs".into(), Tone::Yellow))
-            }
-            Some(Obtained::Known(_)) => row.push(("same".into(), Tone::Plain)),
-            Some(Obtained::Unknown { .. }) => row.push(("unknown".into(), Tone::Grey)),
-            None if status.to.is_some() => row.push((String::new(), Tone::Plain)),
-            None => {}
-        }
-        table.rows.push(row);
+        ]);
     }
     table
 }
@@ -1004,7 +978,7 @@ mod tests {
             Some(_) => Class::Nixos,
             None => Class::Darwin,
         };
-        MachineStatus::new(name, &declared(class), Ok(observation), None, |_| position)
+        MachineStatus::new(name, &declared(class), Ok(observation), |_| position)
     }
 
     fn fleet() -> StatusResult {
@@ -1055,14 +1029,12 @@ mod tests {
                     "gone",
                     &declared(Class::Nixos),
                     Err(&gone),
-                    None,
                     |_| unreachable!(),
                 ),
             ],
             version: 1,
             observed_at: NOW,
             reference: Some("origin/main".into()),
-            to: None,
         }
     }
 
