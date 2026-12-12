@@ -11,7 +11,7 @@ let
   inherit (pkgs.stdenv.hostPlatform) system;
 
   source = builtins.path {
-    path = ../fixtures/fleet;
+    path = ../fixtures/inventory;
     name = "source";
   };
 
@@ -56,21 +56,22 @@ let
     in
     self;
 
-  fleet =
+  inventory =
     modules: extra:
     flake (
       inputs:
       let
-        outputs = flops.lib.fleet { inherit inputs modules; };
+        outputs = flops.lib.inventory { inherit inputs modules; };
       in
       outputs // extra inputs.self outputs
     );
 
-  fixture = fleet [ ../fixtures/fleet/flops.nix ] (_: _: { });
+  fixture = inventory [ ../fixtures/inventory/flops.nix ] (_: _: { });
 
-  withFixture = module: fleet [ ../fixtures/fleet/flops.nix module ] (_: _: { });
+  withFixture = module: inventory [ ../fixtures/inventory/flops.nix module ] (_: _: { });
 
-  nixos = modules: nixpkgs.lib.nixosSystem { modules = [ ../fixtures/fleet/nixos.nix ] ++ modules; };
+  nixos =
+    modules: nixpkgs.lib.nixosSystem { modules = [ ../fixtures/inventory/nixos.nix ] ++ modules; };
 
   linux = {
     class = "nixos";
@@ -121,10 +122,10 @@ let
       }
     )).nixosConfigurations.web1.config;
 
-  lazy = fleet [
+  lazy = inventory [
     {
       machines.A = linux // {
-        modules = [ ../fixtures/fleet/web1 ];
+        modules = [ ../fixtures/inventory/web1 ];
       };
       machines.B = linux // {
         modules = [ (throw "B forced") ];
@@ -136,7 +137,7 @@ let
   ] (_: _: { });
 
   recursive =
-    fleet
+    inventory
       [
         {
           machines.C = linux // {
@@ -156,7 +157,7 @@ let
       );
 
   broken =
-    fleet
+    inventory
       [
         {
           machines.missing = linux // {
@@ -165,7 +166,8 @@ let
           machines.noimport = linux // {
             external = true;
           };
-          machines.wrongclass = linux // {
+          machines.wrongclass = {
+            system = "aarch64-darwin";
             class = "darwin";
             external = true;
           };
@@ -207,19 +209,19 @@ let
       flake-parts.lib.mkFlake { inherit inputs; } {
         inherit systems;
         imports = [ flops.flakeModules.default ] ++ modules;
-        flops = declaration;
+        flops.inventory = declaration;
       }
     );
 
-  seeFleet =
-    { fleet, ... }:
+  seeInventory =
+    { inventory, ... }:
     {
       options.seen = lib.mkOption { type = lib.types.raw; };
-      config.seen = fleet;
+      config.seen = inventory;
     };
 
-  facts = fleet [
-    ../fixtures/fleet/flops.nix
+  facts = inventory [
+    ../fixtures/inventory/flops.nix
     (
       { lib, ... }:
       {
@@ -235,7 +237,7 @@ let
         };
         config.machines.web1 = {
           address = "10.0.0.1";
-          modules = [ seeFleet ];
+          modules = [ seeInventory ];
         };
         config.machines.ext.address = "10.0.0.2";
         config.machines.broken = linux // {
@@ -249,20 +251,31 @@ let
   externalSeen =
     (nixos [
       facts.flops.externalModules.ext
-      seeFleet
+      seeInventory
       { nixpkgs.hostPlatform = "x86_64-linux"; }
     ]).config.seen;
 
   parts = partsOn [ system ];
 
-  partsWith = modules: parts modules { imports = [ ../fixtures/fleet/flops.nix ]; };
+  partsWith = modules: parts modules { imports = [ ../fixtures/inventory/flops.nix ]; };
 in
 {
-  fleet-data =
-    assert fixture.flops.data == lib.importJSON ../fixtures/fleet-data.json;
-    pass "fleet-data" [ ];
+  inventory-data =
+    assert fixture.flops.data == lib.importJSON ../fixtures/inventory-data.json;
+    pass "inventory-data" [ ];
 
-  fleet-generated =
+  inventory-class =
+    assert !evaluates (withFixture { machines.web1.class = "darwin"; }).flops.data;
+    assert !evaluates (drv (withFixture { machines.laptop.class = "nixos"; }).nixosConfigurations.web1);
+    pass "inventory-class" [
+      (evalError "class-mismatch"
+        "flops: machine laptop has class nixos, but system aarch64-darwin requires darwin"
+        ''{ machines.laptop.class = "nixos"; }''
+        "flops.data"
+      )
+    ];
+
+  inventory-generated =
     let
       web1 = fixture.nixosConfigurations.web1;
       laptop = fixture.darwinConfigurations.laptop;
@@ -274,12 +287,12 @@ in
     assert evaluates (drv laptop);
     assert lib.attrNames fixture.nixosConfigurations == [ "web1" ];
     assert lib.attrNames fixture.darwinConfigurations == [ "laptop" ];
-    pass "fleet-generated" [
+    pass "inventory-generated" [
       fixture.flops.checks.${system}.flops-web1
       fixture.flops.checks.${system}.flops-laptop
     ];
 
-  fleet-self =
+  inventory-self =
     assert stripped probed.probe.self;
     assert stripped probed.probe.self.sourceInfo;
     assert stripped probed.probe.inputs.self;
@@ -292,16 +305,16 @@ in
     assert probed.probe.self ? flops;
     assert stripped probedWithArgs.probe.self;
     assert stripped probedWithArgs.probe.inputs.self;
-    pass "fleet-self" [ ];
+    pass "inventory-self" [ ];
 
-  fleet-tags =
+  inventory-tags =
     assert evaluates fixture.flops.data;
     assert !evaluates (withFixture { machines.web1.tags = [ "missing" ]; }).flops.data;
     assert
       !evaluates (drv (withFixture { machines.web1.tags = [ "missing" ]; }).nixosConfigurations.web1);
     assert !evaluates (withFixture { machines.web1.tags = [ "nixos" ]; }).flops.data;
     assert !evaluates (withFixture { tags.nixos = "Declared."; }).flops.data;
-    pass "fleet-tags" [
+    pass "inventory-tags" [
       (evalError "undeclared-tag" "flops: machine web1 lists undeclared tag missing"
         ''{ machines.web1.tags = [ "missing" ]; }''
         "flops.data"
@@ -320,12 +333,12 @@ in
       )
     ];
 
-  fleet-external =
+  inventory-external =
     assert lib.attrNames fixture.flops.externalModules == [ "ext" ];
     assert !(fixture.nixosConfigurations ? ext);
-    pass "fleet-external" [ ];
+    pass "inventory-external" [ ];
 
-  fleet-lazy =
+  inventory-lazy =
     assert evaluates (drv lazy.nixosConfigurations.A);
     assert evaluates lazy.flops.data;
     assert evaluates (
@@ -335,7 +348,7 @@ in
       ])
     );
     assert !evaluates (drv lazy.nixosConfigurations.B);
-    pass "fleet-lazy" [
+    pass "inventory-lazy" [
       (evalError "lazy-guard" "B forced" ''
         {
           machines.B = {
@@ -347,21 +360,21 @@ in
       '' "nixosConfigurations.B.config.system.build.toplevel.drvPath")
     ];
 
-  fleet-recursion =
+  inventory-recursion =
     assert evaluates (drv recursive.nixosConfigurations.C);
     assert recursive.nixosConfigurations.C.config.flops.flake.outPath == source;
-    pass "fleet-recursion" [ recursive.flops.checks.${system}.flops-C ];
+    pass "inventory-recursion" [ recursive.flops.checks.${system}.flops-C ];
 
-  fleet-checks = pkgs.runCommand "fleet-checks" { } ''
+  inventory-checks = pkgs.runCommand "inventory-checks" { } ''
     grep -F 'missing has no configuration at nixosConfigurations.missing' ${failure "missing"}/testBuildFailure.log
     grep -F 'noimport does not import flops.externalModules.noimport' ${failure "noimport"}/testBuildFailure.log
-    grep -F 'wrongclass has class nixos, but the fleet declares darwin' ${failure "wrongclass"}/testBuildFailure.log
-    grep -F 'platform has hostPlatform x86_64-linux, but the fleet declares aarch64-linux' ${failure "platform"}/testBuildFailure.log
+    grep -F 'wrongclass has class nixos, but the inventory declares darwin' ${failure "wrongclass"}/testBuildFailure.log
+    grep -F 'platform has hostPlatform x86_64-linux, but the inventory declares aarch64-linux' ${failure "platform"}/testBuildFailure.log
     grep -F 'borrower imports flops.externalModules.lender, not flops.externalModules.borrower' ${failure "borrower"}/testBuildFailure.log
     touch $out
   '';
 
-  fleet-facts =
+  inventory-facts =
     let
       inherit (facts.nixosConfigurations.web1.config) seen;
     in
@@ -381,24 +394,48 @@ in
     assert externalSeen.machines.web1.facts == { address = "10.0.0.1"; };
     assert facts.flops.data.machines.web1.facts == { address = "10.0.0.1"; };
     assert facts.flops.data.machines.laptop.facts == { address = null; };
-    pass "fleet-facts" [ ];
+    pass "inventory-facts" [ ];
 
-  fleet-flake-parts =
+  inventory-flake-parts =
     let
       neither = partsWith [ ];
+      settings.instances.example = {
+        service = ../fixtures/services/settings.nix;
+        roles.keep.tags = [ "all" ];
+        roles.keep.settings.port = 80;
+        roles.keep.machines.web1.settings.port = 8080;
+      };
+      direct = withFixture settings;
+      viaParts = parts [ ] {
+        imports = [
+          ../fixtures/inventory/flops.nix
+          settings
+        ];
+      };
     in
+    assert direct.flops.data == viaParts.flops.data;
+    assert lib.all
+      (
+        outputs:
+        outputs.nixosConfigurations.web1.config.probe.example.keep.settings.port == 8080
+        && outputs.darwinConfigurations.laptop.config.probe.example.keep.settings.port == 80
+      )
+      [
+        direct
+        viaParts
+      ];
     assert neither.flops.data == fixture.flops.data;
-    assert (parts [ ] ../fixtures/fleet/flops.nix).flops.data == fixture.flops.data;
+    assert (parts [ ] ../fixtures/inventory/flops.nix).flops.data == fixture.flops.data;
     assert evaluates (drv neither.darwinConfigurations.laptop);
     assert evaluates (drv (partsWith [ nix-darwin.flakeModules.default ]).darwinConfigurations.laptop);
     assert evaluates (
       drv
         (partsWith [
           clan-core.flakeModules.default
-          { clan.meta.name = "fleet"; }
+          { clan.meta.name = "inventory"; }
         ]).darwinConfigurations.laptop
     );
     assert neither.checks.${system} ? flops-web1;
     assert evaluates (lib.attrNames (partsOn [ "x86_64-netbsd" ] [ ] { }).checks.x86_64-netbsd);
-    pass "fleet-flake-parts" [ ];
+    pass "inventory-flake-parts" [ ];
 }

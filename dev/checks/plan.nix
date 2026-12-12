@@ -14,7 +14,7 @@ let
     class = "nixos";
     targetHost = "${user}@target";
   };
-  fleet = pkgs.writeText "fleet.json" (
+  inventory = pkgs.writeText "inventory.json" (
     builtins.toJSON {
       machines = {
         target = machine "root";
@@ -57,7 +57,7 @@ pkgs.testers.runNixOSTest {
       changed = nodes.target.system.build.changed;
       iets = pkgs.writeShellScriptBin "iets" ''
         case "$*" in
-        *"#.flops.data") cat ${fleet} ;;
+        *"#.flops.data") cat ${inventory} ;;
         *".toplevel.outPath") echo '"${changed}"' ;;
         *) echo "unexpected iets $*" >&2; exit 1 ;;
         esac
@@ -87,20 +87,20 @@ pkgs.testers.runNixOSTest {
       target.wait_for_open_port(22)
       deployer.succeed("install -Dm600 ${keys.snakeOilPrivateKey} /root/.ssh/id_ecdsa")
       deployer.succeed("printf 'StrictHostKeyChecking no\nUserKnownHostsFile /dev/null\n' > /root/.ssh/config")
-      deployer.succeed("mkdir /root/fleet")
+      deployer.succeed("mkdir /root/inventory")
 
       before = target.succeed("readlink /run/current-system").strip()
       invocation = target.succeed("systemctl show -P InvocationID hello.service")
       target.fail("nix-store --check-validity ${changed}")
 
-      status, reply = deployer.execute("${flopsBin} --flake /root/fleet --json plan unprivileged --to wt")
+      status, reply = deployer.execute("${flopsBin} --flake /root/inventory --json plan unprivileged --to wt")
       assert status == 2 and "needs root" in json.loads(reply)["error"]["message"], (status, reply)
       target.fail("nix-store --check-validity ${changed}")
 
       target.succeed("mkdir -p /run/nixos")
       target.succeed("systemd-run --unit hold-switch ${lib.getExe' pkgs.util-linux "flock"} /run/nixos/switch-to-configuration.lock ${lib.getExe' pkgs.coreutils "sleep"} 600")
       target.wait_until_fails("flock -n /run/nixos/switch-to-configuration.lock true", timeout=30)
-      status, reply = deployer.execute("${flopsBin} --flake /root/fleet --json plan target --to wt -o /root/failed.plan")
+      status, reply = deployer.execute("${flopsBin} --flake /root/inventory --json plan target --to wt -o /root/failed.plan")
       error = json.loads(reply)["error"]
       assert status == 2 and error["code"] == "tool-failed", (status, error)
       assert "Could not acquire lock" in error["message"], error
@@ -108,7 +108,7 @@ pkgs.testers.runNixOSTest {
       target.succeed("systemctl stop hold-switch")
 
       started = time.monotonic()
-      reply = deployer.succeed("${flopsBin} --flake /root/fleet --json plan target --to wt -o /root/target.plan")
+      reply = deployer.succeed("${flopsBin} --flake /root/inventory --json plan target --to wt -o /root/target.plan")
       print(f"flops plan took {time.monotonic() - started:.2f} s")
       plan = json.loads(reply)
       assert plan == json.loads(deployer.succeed("cat /root/target.plan")), plan
@@ -135,7 +135,7 @@ pkgs.testers.runNixOSTest {
 
       target.succeed("nix-store --check-validity ${changed}")
       target.succeed("nix-store --delete ${changed}")
-      again = json.loads(deployer.succeed("${flopsBin} --flake /root/fleet --json plan target --to wt"))
+      again = json.loads(deployer.succeed("${flopsBin} --flake /root/inventory --json plan target --to wt"))
       assert again["machines"]["target"]["bound"] == entry["bound"], again
       target.succeed("nix-store --delete ${changed}")
     '';

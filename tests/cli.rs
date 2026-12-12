@@ -184,13 +184,13 @@ fn flake(machines: &[String]) -> String {
         }};
         config.flops.model = {{ class = "nixos"; inherit units; }};
       }};
-      fleet = {{ {} }};
+      inventory = {{ {} }};
     in
     {{
-      nixosConfigurations = fleet.configurations;
+      nixosConfigurations = inventory.configurations;
       flops.data = {{
-        machines = fleet.machines;
-        tags.all.machines = builtins.attrNames fleet.machines;
+        machines = inventory.machines;
+        tags.all.machines = builtins.attrNames inventory.machines;
       }};
     }};
 }}
@@ -200,8 +200,8 @@ fn flake(machines: &[String]) -> String {
 }
 
 #[test]
-fn diff_compares_the_union_of_two_fleets() {
-    let repo = Repo::new("fleets");
+fn diff_compares_the_union_of_two_inventories() {
+    let repo = Repo::new("inventories");
     let first = repo.commit(&[
         ("README.md", "one\n"),
         (
@@ -256,7 +256,7 @@ fn diff_compares_the_union_of_two_fleets() {
 }
 
 #[test]
-fn impure_lets_the_fleet_read_a_path_outside_the_flake() {
+fn impure_lets_the_inventory_read_a_path_outside_the_flake() {
     let repo = Repo::new("impure");
     let outside = repo.root.join("outside");
     std::fs::write(&outside, "x").unwrap();
@@ -1250,8 +1250,8 @@ fn a_store_path_resolves_through_its_flake_link_as_computed() {
 }
 
 #[test]
-fn a_source_without_a_fleet_resolves_at_the_attribute_path_of_the_working_tree() {
-    let repo = Repo::new("no-fleet");
+fn a_source_without_an_inventory_resolves_at_the_attribute_path_of_the_working_tree() {
+    let repo = Repo::new("no-inventory");
     let text = flake(&[machine("web1", "web1", &[])]);
     let old = text.replace("flops.data =", "notFlops.data =");
     let rev = repo.commit(&[("flake.nix", &old)]);
@@ -1568,7 +1568,7 @@ fn diff_all_returns_every_comparison_or_one_error() {
 }
 
 #[test]
-fn machines_lists_the_fleet_without_contacting_hosts() {
+fn machines_lists_the_inventory_without_contacting_hosts() {
     let repo = Repo::new("machines");
     repo.commit(&[(
         "flake.nix",
@@ -1636,12 +1636,12 @@ fn help_prints_usage_and_version_prints_one_line() {
 
 #[test]
 fn one_saved_plan_covers_each_selected_machine() {
-    let repo = Repo::new("plan-fleet");
+    let repo = Repo::new("plan-inventory");
     let rev = repo.commit(&[(
         "flake.nix",
         &flake(&[machine("one", "one", &[]), machine("two", "two", &[])]),
     )]);
-    let file = repo.root.join("fleet.plan");
+    let file = repo.root.join("inventory.plan");
     for (name, current, unit) in [("one", A, "a.service"), ("two", B, "b.service")] {
         let host = format!("root@{name}.test");
         repo.reply(&host, &sections(&nixos(current, "", current, "")));

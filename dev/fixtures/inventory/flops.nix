@@ -1,8 +1,9 @@
 {
+  _class = "flops.inventory";
+
   tags.server = "Runs services that other machines use.";
 
   machines.web1 = {
-    class = "nixos";
     system = "x86_64-linux";
     targetHost = "root@web1.example";
     tags = [ "server" ];
@@ -10,7 +11,6 @@
   };
 
   machines.laptop = {
-    class = "darwin";
     system = "aarch64-darwin";
     modules = [ ./laptop ];
   };

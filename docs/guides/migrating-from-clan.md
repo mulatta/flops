@@ -6,7 +6,7 @@ systems before and after, so that you know the move changed nothing.
 
 ## Wire flops into the flake
 
-Before you move a service, declare every machine in the fleet with
+Before you move a service, declare every machine in the inventory with
 `external = true`, and import each machine's `flops.externalModules.<machine>`
 into its clan configuration. In a flake-parts flake with clan's flake module,
 `flake.nix` gets these lines:
@@ -22,7 +22,7 @@ into its clan configuration. In a flake-parts flake with clan's flake module,
 				inputs.clan-core.flakeModules.default
 				inputs.flops.flakeModules.default
 			];
-			flops.imports = [ ./flops.nix ];
+			flops.inventory.imports = [ ./flops.nix ];
 			clan.machines = builtins.mapAttrs (_: module: { imports = [ module ]; }) inputs.self.flops.externalModules;
 		};
 }
@@ -33,7 +33,6 @@ into its clan configuration. In a flake-parts flake with clan's flake module,
 ```nix
 {
 	machines.web1 = {
-		class = "nixos";
 		system = "x86_64-linux";
 		targetHost = "root@web1.example";
 		external = true;
@@ -44,7 +43,7 @@ into its clan configuration. In a flake-parts flake with clan's flake module,
 To try a local checkout of flops, set the input to
 `git+file:///path/to/flops?rev=<commit>`, where `<commit>` is the full
 40-character commit hash. The options are in
-[Configurations built elsewhere](../reference/fleet.md#configurations-built-elsewhere).
+[Configurations built elsewhere](../reference/inventory.md#configurations-built-elsewhere).
 
 ## Change the service module
 
@@ -105,11 +104,11 @@ becomes this flops role:
 
 1. Remove the instance from `clan.inventory.instances`, and remove the
 	module from `clan.modules`.
-2. Add the instance to `flops.nix`. The fields change as follows:
+2. Declare `instances.<name>` in `flops.nix`. Use these fields in the instance.
 
-	| clan inventory | flops fleet |
+	| clan inventory | flops inventory |
 	|---|---|
-	| `module.name`, `module.input` | `module = ./services/<name>;` |
+	| `module.name`, `module.input` | `service = ./services/<name>;` |
 	| `roles.<role>.machines.<machine>.settings` | The same |
 	| `roles.<role>.settings` | The same, at the priority of `lib.mkDefault`. See [Settings](#settings). |
 	| `roles.<role>.tags.<tag> = { };` | `roles.<role>.tags = [ "<tag>" ];` |
@@ -137,7 +136,7 @@ becomes `exclude` on the role:
 
 ```nix
 {
-	services.monitoring.roles.agent = {
+	instances.monitoring.roles.agent = {
 		tags = [ "nixos" ];
 		exclude = [ "old" ];
 	};

@@ -1,5 +1,5 @@
 { lib }:
-{ fleet, tags }:
+{ inventory, tags }:
 let
   classOf =
     module: args:
@@ -19,16 +19,16 @@ let
     instanceName: instance:
     let
       prefix = [
-        "services"
+        "instances"
         instanceName
-        "module"
+        "service"
       ];
       evaluation = lib.evalModules {
         class = "flops.service";
         inherit prefix;
         modules = [
           ./service.nix
-          instance.module
+          instance.service
         ];
       };
       service = evaluation.config;
@@ -38,7 +38,7 @@ let
         removeAttrs
           (lib.evalModules {
             prefix = [
-              "services"
+              "instances"
               instanceName
               "roles"
               roleName
@@ -49,11 +49,11 @@ let
             modules = [
               service.roles.${roleName}.interface
               {
-                _file = "services.${instanceName}.roles.${roleName}.settings";
+                _file = "instances.${instanceName}.roles.${roleName}.settings";
                 config = lib.mapAttrs (_: lib.mkDefault) role.settings;
               }
               {
-                _file = "services.${instanceName}.roles.${roleName}.machines.${machineName}.settings";
+                _file = "instances.${instanceName}.roles.${roleName}.machines.${machineName}.settings";
                 config = role.machines.${machineName}.settings or { };
               }
             ];
@@ -74,13 +74,15 @@ let
                 inherit (machine) class tags;
                 settings = settingsOf roleName role machineName;
               })
-              (lib.filterAttrs (name: _: lib.elem name selected && !lib.elem name role.exclude) fleet.machines);
+              (
+                lib.filterAttrs (name: _: lib.elem name selected && !lib.elem name role.exclude) inventory.machines
+              );
         }
       ) service.roles;
 
       problem = "flops: service instance ${instanceName}:";
 
-      class = classOf instance.module (
+      class = classOf instance.service (
         evaluation._module.args
         // {
           inherit lib;
@@ -98,7 +100,9 @@ let
             [ "${problem} role ${roleName} is not a role of service ${service.manifest.name}" ]
           else
             map (machine: "${problem} role ${roleName} names undeclared machine ${machine}") (
-              lib.filter (machine: !(fleet.machines ? ${machine})) (lib.attrNames role.machines ++ role.exclude)
+              lib.filter (machine: !(inventory.machines ? ${machine})) (
+                lib.attrNames role.machines ++ role.exclude
+              )
             )
             ++ map (tag: "${problem} role ${roleName} selects undeclared tag ${tag}") (
               lib.filter (tag: !(tags ? ${tag})) role.tags
@@ -134,7 +138,7 @@ let
         else
           constraintErrors;
     }
-  ) fleet.services;
+  ) inventory.instances;
 
   instanceErrors = lib.concatLists (lib.mapAttrsToList (_: instance: instance.errors) instances);
 
@@ -182,7 +186,7 @@ in
             lib.mapAttrsToList (
               roleName: role:
               lib.optional (role.machines ? ${name}) (
-                lib.setDefaultModuleLocation "flops: services.${instanceName}.roles.${roleName}"
+                lib.setDefaultModuleLocation "flops: instances.${instanceName}.roles.${roleName}"
                   (instance.service.roles.${roleName}.perInstance {
                     inherit instanceName;
                     machine = {

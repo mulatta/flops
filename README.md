@@ -2,20 +2,17 @@
 
 Ops for flakes. flops tells you what runs on each machine built from your
 flake, what a deploy of a given commit changes, and which of those answers
-were computed and which the machine reported. It then deploys and rolls back
-on the basis of those answers.
+were computed and which the machine reported. You can save a deployment
+plan. Deployment and rollback are planned.
 
-Status: design. Only the machine module's source link and `inputs.json`
-are implemented.
-
-Declare the fleet in `flops.nix`:
+Declare the inventory in `flops.nix`. flops derives each machine's `class`
+from its `system`.
 
 ```nix
 {
 	tags.server = "Runs services that other machines use.";
 
 	machines.web1 = {
-		class = "nixos";
 		system = "x86_64-linux";
 		targetHost = "root@web1.example";
 		tags = [ "server" ];
@@ -24,7 +21,7 @@ Declare the fleet in `flops.nix`:
 }
 ```
 
-Import it in `flake.nix`:
+Import the file with `flops.inventory` in `flake.nix`.
 
 ```nix
 {
@@ -34,29 +31,29 @@ Import it in `flake.nix`:
 	outputs = inputs@{ flake-parts, ... }:
 		flake-parts.lib.mkFlake { inherit inputs; } {
 			imports = [ inputs.flops.flakeModules.default ];
-			flops.imports = [ ./flops.nix ];
+			flops.inventory.imports = [ ./flops.nix ];
 		};
 }
 ```
 
-flops builds `nixosConfigurations.web1`. Then:
+flops builds `nixosConfigurations.web1`. List the machines and inspect
+the changes for `web1`.
 
 ```sh
+flops machines
 flops status web1
 flops diff web1 --to main
 flops plan web1 --to main -o web1.plan
-flops apply web1.plan
-flops verify web1
 ```
 
-Without flake-parts, use `flops.lib.fleet` as in
-[Fleet](docs/reference/fleet.md#entry-points). `nix flake check` warns that
+Without flake-parts, use `flops.lib.inventory` as in
+[Inventory](docs/reference/inventory.md#entry-points). `nix flake check` warns that
 the output `flops` is unknown. The warning is harmless.
 
 ## Documentation
 
 - [Design](docs/design.md) explains why flops works the way it does.
-- [Fleet](docs/reference/fleet.md) declares machines, tags, and service
+- [Inventory](docs/reference/inventory.md) declares machines, tags, and service
   instances.
 - [Service module](docs/reference/service.md) describes services that span
   machines.

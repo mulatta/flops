@@ -2,9 +2,10 @@
 
 Status: implemented, except the attributes under [Planned](#planned).
 
-A service module describes a service that spans machines. A
-[service instance](fleet.md#service-instances) in the fleet applies it to
-machines through roles. A service module has `_class = "flops.service"`.
+A service module describes a service that spans machines. Set
+[`instances.<name>.service`](inventory.md#service-instances) in the inventory
+to this module. The instance's roles select the machines that run the service.
+A service module has `_class = "flops.service"`.
 
 ```nix
 {
@@ -66,12 +67,12 @@ machines through roles. A service module has `_class = "flops.service"`.
 |---|---|---|---|
 | `name` | string | required | The service name |
 | `description` | string | `""` | One line |
-| `constraints.maxInstances` | null or non-negative integer | `null` | The largest number of instances of this service in one fleet. flops counts the instances whose service has the same `manifest.name`, and the smallest `maxInstances` among them applies. |
+| `constraints.maxInstances` | null or non-negative integer | `null` | The largest number of instances of this service in one inventory. flops counts the instances whose service has the same `manifest.name`, and the smallest `maxInstances` among them applies. |
 | `constraints.roles.<role>.min` | non-negative integer | `0` | The smallest number of machines in the role |
 | `constraints.roles.<role>.max` | null or non-negative integer | `null` | The largest number of machines in the role |
 
 A violated constraint fails evaluation of `flops.data` and of every machine
-configuration. Role membership comes from the fleet declaration alone, so the
+configuration. Role membership comes from the inventory declaration alone, so the
 check needs no configuration.
 
 ## Roles
@@ -86,17 +87,17 @@ check needs no configuration.
 
 | Argument | Content |
 |---|---|
-| `instanceName` | The instance name in the fleet |
+| `instanceName` | The instance name in the inventory |
 | `machine` | `{ name, class, tags }` of the machine that this call is for |
-| `settings` | The merged settings of this machine in this role. The merge order is in [Service instances](fleet.md#service-instances). |
+| `settings` | The merged settings of this machine in this role. The merge order is in [Service instances](inventory.md#service-instances). |
 | `roles.<role>.machines.<machine>` | `{ class, tags, settings }` of every machine in every role of this instance. Every role of the service module is present. A role that the instance leaves empty has `machines = { }`. |
 
 `tags` lists the declared tags that the machine lists, without built-in tags,
-as in [`flops.data`](fleet.md#flopsdata). Call `perInstance` with an attribute
+as in [`flops.data`](inventory.md#flopsdata). Call `perInstance` with an attribute
 set pattern that ends in `...`, so that a later argument does not break the
 service.
 
-Every argument comes from the fleet declaration. No argument reads a machine
+Every argument comes from the inventory declaration. No argument reads a machine
 configuration.
 
 ### `perInstance` result

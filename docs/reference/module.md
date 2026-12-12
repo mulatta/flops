@@ -14,7 +14,7 @@ The module system rejects a module whose `_class` differs from the
 configuration's class.
 
 You do not import the machine module yourself when you use the
-[fleet](fleet.md). The fleet imports it into every machine and sets
+[inventory](inventory.md). The inventory imports it into every machine and sets
 `flops.flake`.
 
 ## Options
@@ -23,7 +23,7 @@ You do not import the machine module yourself when you use the
 |---|---|---|---|
 | `flops.flake` | null or flake | `null` | The flake that builds this system. While it is `null`, the module changes nothing. |
 | `flops.source.enable` | boolean | `false` | Link the source of `flops.flake` at `$out/flops/source` in the system. The whole source then reaches every machine's store. |
-| `flops.revision` | null or commit | `flops.flake.rev`, else `flops.flake.dirtyRev`, else `null` | The commit that the system is built from, written to `$out/flops/revision`. The fleet sets it for the machines it declares. While it is `null`, the file is absent. |
+| `flops.revision` | null or commit | `flops.flake.rev`, else `flops.flake.dirtyRev`, else `null` | The commit that the system is built from, written to `$out/flops/revision`. The inventory sets it for the machines it declares. While it is `null`, the file is absent. |
 | `flops.inputs.enable` | boolean | `true` | Write `$out/flops/inputs.json` from the `flake.lock` of `flops.flake`. |
 | `flops.model` | read-only submodule | computed | The model of this system that the CLI compares. See [Model](#model). |
 
@@ -125,32 +125,31 @@ NixOS adds a script that flushes the NAT chains to
 On nix-darwin in v0, `units`, `vhosts`, and `stateDirs` are empty, and
 `firewall` has `enable = false` and empty lists.
 
-## The `fleet` argument
+## The `inventory` argument
 
-Every configuration that the fleet generates, and every configuration that
+Every configuration that the inventory generates, and every configuration that
 imports `flops.externalModules.<machine>`, receives the module argument
-`fleet`. A configuration that imports only `nixosModules.default` or
+`inventory`. A configuration that imports only `nixosModules.default` or
 `darwinModules.default` does not receive it.
 
 ```nix
-{ fleet, ... }:
+{ inventory, ... }:
 {
-	networking.hosts.${fleet.machines.web1.facts.address} = [ "web1" ];
+	networking.hosts.${inventory.machines.web1.facts.address} = [ "web1" ];
 }
 ```
 
 | Attribute | Content |
 |---|---|
-| `machine` | The name of this machine in the fleet |
+| `machine` | The name of this machine in the inventory |
 | `machines.<name>.class` | `"nixos"` or `"darwin"` |
 | `machines.<name>.system` | The platform string |
 | `machines.<name>.tags` | The declared tags that the machine lists, without built-in tags |
-| `machines.<name>.facts` | The fields that fleet modules add to the machine. See [Machine facts](fleet.md#machine-facts). |
+| `machines.<name>.facts` | The fields that inventory modules add to the machine. See [Machine facts](inventory.md#machine-facts). |
 
-`machines` has every machine of the fleet, including this machine and the
-external machines. flops computes `fleet` from the fleet declaration only.
-Reading another machine's facts does not evaluate that machine's
-configuration.
+`machines` lists all machines, including this one and all external machines.
+flops computes `inventory` from the declarations alone. Reading another
+machine's facts does not evaluate that machine's configuration.
 
 ## Platform differences
 

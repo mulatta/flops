@@ -114,7 +114,7 @@ The [status table](cli.md#status-table) shows a subset of these fields.
 | `version` | The version of this format |
 | `observedAt` | Seconds since the epoch when flops finished reading the machines |
 | `ref` | The reference branch of the `--flake` checkout: `origin/HEAD` or `main`. `null` when there is neither. |
-| `name`, `class`, `targetHost` | The machine as the fleet declares it |
+| `name`, `class`, `targetHost` | The machine as the inventory declares it |
 | `reachable` | `false` when `ssh` could not connect |
 | `error` | `null`, or an [error](#errors) when flops could not read the machine. The fields that report a value then have the error's code as their `reason`. |
 | `state` | `ok`, `pending`, `problem`, or `unknown`, as the mark in the [status table](cli.md#status-table) |

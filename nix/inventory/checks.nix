@@ -1,6 +1,6 @@
 {
   lib,
-  fleet,
+  inventory,
   self,
 }:
 let
@@ -20,18 +20,18 @@ let
       ) "${name} imports flops.externalModules.${found}, not flops.externalModules.${name}"
       ++ lib.optional (
         configuration.class != machine.class
-      ) "${name} has class ${configuration.class}, but the fleet declares ${machine.class}"
+      ) "${name} has class ${configuration.class}, but the inventory declares ${machine.class}"
       ++ lib.optional (
         platform != machine.system
-      ) "${name} has hostPlatform ${platform}, but the fleet declares ${machine.system}"
-  ) fleet.machines;
+      ) "${name} has hostPlatform ${platform}, but the inventory declares ${machine.system}"
+  ) inventory.machines;
 in
 lib.genAttrs lib.systems.flakeExposed (
   system:
   lib.mapAttrs' (
     name: found:
     lib.nameValuePair "flops-${name}" (
-      fleet.nixpkgs.legacyPackages.${system}.runCommand "flops-${name}" { } (
+      inventory.nixpkgs.legacyPackages.${system}.runCommand "flops-${name}" { } (
         if found == [ ] then
           "touch $out"
         else

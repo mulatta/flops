@@ -12,7 +12,7 @@ pkgs.runCommand name { nativeBuildInputs = [ pkgs.nix ]; } ''
     let
       lib = import ${nixpkgs}/lib;
       nixpkgs.lib.nixosSystem = args: import ${nixpkgs}/nixos/lib/eval-config.nix ({ system = null; } // args);
-      fleet = import ${flops}/nix/fleet { inherit lib; } {
+      inventory = import ${flops}/nix/inventory { inherit lib; } {
         inputs = {
           inherit nixpkgs;
           self = {
@@ -21,12 +21,12 @@ pkgs.runCommand name { nativeBuildInputs = [ pkgs.nix ]; } ''
           };
         };
         modules = [
-          ${../fixtures/fleet}/flops.nix
+          ${../fixtures/inventory}/flops.nix
           ${module}
         ];
       };
     in
-    fleet.${attribute}
+    inventory.${attribute}
   ''} 2> error; then
     echo "evaluation succeeded" >&2
     exit 1

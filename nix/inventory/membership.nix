@@ -1,5 +1,5 @@
 { lib }:
-fleet:
+inventory:
 let
   builtin = {
     all = {
@@ -19,7 +19,7 @@ let
   declared = lib.mapAttrs (tag: description: {
     inherit description;
     selects = machine: lib.elem tag machine.tags;
-  }) fleet.tags;
+  }) inventory.tags;
 
   clashes = lib.attrNames (lib.intersectAttrs builtin declared);
 
@@ -30,7 +30,7 @@ let
         tag:
         "flops: machine ${name} lists ${if builtin ? ${tag} then "built-in" else "undeclared"} tag ${tag}"
       ) (lib.filter (tag: !(declared ? ${tag})) machine.tags)
-    ) fleet.machines
+    ) inventory.machines
   );
 in
 if clashes != [ ] then
@@ -40,5 +40,5 @@ else if errors != [ ] then
 else
   lib.mapAttrs (_: tag: {
     inherit (tag) description;
-    machines = lib.attrNames (lib.filterAttrs (_: tag.selects) fleet.machines);
+    machines = lib.attrNames (lib.filterAttrs (_: tag.selects) inventory.machines);
   }) (builtin // declared)

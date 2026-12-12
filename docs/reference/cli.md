@@ -7,14 +7,14 @@ Status: `machines`, `status`, `show`, `generations`, `diff`, and `plan` are impl
 flops [--flake PATH] [--impure] [--eval-batch N] [--json] [-v] COMMAND [ARGS]
 ```
 
-The CLI reads the fleet from `flops.data` in the flake. It evaluates a
+The CLI reads the inventory from `flops.data` in the flake. It evaluates a
 machine's configuration at the machine's `attrPath`.
 
 ## Global options
 
 | Option | Default | Effect |
 |---|---|---|
-| `--flake PATH` | `.` | The local flake that declares the fleet. iets evaluates local flakes only. |
+| `--flake PATH` | `.` | The local flake that declares the inventory. iets evaluates local flakes only. |
 | `--impure` | off | Pass `--impure` to every `iets eval`, `iets eval-jobs`, and `iets diff`. Pure mode refuses a `path:` or `git+file:` input outside the flake, such as a local checkout of flops. An impure evaluation can read the environment, so its result holds for this workstation only. |
 | `--eval-batch N` | `6` | When both references are git revisions or `wt`, `diff` evaluates up to N machines per `iets eval-jobs` process. `0` evaluates each value in its own `iets` process. A batch writes the `.drv` files it evaluates to the local store through the daemon, and the comparisons then read them. When a batch fails, the rest of the command evaluates one value per process. |
 | `--json` | off | Print JSON on stdout. The format is in [JSON output](json.md). |
@@ -92,7 +92,7 @@ arrives.
 ## Migrating from `status --to`
 
 `status --to REF` now exits 2 with a usage error. Use `flops status --all`
-to read the fleet's current state. To compare it with `main`, run
+to read the current state of every machine. To compare it with `main`, run
 `flops diff --all --to main`.
 
 The `status` JSON no longer includes `to` or `machines[].differs`. In scripts,
@@ -152,7 +152,7 @@ Failed units change the state mark but leave the exit code unchanged.
 
 ## Selecting machines
 
-`HOST` is a machine name from the fleet. A `SELECTOR` is a machine name or a
+`HOST` is a machine name from the inventory. A `SELECTOR` is a machine name or a
 tag with a leading `@`.
 
 | Selector | Machines |
@@ -164,15 +164,15 @@ tag with a leading `@`.
 An unknown machine or tag is a usage error. With no HOST, `status`, `show`,
 `generations`, `diff`, and `plan` select the machine whose name matches the
 local hostname. An unknown hostname is a usage error. Use `--all` with
-`status`, `diff`, or `plan` for the fleet. HOST and `--all` together are a
-usage error. For `show` and `generations`, the selection must name one machine.
+`status`, `diff`, or `plan` to select every machine. HOST and `--all` together
+are a usage error. For `show` and `generations`, select one machine.
 The planned `apply FILE` command takes its machines from the saved plan.
 
-When both references are revisions or `wt`, `diff` reads the fleet of each revision separately. A machine that only one
-revision declares is reported as added or removed. A machine name or a tag is
-known when either revision declares it. A machine that both revisions declare
-is compared at the `attrPath` that each revision records, so a machine whose
-`attrPath` changed is compared, not added and removed.
+When both references are revisions or `wt`, `diff` reads each inventory
+separately. It reports a machine that only one revision declares as added
+or removed. A machine name or tag is known when either revision declares it.
+For a machine in both inventories, `diff` uses each revision's `attrPath`.
+Changing `attrPath` alone does not remove the machine.
 
 ## References
 
@@ -196,9 +196,9 @@ evaluates the machine from it, and accepts the result when the output path
 equals the path exactly. The derivation and the model are then computed. When
 the path has no `flake` link, or the evaluation gives another path, the model
 is unknown and the command reports the error `unresolved`. flops evaluates
-the machine at the `attrPath` that the source's fleet records. When the source
+the machine at the `attrPath` that the source's inventory records. When the source
 has no `flops.data` or does not declare the machine, flops uses the `attrPath`
-of the working tree's fleet.
+of the working tree's inventory.
 
 ## Show table
 

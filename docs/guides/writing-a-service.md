@@ -2,9 +2,9 @@
 
 A service configures several machines that work together, such as a metrics
 server and the agents that it scrapes. This guide writes a `monitoring`
-service with a `server` role and an `agent` role and applies it to a fleet.
+service with a `server` role and an `agent` role and applies it to an inventory.
 The exact attributes are in [Service module](../reference/service.md) and
-[Service instances](../reference/fleet.md#service-instances).
+[Service instances](../reference/inventory.md#service-instances).
 
 ## Write the service module
 
@@ -92,37 +92,35 @@ The exact attributes are in [Service module](../reference/service.md) and
 	}
 	```
 
-`perInstance` gets only what the fleet declares: the instance name, this
+`perInstance` gets only what the inventory declares: the instance name, this
 machine's name, class, and tags, its settings, and the same for every machine
 in every role. It cannot read another machine's configuration.
 
 To support nix-darwin machines, return `darwinModule` beside `nixosModule`.
 A machine whose class has no module in the result gets nothing.
 
-## Apply the service in the fleet
+## Apply the service in the inventory
 
-Add an instance to `flops.nix`. The instance name, here `monitoring`, is
-yours to choose:
+Add an instance to `flops.nix`. Choose an instance name and set
+`instances.<name>.service` to the module you wrote.
 
 ```nix
 {
 	tags.server = "Runs services that other machines use.";
 
 	machines.web1 = {
-		class = "nixos";
 		system = "x86_64-linux";
 		tags = [ "server" ];
 		modules = [ ./machines/web1 ];
 	};
 
 	machines.web2 = {
-		class = "nixos";
 		system = "x86_64-linux";
 		modules = [ ./machines/web2 ];
 	};
 
-	services.monitoring = {
-		module = ./services/monitoring;
+	instances.monitoring = {
+		service = ./services/monitoring;
 		roles.server.machines.web1.settings.retention = "90d";
 		roles.agent.tags = [ "nixos" ];
 	};
@@ -135,7 +133,7 @@ To leave a machine out of a role that selects by tag, add it to `exclude`:
 
 ```nix
 {
-	services.monitoring.roles.agent.exclude = [ "web2" ];
+	instances.monitoring.roles.agent.exclude = [ "web2" ];
 }
 ```
 
@@ -147,7 +145,7 @@ and override the role's value for each option they set:
 
 ```nix
 {
-	services.monitoring.roles.server = {
+	instances.monitoring.roles.server = {
 		settings.retention = "30d";
 		machines.web1.settings.retention = "90d";
 	};
@@ -167,8 +165,8 @@ $ nix eval .#nixosConfigurations.web1.config.services.prometheus.retentionTime
 "90d"
 ```
 
-Evaluation fails when the fleet declaration breaks the service. For example,
-a tag that the fleet does not declare:
+Evaluation fails when the inventory declaration breaks the service. For example,
+a tag that the inventory does not declare:
 
 ```console
 $ nix eval .#flops.data

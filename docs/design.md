@@ -1,7 +1,7 @@
 # flops design
 
 Status: design. The machine module's revision, source link, and `inputs.json`, the
-fleet with its services, the model, and the CLI's `machines`, `status`, `show`,
+inventory with its services, the model, and the CLI's `machines`, `status`, `show`,
 `generations`, `diff`, and `plan` are implemented.
 
 This document explains why flops works the way it does. The exact options,
@@ -40,43 +40,43 @@ flops has three parts. Each part owns different data.
 
 | Part | Owns | Runs |
 |---|---|---|
-| Fleet (`flops.nix`) | The machines, how to reach them, their tags, their configurations, and the services that span machines | Once per flake evaluation |
+| Inventory (`flops.nix`) | The machines, how to reach them, their tags, their configurations, and the services that span machines | Once per flake evaluation |
 | Machine module (`flops.*` in each configuration) | What a system carries about itself: its source, its locked inputs, and a model of its units and ports | Inside each NixOS or nix-darwin evaluation |
 | CLI (`flops`) | Comparisons across evaluations, everything that needs the machine, plans, and the ledger | On your workstation, over SSH |
 
 The boundary between the flake and the CLI follows one rule. A check that the
-fleet declaration or one evaluation of one commit can answer belongs in the
+inventory declaration or one evaluation of one commit can answer belongs in the
 flake: an evaluation error, an assertion, a `system.checks` entry, or a flake
 check. A check that needs two evaluations or the machine itself belongs in the
 CLI.
 
-## The fleet builds the configurations
+## The inventory builds the configurations
 
-The fleet declares each machine with its own modules, and flops builds the
-configuration with `nixosSystem` or `darwinSystem`. clan works the same way.
+The inventory declares each machine's `system` and modules. flops uses
+`darwinSystem` for `*-darwin` systems and `nixosSystem` for all others.
+The same rule sets the machine's `class` for tags, services, and the CLI.
 
 The alternative was to let you build the configurations and have each one
-import the modules that the fleet produces. That design has three problems:
+import the modules that the inventory produces. That design has three problems:
 
 - **The list of machines lives in two places.** A machine in
-  `nixosConfigurations` that the fleet does not declare is invisible to flops.
+  `nixosConfigurations` that the inventory does not declare is invisible to flops.
 - **A missing import fails silently.** A configuration that does not import
-  its fleet module still evaluates and builds. It has no source link and no
+  its inventory module still evaluates and builds. It has no source link and no
   services, and only a check finds the omission.
-- **The fleet and the configurations refer to each other.** The fleet needs
-  the configuration to find it, and the configuration needs the fleet for its
+- **The inventory and the configurations refer to each other.** The inventory needs
+  the configuration to find it, and the configuration needs the inventory for its
   modules. The reference works through lazy evaluation only. A check that
-  reads the configuration while the fleet computes the modules becomes a
+  reads the configuration while the inventory computes the modules becomes a
   cycle.
 
-When flops builds the configurations, the fleet is the only list of machines,
-and dependencies point one way: the configurations depend on the fleet.
-`flops.data` and `flops.externalModules` read only the fleet declaration. The checks
+When flops builds the configurations, the inventory is the only list of machines,
+and dependencies point one way: the configurations depend on the inventory.
+`flops.data` and `flops.externalModules` read only the inventory declaration. The checks
 that read configurations live in `flops.checks`, apart from the data that the
 configurations need.
 
-A fleet still has to work while another tool builds the configurations. A fleet
-that clan builds moves to flops in steps. For such a machine, you set
+You can move machines to flops while clan still builds them. Set
 `external = true` and import `flops.externalModules.<machine>` into the
 configuration that the other tool builds. Services can then move from clan to
 flops one at a time, and clan keeps the machine construction and the secrets
@@ -87,43 +87,44 @@ reads no directory by convention in v0. A path convention is a contract that
 the code does not show. Reading `machines/<name>/configuration.nix`
 automatically is planned, and the file will join the same `modules` list.
 
-## The fleet is a module
+## The inventory is a module
 
-The fleet is evaluated with `lib.evalModules` and the class `flops.fleet`, so
-`flops.nix` is a module. Both entry points evaluate the same modules:
-`flops.flakeModules.default` for flake-parts and `flops.lib.fleet` without it.
-Your fleet file does not change when you change the entry point.
+flops evaluates `flops.nix` with `lib.evalModules` and the class
+`flops.inventory`. With flake-parts, import `flops.flakeModules.default` and
+set `flops.inventory`. For a direct call, pass the same inventory modules to
+`flops.lib.inventory`.
 
-A fleet produces several top-level outputs: `nixosConfigurations`,
-`darwinConfigurations`, and `flops`. With `flops.lib.fleet`, you merge them
+An inventory produces several top-level outputs: `nixosConfigurations`,
+`darwinConfigurations`, and `flops`. With `flops.lib.inventory`, you merge them
 with your other outputs by hand. The flake-parts module declares
 `flake.darwinConfigurations`, which flake-parts itself does not declare, and
 adds `flops.checks` to `checks`. It is the convenient entry point for flakes
 that already use flake-parts.
 
-The module system adds little to an evaluation. A prototype fleet of six
+The module system adds little to an evaluation. A prototype inventory of six
 machines and nine service instances took 12,000 function calls and about 6 ms
 to evaluate. A NixOS configuration takes several seconds. flops therefore uses
-the module system for the fleet, and evaluates machines with
+the module system for the inventory, and evaluates machines with
 [iets](https://github.com/numtide/iets).
 
-## The fleet decides what it can decide
+## Inventory errors fail evaluation
 
 A role that selects machines by a misspelled tag selects nothing. The
 configurations still evaluate and build, and the service is missing on every
 machine it should run on. A warning is too weak for that outcome, and so is a
 flake check that a flake can forget to run.
 
-Everything that the fleet declaration alone decides therefore fails
-evaluation of `flops.data` and of the machine configurations:
+flops rejects these declarations when it evaluates `flops.data` or any
+machine configuration.
 
+- An explicit `class` that disagrees with the machine's `system`.
 - A tag that is neither declared nor built in.
-- A machine name in a role's `machines` or `exclude` that the fleet does not
+- A machine name in a role's `machines` or `exclude` that the inventory does not
   declare.
 - A role in an instance that the service module does not declare.
 - A violated `manifest.constraints` of a service.
 
-Computing role membership reads only the fleet declaration. It needs no
+Computing role membership reads only the inventory declaration. It needs no
 configuration, so these errors cannot form a cycle. Only the checks that read a
 configuration, such as the class of an external machine, live in
 `flops.checks`.
@@ -135,6 +136,7 @@ machine's class, and a machine cannot list them.
 
 ## Services are clan services with three changes
 
+An inventory selects a service with `instances.<name>.service`.
 A flops service has the shape of a clan service: roles, an interface for the
 role's settings, a function that returns a module for each machine in the role,
 and constraints on the number of machines. Three things differ:
@@ -145,7 +147,7 @@ and constraints on the number of machines. Three things differ:
   key of an `attrsOf` option, the role's whole value for that option drops out.
   A clan service merges the two, so a moved service may need its settings
   restated per machine.
-- **The service sees only the fleet.** A service gets the names, classes,
+- **The service sees only the inventory.** A service gets the names, classes,
   tags, and settings of the machines in each role. It cannot read another
   machine's configuration in v0. Reading values from another configuration is
   planned, the same way that colmena's `nodes` argument works.
@@ -185,7 +187,7 @@ tool has none, and the record can be missing or wrong.
 **The flake metadata in a metric.** srvos writes the metadata of the flake
 that built the system into a telegraf input when `srvos.flake = self`. A
 deploy that evaluates the flake from a bare store path, which Nix treats as
-`path:`, has no `rev`. In the fleet where this was measured, most series of
+`path:`, has no `rev`. In the inventory where this was measured, most series of
 the metric reported `rev` as null.
 
 ### The source link is off by default
@@ -270,12 +272,12 @@ the same, and the comparison calls the two systems equal modulo source.
 - `inputs.json` is read from `flake.lock`. The metadata that Nix attaches to a
   relative path input is the root flake's own metadata, so flops does not use
   it.
-- The fleet passes the machines it builds a `self` without `rev`, `shortRev`,
+- The inventory passes the machines it builds a `self` without `rev`, `shortRev`,
   `dirtyRev`, `dirtyShortRev`, `revCount`, `lastModified`,
   `lastModifiedDate`, and `submodules`, also in its `sourceInfo`. A module
   cannot make the system depend on fetch metadata by accident. Machines with
   `external = true` are not covered.
-- The fleet sets `flops.revision` from the `rev` or `dirtyRev` of the flake
+- The inventory sets `flops.revision` from the `rev` or `dirtyRev` of the flake
   for every machine it declares, `external = true` included. The commit
   reaches only the line that writes `flops/revision`.
 - The source link depends on the content of the source only.
@@ -285,7 +287,7 @@ everything in the directory, including `.git`, untracked files, and ignored
 files, so the source differs from the git tree. The CLI warns when the flake
 reference is such a path.
 
-The CLI evaluates each machine at the attribute path that the fleet records,
+The CLI evaluates each machine at the attribute path that the inventory records,
 `nixosConfigurations.<name>` or `darwinConfigurations.<name>`. The same path
 and the same source give the same derivation, so a CI build of that
 configuration is a cache hit for the deploy.
@@ -408,9 +410,9 @@ and a deploy from a dirty tree names no commit that anyone can reproduce.
 
 | Tool | Taken | Not taken |
 |---|---|---|
-| clan | Machine construction from a fleet declaration. Service instances with roles, a settings interface, and constraints. Built-in tags for each class. | Secret generation and storage. Exports keyed by scope strings. Computed tags. |
+| clan | Machine construction from an inventory declaration. Service instances with roles, a settings interface, and constraints. Built-in tags for each class. | Secret generation and storage. Exports keyed by scope strings. Computed tags. |
 | deploy-rs | Rollback when the new generation is not confirmed. Checks that a library gives to the flake. Several profiles per machine, later, for Home Manager. | Its rollback implementation. |
-| colmena | Tags and `@tag` selection. Refusing a deploy that names no machine. Separate goals for switch, boot, and test. Ad hoc queries across the fleet, later. | Evaluating every machine in one process. |
+| colmena | Tags and `@tag` selection. Refusing a deploy that names no machine. Separate goals for switch, boot, and test. Ad hoc queries across the inventory, later. | Evaluating every machine in one process. |
 | flakelet | Building an artifact separately from activating it. Holding an artifact that failed, so that a retry does not restart a working service. Health probes as units. Exit code 75 for network failures. | Per-service deploys. flakelet support is planned. |
 | Terraform | One saved plan covers several machines. Apply runs only that plan. | A state file, `init`, the detailed exit codes, and the `+ ~ -` change marks. flops uses `~` for observed values. |
 

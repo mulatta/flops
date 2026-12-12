@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use crate::fleet::Machine;
+use crate::inventory::Machine;
 use crate::machine::{self, Sections};
 use crate::output::Error;
 

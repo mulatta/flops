@@ -1,15 +1,15 @@
-# Fleet
+# Inventory
 
 Status: implemented.
 
-The fleet module declares your machines, their tags, and the services that
+The inventory module declares your machines, their tags, and the services that
 span machines. flops evaluates it once and produces the machine
 configurations, a module per external machine, the data that the CLI reads,
 and checks.
 
 ## Entry points
 
-Both entry points take the same fleet modules and produce the same outputs.
+Both entry points take the same inventory modules and produce the same outputs.
 
 Add flops to the flake's inputs first:
 
@@ -27,12 +27,12 @@ With flake-parts:
 	outputs = inputs@{ flake-parts, ... }:
 		flake-parts.lib.mkFlake { inherit inputs; } {
 			imports = [ inputs.flops.flakeModules.default ];
-			flops.imports = [ ./flops.nix ];
+			flops.inventory.imports = [ ./flops.nix ];
 		};
 }
 ```
 
-`flops = ./flops.nix;` works too. The flake-parts module declares
+`flops.inventory = ./flops.nix;` works too. The flake-parts module declares
 `flake.darwinConfigurations` with its type only, so it merges with the
 declaration of nix-darwin's or clan's flake module. It adds `flops.checks` to
 `checks`.
@@ -42,36 +42,35 @@ Without flake-parts:
 ```nix
 {
 	outputs = inputs:
-		inputs.flops.lib.fleet {
+		inputs.flops.lib.inventory {
 			inherit inputs;
 			modules = [ ./flops.nix ];
 		};
 }
 ```
 
-`flops.lib.fleet` returns an attribute set of flake outputs. When your flake
+`flops.lib.inventory` returns an attribute set of flake outputs. When your flake
 defines other outputs with the same names, merge each output by key, for
-example `nixosConfigurations = fleet.nixosConfigurations // mine;`. A
+example `nixosConfigurations = inventory.nixosConfigurations // mine;`. A
 top-level `//` replaces a whole output. Add `flops.checks` to your `checks`
 yourself.
 
-| Argument of `flops.lib.fleet` | Type | Meaning |
+| Argument of `flops.lib.inventory` | Type | Meaning |
 |---|---|---|
 | `inputs` | attribute set | The flake's inputs, including `self` |
-| `modules` | list of fleet modules | The fleet declaration |
+| `modules` | list of inventory modules | The inventory declaration |
 
-## Fleet module
+## Inventory module
 
-A fleet module is a module of class `flops.fleet`. By convention it lives in
-`flops.nix` at the root of the repository. Fleet modules receive the flake's
-`inputs` as a module argument.
+An inventory module has the class `flops.inventory`. By convention it lives
+in `flops.nix` at the root of the repository. It receives the flake's `inputs`
+as a module argument.
 
 ```nix
 {
 	tags.server = "Runs services that other machines use.";
 
 	machines.web1 = {
-		class = "nixos";
 		system = "x86_64-linux";
 		targetHost = "root@web1.example";
 		tags = [ "server" ];
@@ -79,13 +78,12 @@ A fleet module is a module of class `flops.fleet`. By convention it lives in
 	};
 
 	machines.laptop = {
-		class = "darwin";
 		system = "aarch64-darwin";
 		modules = [ ./machines/laptop ];
 	};
 
-	services.monitoring = {
-		module = ./services/monitoring;
+	instances.monitoring = {
+		service = ./services/monitoring;
 		roles.server.machines.web1 = { };
 		roles.agent.tags = [ "nixos" ];
 	};
@@ -98,9 +96,9 @@ A fleet module is a module of class `flops.fleet`. By convention it lives in
 |---|---|---|---|
 | `tags.<name>` | string | none | Declares a tag, with a one-line description |
 | `machines.<name>` | machine | none | See [Machines](#machines) |
-| `services.<name>` | service instance | none | See [Service instances](#service-instances) |
+| `instances.<name>` | service instance | none | See [Service instances](#service-instances) |
 | `nixpkgs` | flake | `inputs.nixpkgs` | Provides `lib.nixosSystem` |
-| `nix-darwin` | null or flake | `inputs.nix-darwin`, or `null` when the input does not exist | Provides `lib.darwinSystem`. Required when a machine has `class = "darwin"` and `external = false`: while it is `null`, evaluating that machine's configuration fails with "flops: a machine has class darwin, so the fleet needs nix-darwin". `flops.data` does not read it. |
+| `nix-darwin` | null or flake | `inputs.nix-darwin`, or `null` when the input does not exist | Provides `lib.darwinSystem`. Required when a machine has `class = "darwin"` and `external = false`: while it is `null`, evaluating that machine's configuration fails with "flops: a machine has class darwin, so the inventory needs nix-darwin". `flops.data` does not read it. |
 | `specialArgs` | lazy attribute set of raw values | `{ inherit inputs self; }` | Passed to every generated configuration. flops replaces `self`, and `inputs.self`, with a copy that has no fetch metadata. See [Fetch metadata](#fetch-metadata). |
 | `confirmTimeout` | positive integer | `120` | Seconds that `flops apply` waits for confirmation before it rolls back |
 
@@ -110,8 +108,8 @@ The attribute name is the machine name. The CLI uses the same name.
 
 | Option | Type | Default | Meaning |
 |---|---|---|---|
-| `class` | `"nixos"` or `"darwin"` | required | The platform |
 | `system` | string | required | The platform string, for example `x86_64-linux`. flops sets `nixpkgs.hostPlatform` to it with `lib.mkDefault`. |
+| `class` | `"nixos"` or `"darwin"` | `"darwin"` for `*-darwin` systems, `"nixos"` otherwise | An explicit class must match the class that flops derives from `system`. A mismatch fails inventory evaluation, even for external machines. |
 | `targetHost` | null or string | `null` | `user@host` for SSH. `null` means the machine that runs the CLI. |
 | `tags` | list of declared tags | `[ ]` | See [Tags](#tags) |
 | `modules` | list of modules | `[ ]` | The machine's own configuration. Ignored when `external = true`. |
@@ -121,7 +119,7 @@ The attribute name is the machine name. The CLI uses the same name.
 
 ### Machine facts
 
-A fleet module adds fields to every machine when it declares `machines` again
+An inventory module adds fields to every machine when it declares `machines` again
 with a submodule type. The module system merges that declaration with the one
 in flops. The added fields are the machine's facts.
 
@@ -146,7 +144,7 @@ in flops. The added fields are the machine's facts.
 A machine's `facts` holds every field of the machine except the options in the
 table above. flops takes that list of options from its own declaration of
 `machines`. Machine configurations read facts through the
-[`fleet` module argument](module.md#the-fleet-argument), and the CLI reads
+[`inventory` module argument](module.md#the-inventory-argument), and the CLI reads
 them in [`flops.data`](#flopsdata).
 
 A fact option without a default that a machine leaves unset fails
@@ -167,7 +165,7 @@ from each machine's class:
 
 Evaluation fails when:
 
-- A fleet module declares a built-in tag.
+- An inventory module declares a built-in tag.
 - A machine lists a built-in tag or an undeclared tag.
 - A role names a tag that is neither declared nor built in.
 
@@ -175,12 +173,12 @@ A declared tag that no machine has is a warning.
 
 ## Service instances
 
-The attribute name is the instance name. An instance applies one service
-module to the machines that its roles select.
+`instances.<name>.service` names the service module. The instance applies
+the module to the machines that its roles select.
 
 | Option | Type | Default | Meaning |
 |---|---|---|---|
-| `module` | path or service module | required | The service module. Its format is in [Service module](service.md). |
+| `service` | path or service module | required | The service module. Its format is in [Service module](service.md). |
 | `roles.<role>.machines.<machine>.settings` | lazy attribute set of anything | `{ }` | Puts the machine in the role, with settings for this machine |
 | `roles.<role>.tags` | list of tags | `[ ]` | Puts every machine with one of these tags in the role |
 | `roles.<role>.exclude` | list of machine names | `[ ]` | Removes these machines from the role |
@@ -192,7 +190,7 @@ names is not in the role.
 
 Evaluation of `flops.data` and of every machine configuration fails when:
 
-- `machines` or `exclude` names a machine that the fleet does not declare.
+- `machines` or `exclude` names a machine that the inventory does not declare.
 - `tags` names a tag that is neither declared nor built in.
 - The instance names a role that the service module does not declare.
 - The service module violates a constraint of its manifest. See
@@ -217,9 +215,9 @@ role's whole value for that option, including an `attrsOf` or a list:
 
 | Output | Content |
 |---|---|
-| `nixosConfigurations.<machine>` | For each machine with `class = "nixos"` and `external = false`: `nixpkgs.lib.nixosSystem` with the machine's `modules`, the machine module, `flops.flake`, `flops.revision`, the [`fleet` module argument](module.md#the-fleet-argument), the modules that the machine's services contribute, and `specialArgs` |
+| `nixosConfigurations.<machine>` | For each machine with `class = "nixos"` and `external = false`: `nixpkgs.lib.nixosSystem` with the machine's `modules`, the machine module, `flops.flake`, `flops.revision`, the [`inventory` module argument](module.md#the-inventory-argument), the modules that the machine's services contribute, and `specialArgs` |
 | `darwinConfigurations.<machine>` | The same for `class = "darwin"`, with `nix-darwin.lib.darwinSystem` |
-| `flops.externalModules.<machine>` | For each machine with `external = true`: one module of the machine's class with the machine module, `flops.flake`, `flops.revision`, the `fleet` module argument, the internal option `flops.machine` set to the machine's name, and the service modules |
+| `flops.externalModules.<machine>` | For each machine with `external = true`: one module of the machine's class with the machine module, `flops.flake`, `flops.revision`, the `inventory` module argument, the internal option `flops.machine` set to the machine's name, and the service modules |
 | `flops.data` | Plain data for the CLI: `machines` and `tags`, as [`flops.data`](#flopsdata) describes. It contains no configuration and no module. |
 | `flops.checks.<system>` | For each system in `lib.systems.flakeExposed`, a derivation `flops-<machine>` per machine that fails when a check in [Checks](#checks) fails for that machine |
 
@@ -228,9 +226,9 @@ Each output is computed per machine on demand. Evaluating one machine calls
 roles of every service module, because the errors in
 [Service instances](#service-instances) apply to every machine.
 
-`flops.data` and `flops.externalModules` read only the fleet declaration. They
+`flops.data` and `flops.externalModules` read only the inventory declaration. They
 never read a machine configuration. Machine configurations depend on the
-fleet, and the fleet does not depend on them.
+inventory, and the inventory does not depend on them.
 
 ### `flops.data`
 
@@ -238,7 +236,7 @@ fleet, and the fleet does not depend on them.
 
 | Key | Content |
 |---|---|
-| `machines.<name>` | `class`, `system`, `targetHost`, `tags`, `external`, `attrPath`, `confirmTimeout`, and `facts` of the machine. `tags` lists the declared tags that the machine lists, without built-in tags. `facts` is an object of the fields in [Machine facts](#machine-facts), and `{ }` when no fleet module adds a field. |
+| `machines.<name>` | `class`, `system`, `targetHost`, `tags`, `external`, `attrPath`, `confirmTimeout`, and `facts` of the machine. `tags` lists the declared tags that the machine lists, without built-in tags. `facts` is an object of the fields in [Machine facts](#machine-facts), and `{ }` when no inventory module adds a field. |
 | `tags.<name>` | Every declared and built-in tag, with its `description` and the sorted names of its `machines` |
 
 The CLI resolves `@tag` through `tags`, so a tag that is missing there is a
@@ -252,7 +250,7 @@ or `submodules`, and neither has its `sourceInfo`. These values depend on how
 the flake was fetched, and a module that reads them would make the system path
 depend on it. `self.outPath`, `self.narHash`, `self.inputs`, and the flake's
 outputs stay. `flops.flake` of every machine and `inputs.self` in
-`specialArgs` are the same copy. The fleet sets `flops.revision` from the
+`specialArgs` are the same copy. The inventory sets `flops.revision` from the
 `rev` or `dirtyRev` of the flake instead, so the commit reaches only
 [`flops/revision`](files.md#revision).
 
@@ -291,7 +289,7 @@ These checks read machine configurations, so they live in
 - A configuration's final `nixpkgs.hostPlatform` differs from the machine's
   `system`.
 
-Every system in `flops.checks` shares one evaluation of the fleet.
+Every system in `flops.checks` shares one evaluation of the inventory.
 
 Unknown tags, unknown machine names, and violated service constraints are not
 checks. They fail evaluation, as [Tags](#tags) and

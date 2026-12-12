@@ -7,15 +7,15 @@
 }:
 let
   source = builtins.path {
-    path = ../fixtures/fleet;
+    path = ../fixtures/inventory;
     name = "source";
   };
 
   services = ../fixtures/services;
 
-  fleet =
+  inventory =
     modules:
-    flops.lib.fleet {
+    flops.lib.inventory {
       inputs = {
         inherit nixpkgs nix-darwin;
         self = {
@@ -23,7 +23,7 @@ let
           sourceInfo = { };
         };
       };
-      modules = [ ../fixtures/fleet/flops.nix ] ++ modules;
+      modules = [ ../fixtures/inventory/flops.nix ] ++ modules;
     };
 
   evalError = import ./eval-error.nix {
@@ -48,14 +48,14 @@ let
   linux = {
     class = "nixos";
     system = "x86_64-linux";
-    modules = [ ../fixtures/fleet/nixos.nix ];
+    modules = [ ../fixtures/inventory/nixos.nix ];
   };
 
   external =
     configurations: name:
     nixpkgs.lib.nixosSystem {
       modules = [
-        ../fixtures/fleet/nixos.nix
+        ../fixtures/inventory/nixos.nix
         configurations.flops.externalModules.${name}
         { nixpkgs.hostPlatform = "x86_64-linux"; }
       ];
@@ -65,14 +65,14 @@ let
 
   machinesOf = roles: lib.mapAttrs (_: role: lib.attrNames role.machines) roles;
 
-  members = fleet [
+  members = inventory [
     {
       machines.web2 = linux // {
         tags = [ "server" ];
       };
       machines.db = linux;
-      services.membership = {
-        module = services + "/probe.nix";
+      instances.membership = {
+        service = services + "/probe.nix";
         roles.server.machines.db = { };
         roles.server.machines.web1 = { };
         roles.agent.tags = [
@@ -95,13 +95,13 @@ let
     ext = probes (external members "ext");
   };
 
-  layered = fleet [
+  layered = inventory [
     {
       machines.web2 = linux // {
         tags = [ "server" ];
       };
-      services.settings = {
-        module = services + "/settings.nix";
+      instances.settings = {
+        service = services + "/settings.nix";
         roles.replace.settings = {
           labels.env = "prod";
           targets = [ "a" ];
@@ -118,8 +118,8 @@ let
         roles.keep.machines.web1.settings.port = 8080;
         roles.keep.tags = [ "server" ];
       };
-      services.defaults = {
-        module = services + "/settings.nix";
+      instances.defaults = {
+        service = services + "/settings.nix";
         roles.replace.machines.web1 = { };
       };
     }
@@ -127,15 +127,15 @@ let
 
   settingsOf = configuration: lib.mapAttrs (_: role: role.settings) (probes configuration).settings;
 
-  isolated = fleet [
+  isolated = inventory [
     {
       machines.A = linux;
       machines.B = linux // {
         modules = [ (throw "B forced") ];
       };
       machines.C = linux;
-      services.strict = {
-        module = services + "/strict.nix";
+      instances.strict = {
+        service = services + "/strict.nix";
         roles.server.machines.A = { };
         roles.agent.machines.B.settings.answer = 42;
         roles.agent.machines.C = { };
@@ -146,8 +146,8 @@ let
   strictArgs = (probes isolated.nixosConfigurations.A).strict.server;
 
   limited = roles: {
-    services.limited = {
-      module = services + "/limited.nix";
+    instances.limited = {
+      service = services + "/limited.nix";
       inherit roles;
     };
   };
@@ -160,7 +160,7 @@ let
   ];
 in
 {
-  services-membership =
+  instances-membership =
     assert
       lib.mapAttrs (_: lib.mapAttrs (_: lib.attrNames)) memberProbes == {
         web1.membership = [
@@ -195,9 +195,9 @@ in
       };
     assert memberProbes.web1.membership.agent.instanceName == "membership";
     assert members.flops.data.machines ? web2;
-    pass "services-membership" [ ];
+    pass "instances-membership" [ ];
 
-  services-settings =
+  instances-settings =
     assert
       (settingsOf layered.nixosConfigurations.web1) == {
         replace = {
@@ -237,9 +237,9 @@ in
         labels.env = "prod";
         port = 80;
       };
-    pass "services-settings" [ ];
+    pass "instances-settings" [ ];
 
-  services-arguments =
+  instances-arguments =
     assert evaluates strictArgs;
     assert
       lib.attrNames strictArgs == [
@@ -265,163 +265,163 @@ in
     assert strictArgs.roles.agent.machines.B.settings == { answer = 42; };
     assert !evaluates (probes isolated.nixosConfigurations.C);
     assert !evaluates isolated.nixosConfigurations.B.config.system.build.toplevel.drvPath;
-    pass "services-arguments" [
-      (evalError "services-arguments-guard" "agent perInstance forced" ''
+    pass "instances-arguments" [
+      (evalError "instances-arguments-guard" "agent perInstance forced" ''
         {
           machines.C = {
             class = "nixos";
             system = "x86_64-linux";
-            modules = [ ${../fixtures/fleet}/nixos.nix ];
+            modules = [ ${../fixtures/inventory}/nixos.nix ];
           };
-          services.strict = {
-            module = ${services}/strict.nix;
+          instances.strict = {
+            service = ${services}/strict.nix;
             roles.agent.machines.C = { };
           };
         }
       '' "nixosConfigurations.C.config.probe")
     ];
 
-  services-constraints =
-    assert evaluates (fleet [ (limited { server.machines.web1 = { }; }) ]).flops.data;
-    assert !evaluates (fleet [ (limited { server.tags = [ "server" ]; }) ]).flops.data;
-    assert !evaluates (fleet [ (limited { agent.machines.web1 = { }; }) ]).flops.data;
+  instances-constraints =
+    assert evaluates (inventory [ (limited { server.machines.web1 = { }; }) ]).flops.data;
+    assert !evaluates (inventory [ (limited { server.tags = [ "server" ]; }) ]).flops.data;
+    assert !evaluates (inventory [ (limited { agent.machines.web1 = { }; }) ]).flops.data;
     assert
       !evaluates
-        (fleet [
+        (inventory [
           {
-            services.a = {
-              module = services + "/unlimited.nix";
+            instances.a = {
+              service = services + "/unlimited.nix";
               roles.server.machines.web1 = { };
             };
-            services.b = {
-              module = services + "/limited.nix";
+            instances.b = {
+              service = services + "/limited.nix";
               roles.server.machines.web1 = { };
             };
           }
         ]).flops.data;
-    pass "services-constraints" (
-      rejected "services-max"
+    pass "instances-constraints" (
+      rejected "instances-max"
         "flops: service instance limited: role server has 2 machines, but service limited allows at most 1"
         ''
           {
-            services.limited = {
-              module = ${services}/limited.nix;
+            instances.limited = {
+              service = ${services}/limited.nix;
               roles.server.tags = [ "server" ];
             };
           }
         ''
       ++
-        rejected "services-min"
+        rejected "instances-min"
           "flops: service instance limited: role server has 0 machines, but service limited needs at least 1"
           ''
             {
-              services.limited = {
-                module = ${services}/limited.nix;
+              instances.limited = {
+                service = ${services}/limited.nix;
                 roles.agent.machines.web1 = { };
               };
             }
           ''
       ++
-        rejected "services-max-instances" "flops: service limited has 2 instances, but allows at most 1"
+        rejected "instances-max-instances" "flops: service limited has 2 instances, but allows at most 1"
           ''
             {
-              services.one = {
-                module = ${services}/limited.nix;
+              instances.one = {
+                service = ${services}/limited.nix;
                 roles.server.machines.web1 = { };
               };
-              services.two = {
-                module = ${services}/limited.nix;
+              instances.two = {
+                service = ${services}/limited.nix;
                 roles.server.machines.web1 = { };
               };
             }
           ''
     );
 
-  services-declaration = pass "services-declaration" (
-    rejected "services-undeclared-machine"
+  instances-declaration = pass "instances-declaration" (
+    rejected "instances-undeclared-machine"
       "flops: service instance probe: role server names undeclared machine web9"
       ''
         {
-          services.probe = {
-            module = ${services}/probe.nix;
+          instances.probe = {
+            service = ${services}/probe.nix;
             roles.server.machines.web9 = { };
           };
         }
       ''
     ++
-      rejected "services-undeclared-exclude"
+      rejected "instances-undeclared-exclude"
         "flops: service instance probe: role server names undeclared machine web9"
         ''
           {
-            services.probe = {
-              module = ${services}/probe.nix;
+            instances.probe = {
+              service = ${services}/probe.nix;
               roles.server.exclude = [ "web9" ];
             };
           }
         ''
     ++
-      rejected "services-undeclared-tag"
+      rejected "instances-undeclared-tag"
         "flops: service instance probe: role server selects undeclared tag missing"
         ''
           {
-            services.probe = {
-              module = ${services}/probe.nix;
+            instances.probe = {
+              service = ${services}/probe.nix;
               roles.server.tags = [ "missing" ];
             };
           }
         ''
     ++
-      rejected "services-undeclared-role"
+      rejected "instances-undeclared-role"
         "flops: service instance probe: role client is not a role of service probe"
         ''
           {
-            services.probe = {
-              module = ${services}/probe.nix;
+            instances.probe = {
+              service = ${services}/probe.nix;
               roles.client.machines.web1 = { };
             };
           }
         ''
   );
 
-  services-class =
+  instances-class =
     assert evaluates
-      (fleet [
+      (inventory [
         {
-          services.x = {
-            module = services + "/arguments.nix";
+          instances.x = {
+            service = services + "/arguments.nix";
             roles.server.machines.web1 = { };
           };
         }
       ]).flops.data;
-    pass "services-class" (
-      rejected "services-classless"
+    pass "instances-class" (
+      rejected "instances-classless"
         "flops: service instance x: the service module does not declare _class = \"flops.service\""
         ''
           {
-            services.x = {
-              module = ${services}/classless.nix;
+            instances.x = {
+              service = ${services}/classless.nix;
               roles.server.machines.web1 = { };
             };
           }
         ''
       ++
-        rejected "services-classless-function"
+        rejected "instances-classless-function"
           "flops: service instance x: the service module does not declare _class = \"flops.service\""
           ''
             {
-              services.x = {
-                module = ${services}/classless-function.nix;
+              instances.x = {
+                service = ${services}/classless-function.nix;
                 roles.server.machines.web1 = { };
               };
             }
           ''
       ++
-        rejected "services-nixos-class"
+        rejected "instances-nixos-class"
           "flops: service instance x: the service module has _class = \"nixos\", not \"flops.service\""
           ''
             {
-              services.x = {
-                module = ${services}/nixos-class.nix;
+              instances.x = {
+                service = ${services}/nixos-class.nix;
                 roles.server.machines.web1 = { };
               };
             }

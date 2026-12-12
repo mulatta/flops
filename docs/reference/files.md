@@ -29,7 +29,7 @@ which ends in `-dirty`.
 ```
 
 The file is absent when the evaluation had no commit, for example from a
-`path:` reference. The value comes from `flops.revision`, which the fleet sets
+`path:` reference. The value comes from `flops.revision`, which the inventory sets
 from the flake it evaluates. See
 [design](../design.md#a-system-path-is-determined-by-its-source-and-its-commit).
 

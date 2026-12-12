@@ -21,7 +21,7 @@ in
           type = types.nullOr types.ints.unsigned;
           default = null;
           example = 1;
-          description = "The largest number of instances of this service in one fleet.";
+          description = "The largest number of instances of this service in one inventory.";
         };
         roles = mkOption {
           default = { };

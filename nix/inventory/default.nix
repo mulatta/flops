@@ -1,9 +1,9 @@
 { lib }:
 { inputs, modules }:
 let
-  fleet =
+  inventory =
     (lib.evalModules {
-      class = "flops.fleet";
+      class = "flops.inventory";
       specialArgs = { inherit inputs; };
       modules = [ ./options.nix ] ++ modules;
     }).config;
@@ -24,12 +24,12 @@ let
   };
 
   specialArgs =
-    fleet.specialArgs
+    inventory.specialArgs
     // {
       inherit self;
     }
-    // lib.optionalAttrs (fleet.specialArgs ? inputs) {
-      inputs = fleet.specialArgs.inputs // {
+    // lib.optionalAttrs (inventory.specialArgs ? inputs) {
+      inputs = inventory.specialArgs.inputs // {
         inherit self;
       };
     };
@@ -47,15 +47,15 @@ let
   machines = lib.mapAttrs (_: machine: {
     inherit (machine) class system tags;
     facts = factsOf machine;
-  }) fleet.machines;
+  }) inventory.machines;
 
-  tags = import ./membership.nix { inherit lib; } fleet;
+  tags = import ./membership.nix { inherit lib; } inventory;
 
-  services = import ./services.nix { inherit lib; } { inherit fleet tags; };
+  instances = import ./instances.nix { inherit lib; } { inherit inventory tags; };
 
   checkedDeclaration = builtins.deepSeq [
     tags
-    (lib.mapAttrs (_: machine: machine.tags) fleet.machines)
+    (lib.mapAttrs (_: machine: machine.tags) inventory.machines)
   ] { };
 
   machineModule = name: machine: {
@@ -68,14 +68,14 @@ let
       }
       .${machine.class}
     ]
-    ++ services.modules name machine;
+    ++ instances.modules name machine;
     options.flops.machine = lib.mkOption {
       type = lib.types.str;
       internal = true;
-      description = "The fleet machine whose module this configuration imports.";
+      description = "The name of the machine whose module this configuration imports.";
     };
     config = {
-      _module.args.fleet = {
+      _module.args.inventory = {
         machine = name;
         inherit machines;
       };
@@ -88,12 +88,12 @@ let
   };
 
   systemFunctions = {
-    nixos = fleet.nixpkgs.lib.nixosSystem;
+    nixos = inventory.nixpkgs.lib.nixosSystem;
     darwin =
-      if fleet.nix-darwin == null then
-        throw "flops: a machine has class darwin, so the fleet needs nix-darwin"
+      if inventory.nix-darwin == null then
+        throw "flops: a machine has class darwin, so the inventory needs nix-darwin"
       else
-        fleet.nix-darwin.lib.darwinSystem;
+        inventory.nix-darwin.lib.darwinSystem;
   };
 
   configurations =
@@ -107,15 +107,15 @@ let
           { nixpkgs.hostPlatform = lib.mkDefault machine.system; }
         ];
       }
-    ) (lib.filterAttrs (_: machine: machine.class == class && !machine.external) fleet.machines);
+    ) (lib.filterAttrs (_: machine: machine.class == class && !machine.external) inventory.machines);
 
-  unused = lib.attrNames (lib.filterAttrs (tag: _: tags.${tag}.machines == [ ]) fleet.tags);
+  unused = lib.attrNames (lib.filterAttrs (tag: _: tags.${tag}.machines == [ ]) inventory.tags);
 in
 {
   nixosConfigurations = configurations "nixos";
   darwinConfigurations = configurations "darwin";
   flops = {
-    data = builtins.seq services.check (
+    data = builtins.seq instances.check (
       lib.warnIf (unused != [ ])
         "flops: declared tags that no machine has: ${lib.concatStringsSep ", " unused}"
         {
@@ -130,15 +130,15 @@ in
               confirmTimeout
               ;
             facts = factsOf machine;
-          }) fleet.machines;
+          }) inventory.machines;
           inherit tags;
         }
     );
     externalModules = lib.mapAttrs machineModule (
-      lib.filterAttrs (_: machine: machine.external) fleet.machines
+      lib.filterAttrs (_: machine: machine.external) inventory.machines
     );
     checks = import ./checks.nix {
-      inherit lib fleet;
+      inherit lib inventory;
       inherit (inputs) self;
     };
   };

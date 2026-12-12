@@ -1,8 +1,8 @@
 mod cli;
 mod compare;
 mod eval;
-mod fleet;
 mod help;
+mod inventory;
 mod listener;
 
 mod machine;
@@ -18,7 +18,7 @@ use std::process::ExitCode;
 use cli::{Command, Target};
 use compare::{Model, Verdict};
 use eval::{Flake, Iets, Source};
-use fleet::{Class, Fleet, Machine};
+use inventory::{Class, Inventory, Machine};
 use machine::Observation;
 use output::{
     DiffResult, Difference, Error, Evidence, MachineDiff, MachinePlan, MachineStatus, PlanResult,
@@ -50,9 +50,9 @@ fn main() -> ExitCode {
         Command::Help => Ok(Report::Help),
         Command::Version => Ok(Report::Version),
         Command::Machines => Flake::open(&args.flake).and_then(|flake| {
-            let fleet = fleet(&iets, &flake.resolve(&Ref::WorkTree)?)?;
+            let inventory = inventory(&iets, &flake.resolve(&Ref::WorkTree)?)?;
             Ok(Report::Machines(output::Machines {
-                machines: fleet
+                machines: inventory
                     .machines
                     .into_iter()
                     .map(|(name, machine)| output::NamedMachine { name, machine })
@@ -64,9 +64,10 @@ fn main() -> ExitCode {
         }
         Command::Show { target } | Command::Generations { target } => Flake::open(&args.flake)
             .and_then(|flake| {
-                let fleet = fleet(&iets, &flake.resolve(&Ref::WorkTree)?)?;
-                let host = target.one(&fleet)?;
-                let observation = machine::observe(&host, &fleet.machines[&host], iets.verbose)?;
+                let inventory = inventory(&iets, &flake.resolve(&Ref::WorkTree)?)?;
+                let host = target.one(&inventory)?;
+                let observation =
+                    machine::observe(&host, &inventory.machines[&host], iets.verbose)?;
                 Ok(match args.command {
                     Command::Generations { .. } => {
                         Report::Generations(output::Generations::new(observation))
@@ -149,16 +150,16 @@ struct System {
     evidence: Evidence,
 }
 
-fn fleet(iets: &Iets, source: &Source) -> Result<Fleet, Error> {
+fn inventory(iets: &Iets, source: &Source) -> Result<Inventory, Error> {
     iets.eval(&source.installable(&["flops".into(), "data".into()]))
 }
 
 fn declared(iets: &Iets, source: &Source, host: &str) -> Result<Machine, Error> {
-    let mut fleet = fleet(iets, source)?;
-    fleet.machines.remove(host).ok_or_else(|| {
+    let mut inventory = inventory(iets, source)?;
+    inventory.machines.remove(host).ok_or_else(|| {
         let reference = &source.reference;
         Error::usage(format!(
-            "the fleet at {reference} declares no machine '{host}'"
+            "the inventory at {reference} declares no machine '{host}'"
         ))
     })
 }
@@ -279,7 +280,7 @@ fn diff(
     let to = Side::new(flake, to)?;
     let mut machines = Vec::new();
     if let (Side::Tree(a), Side::Tree(b)) = (&from, &to) {
-        let (old, new) = (fleet(iets, a)?, fleet(iets, b)?);
+        let (old, new) = (inventory(iets, a)?, inventory(iets, b)?);
         let names = target.resolve(&[&old, &new])?;
         let (left, right): (Vec<_>, Vec<_>) = names
             .iter()
@@ -304,9 +305,9 @@ fn diff(
             machines.push(MachineDiff { name, difference });
         }
     } else {
-        let fleet = fleet(iets, &flake.resolve(&Ref::WorkTree)?)?;
-        for name in target.resolve(&[&fleet])? {
-            let machine = &fleet.machines[&name];
+        let inventory = inventory(iets, &flake.resolve(&Ref::WorkTree)?)?;
+        for name in target.resolve(&[&inventory])? {
+            let machine = &inventory.machines[&name];
             let observation = (from.on_machine() || to.on_machine())
                 .then(|| machine::observe(&name, machine, iets.verbose))
                 .transpose()?;
@@ -350,8 +351,8 @@ fn compare_systems(iets: &Iets, from: System, to: System) -> Result<Difference, 
 }
 
 fn status(flake: &Flake, iets: &Iets, target: &Target) -> Result<Report, Error> {
-    let fleet = fleet(iets, &flake.resolve(&Ref::WorkTree)?)?;
-    let names = target.resolve(&[&fleet])?;
+    let inventory = inventory(iets, &flake.resolve(&Ref::WorkTree)?)?;
+    let names = target.resolve(&[&inventory])?;
     let checkout = flake.checkout();
     let reference = checkout.and_then(position::reference);
     let position = |observation: &Observation| {
@@ -366,7 +367,7 @@ fn status(flake: &Flake, iets: &Iets, target: &Target) -> Result<Report, Error> 
         let reads: Vec<_> = names
             .iter()
             .map(|name| {
-                let machine = &fleet.machines[name];
+                let machine = &inventory.machines[name];
                 let read = scope.spawn(move || machine::observe(name, machine, verbose));
                 (name, machine, read)
             })
@@ -395,11 +396,11 @@ fn plan(
     mode: Mode,
     file: Option<&std::path::Path>,
 ) -> Result<Report, Error> {
-    let fleet = fleet(iets, &flake.resolve(&Ref::WorkTree)?)?;
-    let names = target.resolve(&[&fleet])?;
+    let inventory = inventory(iets, &flake.resolve(&Ref::WorkTree)?)?;
+    let names = target.resolve(&[&inventory])?;
     if let Some(name) = names
         .iter()
-        .find(|name| fleet.machines[*name].class == Class::Darwin)
+        .find(|name| inventory.machines[*name].class == Class::Darwin)
     {
         return Err(Error::flops(
             "unsupported-platform",
@@ -413,7 +414,7 @@ fn plan(
     };
     let mut machines = std::collections::BTreeMap::new();
     for name in names {
-        let machine = &fleet.machines[&name];
+        let machine = &inventory.machines[&name];
         let observation = machine::observe(&name, machine, iets.verbose)?;
         let local = Host {
             machine,

@@ -94,7 +94,7 @@ in
       type = lib.types.nullOr (lib.types.strMatching "[0-9a-f]+(-dirty)?");
       default = if cfg.flake == null then null else cfg.flake.rev or cfg.flake.dirtyRev or null;
       defaultText = lib.literalExpression "config.flops.flake.rev or config.flops.flake.dirtyRev or null";
-      description = "The commit that the system is built from, written to `$out/flops/revision`. A fleet sets it for the machines it declares. While it is `null`, the file is absent.";
+      description = "The commit that the system is built from, written to `$out/flops/revision`. An inventory sets it for the machines it declares. While it is `null`, the file is absent.";
     };
     inputs.enable = lib.mkOption {
       type = lib.types.bool;

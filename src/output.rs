@@ -8,7 +8,7 @@ use Evidence::{Computed, Observed};
 
 use crate::compare::{Condition, ModelDiff};
 use crate::eval::Source as System;
-use crate::fleet::{Class, Machine};
+use crate::inventory::{Class, Machine};
 use crate::listener::Listener;
 use crate::machine::{Generation, Link, Observation};
 use crate::plan::{Bindings, Mode, Prediction};
@@ -981,7 +981,7 @@ mod tests {
         MachineStatus::new(name, &declared(class), Ok(observation), |_| position)
     }
 
-    fn fleet() -> StatusResult {
+    fn inventory() -> StatusResult {
         let (old, side) = ("3f9a1c2".repeat(6), "c41d9e0".repeat(6));
         let unknown = Place::Unknown {
             reason: "no-revision".into(),
@@ -1044,7 +1044,7 @@ mod tests {
             color: false,
             now: NOW,
         };
-        let text = Report::Status(fleet()).text(&style);
+        let text = Report::Status(inventory()).text(&style);
         assert_eq!(
             text,
             "\
@@ -1068,7 +1068,7 @@ mod tests {
             color: true,
             now: NOW,
         };
-        let text = Report::Status(fleet()).text(&style);
+        let text = Report::Status(inventory()).text(&style);
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines[3].contains("\x1b[32m●\x1b[0m"), "{}", lines[3]);
         assert!(lines[4].contains("\x1b[33m●\x1b[0m"), "{}", lines[4]);

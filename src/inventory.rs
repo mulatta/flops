@@ -7,7 +7,7 @@ use crate::output::Error;
 use crate::reference::Selector;
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-pub struct Fleet {
+pub struct Inventory {
     pub machines: BTreeMap<String, Machine>,
     pub tags: BTreeMap<String, Tag>,
 }
@@ -37,10 +37,10 @@ pub struct Tag {
 }
 
 impl Target {
-    pub fn resolve(&self, fleets: &[&Fleet]) -> Result<BTreeSet<String>, Error> {
+    pub fn resolve(&self, inventories: &[&Inventory]) -> Result<BTreeSet<String>, Error> {
         match self {
-            Target::All => select(fleets, &[]),
-            Target::Hosts(selectors) => select(fleets, selectors),
+            Target::All => select(inventories, &[]),
+            Target::Hosts(selectors) => select(inventories, selectors),
             Target::Here => {
                 let output = std::process::Command::new("uname")
                     .arg("-n")
@@ -54,12 +54,12 @@ impl Target {
                 let name = String::from_utf8_lossy(&output.stdout)
                     .trim_end()
                     .to_string();
-                if !fleets
+                if !inventories
                     .iter()
-                    .any(|fleet| fleet.machines.contains_key(&name))
+                    .any(|inventory| inventory.machines.contains_key(&name))
                 {
                     return Err(Error::usage(format!(
-                        "no fleet machine matches hostname '{name}'; specify HOST or use --all for fleet commands"
+                        "no machine in the inventory matches hostname '{name}'. Specify HOST or use --all with status, diff, or plan"
                     )));
                 }
                 Ok(BTreeSet::from([name]))
@@ -67,8 +67,8 @@ impl Target {
         }
     }
 
-    pub fn one(&self, fleet: &Fleet) -> Result<String, Error> {
-        let mut names = self.resolve(&[fleet])?;
+    pub fn one(&self, inventory: &Inventory) -> Result<String, Error> {
+        let mut names = self.resolve(&[inventory])?;
         if names.len() != 1 {
             return Err(Error::usage("select exactly one machine"));
         }
@@ -76,31 +76,39 @@ impl Target {
     }
 }
 
-pub fn select(fleets: &[&Fleet], selectors: &[Selector]) -> Result<BTreeSet<String>, Error> {
+pub fn select(
+    inventories: &[&Inventory],
+    selectors: &[Selector],
+) -> Result<BTreeSet<String>, Error> {
     if selectors.is_empty() {
-        return Ok(fleets
+        return Ok(inventories
             .iter()
-            .flat_map(|fleet| fleet.machines.keys().cloned())
+            .flat_map(|inventory| inventory.machines.keys().cloned())
             .collect());
     }
     let mut selected = BTreeSet::new();
     for selector in selectors {
         match selector {
             Selector::Machine(name) => {
-                if !fleets.iter().any(|fleet| fleet.machines.contains_key(name)) {
+                if !inventories
+                    .iter()
+                    .any(|inventory| inventory.machines.contains_key(name))
+                {
                     return Err(Error::usage(format!(
-                        "the fleet declares no machine '{name}'"
+                        "the inventory declares no machine '{name}'"
                     )));
                 }
                 selected.insert(name.clone());
             }
             Selector::Tag(tag) => {
-                let tags: Vec<&Tag> = fleets
+                let tags: Vec<&Tag> = inventories
                     .iter()
-                    .filter_map(|fleet| fleet.tags.get(tag))
+                    .filter_map(|inventory| inventory.tags.get(tag))
                     .collect();
                 if tags.is_empty() {
-                    return Err(Error::usage(format!("the fleet declares no tag '@{tag}'")));
+                    return Err(Error::usage(format!(
+                        "the inventory declares no tag '@{tag}'"
+                    )));
                 }
                 selected.extend(tags.iter().flat_map(|t| t.machines.iter().cloned()));
             }
@@ -113,12 +121,12 @@ pub fn select(fleets: &[&Fleet], selectors: &[Selector]) -> Result<BTreeSet<Stri
 mod tests {
     use super::*;
 
-    fn fleet(json: &str) -> Fleet {
+    fn inventory(json: &str) -> Inventory {
         serde_json::from_str(json).unwrap()
     }
 
-    fn a() -> Fleet {
-        fleet(
+    fn a() -> Inventory {
+        inventory(
             r#"{
               "machines": {
                 "web1": { "attrPath": ["nixosConfigurations", "web1"], "class": "nixos" },
@@ -132,8 +140,8 @@ mod tests {
         )
     }
 
-    fn b() -> Fleet {
-        fleet(
+    fn b() -> Inventory {
+        inventory(
             r#"{
               "machines": {
                 "web2": { "attrPath": ["nixosConfigurations", "web2"], "class": "nixos" }
@@ -152,7 +160,7 @@ mod tests {
     }
 
     #[test]
-    fn no_selector_selects_every_machine_of_every_fleet() {
+    fn no_selector_selects_every_machine_of_every_inventory() {
         assert_eq!(
             select(&[&a(), &b()], &[]),
             Ok(names(&["laptop", "web1", "web2"]))
@@ -160,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tag_selects_its_machines_in_each_fleet() {
+    fn a_tag_selects_its_machines_in_each_inventory() {
         let selectors = [Selector::Tag("server".into())];
         assert_eq!(
             select(&[&a(), &b()], &selectors),
@@ -169,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tag_one_fleet_declares_is_known() {
+    fn a_tag_one_inventory_declares_is_known() {
         let selectors = [Selector::Tag("db".into())];
         assert_eq!(select(&[&a(), &b()], &selectors), Ok(names(&[])));
     }

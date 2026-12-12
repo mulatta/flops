@@ -4,7 +4,7 @@ use std::process::{Command, Output, Stdio};
 
 use serde::Serialize;
 
-use crate::fleet::{Class, Machine};
+use crate::inventory::{Class, Machine};
 use crate::listener::{self, Listener};
 use crate::output::Error;
 

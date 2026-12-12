@@ -6,7 +6,7 @@
 }:
 let
   inherit (lib) types mkOption;
-  fleet = config;
+  inventory = config;
 in
 {
   options = {
@@ -19,10 +19,13 @@ in
 
     machines = mkOption {
       default = { };
-      description = "The machines of the fleet, keyed by machine name.";
+      description = "The machines of the inventory, keyed by machine name.";
       type = types.attrsOf (
         types.submodule (
           { name, config, ... }:
+          let
+            systemClass = if lib.hasSuffix "-darwin" config.system then "darwin" else "nixos";
+          in
           {
             options = {
               class = mkOption {
@@ -30,7 +33,15 @@ in
                   "nixos"
                   "darwin"
                 ];
-                description = "The platform.";
+                default = systemClass;
+                defaultText = lib.literalMD "`darwin` for `*-darwin` systems, `nixos` otherwise";
+                apply =
+                  class:
+                  if class == systemClass then
+                    class
+                  else
+                    throw "flops: machine ${name} has class ${class}, but system ${config.system} requires ${systemClass}";
+                description = "The machine class. An explicit value must match `system`.";
               };
               system = mkOption {
                 type = types.str;
@@ -55,7 +66,7 @@ in
               };
               confirmTimeout = mkOption {
                 type = types.ints.positive;
-                default = fleet.confirmTimeout;
+                default = inventory.confirmTimeout;
                 defaultText = lib.literalExpression "confirmTimeout";
                 description = "Seconds that `flops apply` waits for confirmation on this machine.";
               };
@@ -83,13 +94,13 @@ in
       );
     };
 
-    services = mkOption {
+    instances = mkOption {
       default = { };
       description = "Service instances, keyed by instance name.";
       type = types.attrsOf (
         types.submodule {
           options = {
-            module = mkOption {
+            service = mkOption {
               type = types.raw;
               example = lib.literalExpression "./services/monitoring";
               description = "The service module, a path or a module of class `flops.service`.";

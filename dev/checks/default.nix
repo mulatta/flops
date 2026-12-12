@@ -137,7 +137,7 @@ in
   darwin = darwinWith "a";
   source = source "a";
 }
-// import ./fleet.nix {
+// import ./inventory.nix {
   inherit
     pkgs
     lib
@@ -146,7 +146,7 @@ in
     ;
   inherit (dev) nix-darwin flake-parts clan-core;
 }
-// import ./services.nix {
+// import ./instances.nix {
   inherit
     pkgs
     lib

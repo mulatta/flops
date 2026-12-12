@@ -60,7 +60,7 @@ pub const COMMANDS: &[Entry] = &[
     Entry {
         name: "machines",
         usage: "machines",
-        summary: "list the machines declared by the fleet",
+        summary: "list the machines in the inventory",
         effects: &[EvaluateFlake],
     },
     Entry {
@@ -136,7 +136,7 @@ const SYNOPSIS: &str =
 
 const OPTIONS: &str = "\
 options:
-  --flake PATH  the flake that declares the fleet (default: .)
+  --flake PATH  the flake that declares the inventory (default: .)
   --impure      evaluate without pure mode, for inputs outside the flake
   --eval-batch N
                 evaluate N machines per iets process (default: 6; 0: one per value)

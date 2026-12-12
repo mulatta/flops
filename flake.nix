@@ -49,8 +49,8 @@
     {
       inherit packages devShells formatter;
 
-      lib.fleet = import ./nix/fleet { inherit lib; };
-      flakeModules.default = ./nix/fleet/flake-module.nix;
+      lib.inventory = import ./nix/inventory { inherit lib; };
+      flakeModules.default = ./nix/inventory/flake-module.nix;
       nixosModules.default = ./nix/module/nixos.nix;
       darwinModules.default = ./nix/module/darwin.nix;
 
