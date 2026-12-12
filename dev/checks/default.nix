@@ -63,7 +63,6 @@ let
 in
 {
   spec-collect = import ./spec-collect.nix { inherit pkgs; };
-  spec-eval = import ./spec.nix { inherit pkgs; };
 
   source-only = import ./source-only.nix {
     inherit pkgs;
@@ -127,6 +126,7 @@ in
     inherit darwin;
   };
 }
+// import ./spec.nix { inherit pkgs; }
 // import ./model.nix {
   inherit
     pkgs
