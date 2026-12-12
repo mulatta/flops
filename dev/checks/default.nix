@@ -62,6 +62,8 @@ let
     };
 in
 {
+  spec-eval = import ./spec.nix { inherit pkgs; };
+
   source-only = import ./source-only.nix {
     inherit pkgs;
     iets = flops.inputs.iets.packages.${system}.default;
