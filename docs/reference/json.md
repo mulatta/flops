@@ -204,7 +204,7 @@ table, so the two always list the same commands.
     }
   ],
   "effects": [
-    { "name": "evaluate-flake", "meaning": "evaluates the checkout's flake with iets on this workstation; …" },
+    { "name": "evaluate-flake", "meaning": "evaluates the checkout's flake with iets on this workstation. …" },
     { "name": "observe-target", "meaning": "reads the machine over SSH at its targetHost, even when the machine runs flops. The default login is root" }
   ],
   "exitCodes": [
@@ -224,7 +224,7 @@ table, so the two always list the same commands.
 
 | Effect | Meaning | Commands |
 |---|---|---|
-| `evaluate-flake` | Evaluates the checkout's flake with `iets` on this workstation. Import-from-derivation may build, and the `iets` cache under `XDG_CACHE_HOME` gets the flake inputs and the results. | `machines`, `status`, `show`, `generations`, `diff`, `plan` |
+| `evaluate-flake` | Evaluates the checkout's flake with `iets` on this workstation. flops disables import from derivation. `iets` caches inputs and results under `XDG_CACHE_HOME`. | `machines`, `status`, `show`, `generations`, `diff`, `plan` |
 | `write-local-store` | Adds paths to this workstation's Nix store: the `.drv` files of a batch evaluation (`--eval-batch`) with their inputs, and a target's flake source that `nix copy --from` copies from it | `diff`, `plan` |
 | `observe-target` | Reads the machine over SSH at its `targetHost`, even when the machine runs flops. See [Reading a machine](cli.md#reading-a-machine). | `status`, `show`, `generations`, `diff`, `plan` |
 | `run-target-code-as-root` | Puts the target system into the target's store and runs that system's code, `switch-to-configuration dry-activate`, as root. flops does not bound what that code writes. It requests no switch, no profile change, and no GC root. | `plan` |

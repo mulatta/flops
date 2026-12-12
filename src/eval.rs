@@ -247,6 +247,7 @@ struct Extra {
 impl Iets {
     fn run(&self, args: &[&str]) -> Result<Output, Error> {
         let mut args = args.to_vec();
+        args.splice(1..1, ["--option", "allow-import-from-derivation", "false"]);
         if self.impure {
             args.insert(1, "--impure");
         }
@@ -556,9 +557,8 @@ mod tests {
     #[test]
     fn a_nix_string_reads_back_as_the_text_it_quotes() {
         let text = "a \"quote\", a \\ backslash, ${interpolation}, $${x},\na newline";
-        let output = Command::new("iets")
-            .args(["eval", "--json", "-E", &nix_string(text)])
-            .output()
+        let output = iets()
+            .run(&["eval", "--json", "-E", &nix_string(text)])
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         let read: String = serde_json::from_slice(&output.stdout).unwrap();

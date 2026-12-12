@@ -10,6 +10,10 @@ flops [--flake PATH] [--impure] [--eval-batch N] [--json] [-v] COMMAND [ARGS]
 The CLI reads the inventory from `flops.data` in the flake. It evaluates a
 machine's configuration at the machine's `attrPath`.
 
+flops passes `--option allow-import-from-derivation false` to every `iets`
+command so evaluation never starts a build. flops does not support flakes
+that require import from derivation (IFD), even with `--impure`.
+
 ## Global options
 
 | Option | Default | Effect |

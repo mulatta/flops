@@ -20,7 +20,7 @@ struct Defined {
 const EFFECTS: &[Defined] = &[
     Defined {
         name: EvaluateFlake,
-        meaning: "evaluates the checkout's flake with iets on this workstation; import-from-derivation may build, and the iets cache under XDG_CACHE_HOME gets inputs and results",
+        meaning: "evaluates the checkout's flake with iets on this workstation. flops disables import from derivation. iets caches inputs and results under XDG_CACHE_HOME",
     },
     Defined {
         name: WriteLocalStore,

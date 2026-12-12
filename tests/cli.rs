@@ -291,6 +291,35 @@ fn impure_lets_the_inventory_read_a_path_outside_the_flake() {
 }
 
 #[test]
+fn machines_rejects_import_from_derivation_even_with_impure() {
+    let repo = Repo::new("ifd");
+    repo.commit(&[(
+        "flake.nix",
+        r#"{
+  outputs = _: {
+    flops.data = import (derivation {
+      name = "inventory.nix";
+      system = "x86_64-linux";
+      builder = "/bin/false";
+    });
+  };
+}"#,
+    )]);
+    for args in [&["machines"][..], &["--impure", "machines"]] {
+        let (code, value) = repo.json(args);
+        assert_eq!(code, 2, "{value}");
+        assert_eq!(value["error"]["source"], "iets", "{value}");
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("'allow-import-from-derivation' is disabled"),
+            "{value}"
+        );
+    }
+}
+
+#[test]
 fn diff_text_has_one_row_per_change() {
     let repo = Repo::new("text");
     let first = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
@@ -552,6 +581,13 @@ fn two_revisions(repo: &Repo, last: &[String]) -> (String, String) {
 #[test]
 fn a_batch_that_fails_falls_back_to_one_process_per_value() {
     let repo = Repo::new("batch");
+    repo.stub(
+        "iets",
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> "$(dirname "$0")/../iets.args"
+PATH="${PATH#*:}" exec iets "$@"
+"#,
+    );
     let (first, last) = two_revisions(
         &repo,
         &[
@@ -565,6 +601,19 @@ fn a_batch_that_fails_falls_back_to_one_process_per_value() {
         &["diff", "--all", "--from", &first, "--to", &last],
     );
     assert_eq!(runs(&batched.stderr, "eval-jobs").len(), 1);
+    assert!(
+        runs(&batched.stderr, "eval")
+            .iter()
+            .any(|call| call.contains(".toplevel.outPath"))
+    );
+    let calls = repo.recorded("iets");
+    assert!(calls.lines().any(|call| call.starts_with("diff ")));
+    for call in calls.lines() {
+        assert!(
+            call.contains(" --option allow-import-from-derivation false "),
+            "{call}"
+        );
+    }
     let value: Value = serde_json::from_slice(&batched.stdout).unwrap();
     assert_eq!(value["machines"][0]["change"], "changed");
 }
