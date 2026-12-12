@@ -59,12 +59,17 @@ pkgs.testers.runNixOSTest {
         fi
       '';
 
+      system.preSwitchChecks.failAll = ''
+        test ! -e /var/lib/fail-switch
+      '';
+
       system.build.changed =
         (extendModules {
           modules = [
             {
               systemd.services.hello.preStart = lib.mkForce "";
               systemd.services.hello.script = lib.mkForce "echo 2; exec sleep infinity";
+              system.preSwitchChecks.failAll = lib.mkForce "";
             }
           ];
         }).config.system.build.toplevel;
@@ -140,9 +145,13 @@ pkgs.testers.runNixOSTest {
       assert status == 2 and "needs root" in json.loads(reply)["error"]["message"], (status, reply)
       target.fail("nix-store --check-validity ${changed}")
 
+      switch_lock = "/run/nixos/switch-to-configuration.lock"
+      def hold_switch():
+          target.succeed(f"systemd-run --unit hold-switch ${lib.getExe' pkgs.util-linux "flock"} {switch_lock} ${lib.getExe' pkgs.coreutils "sleep"} 600")
+          target.wait_until_fails(f"flock -n {switch_lock} true", timeout=30)
+
       target.succeed("mkdir -p /run/nixos")
-      target.succeed("systemd-run --unit hold-switch ${lib.getExe' pkgs.util-linux "flock"} /run/nixos/switch-to-configuration.lock ${lib.getExe' pkgs.coreutils "sleep"} 600")
-      target.wait_until_fails("flock -n /run/nixos/switch-to-configuration.lock true", timeout=30)
+      hold_switch()
       status, reply = deployer.execute(cli + "plan target")
       error = json.loads(reply)["error"]
       assert status == 2 and error["code"] == "tool-failed", (status, error)
@@ -210,28 +219,56 @@ pkgs.testers.runNixOSTest {
       start = "systemd-run --collect --quiet --unit trial sh -c " + shlex.quote(
           "echo " + shlex.quote(request) + " | " + worker
       )
-      target.succeed(start)
-      target.wait_until_succeeds("test -s /run/flops/token", timeout=30)
-      target.succeed("test $(readlink /run/current-system) = ${changed}")
+      def start_trial():
+          target.succeed(start)
+          target.wait_until_succeeds("test -s /run/flops/token", timeout=30)
+          target.succeed("test $(readlink /run/current-system) = ${changed}")
+
+      start_trial()
       assert json.loads(target.succeed(worker))["error"] == "locked"
       target.succeed("touch /run/flops/stale")
       target.wait_until_fails("test -e /var/lib/flops/pending", timeout=30)
       check_paths(before, before, before)
 
-      with subtest("a killed worker releases the trial for recovery without a reboot"):
-          original = generations()
-          target.succeed(start)
-          target.wait_until_succeeds("test -s /run/flops/token", timeout=30)
-          target.succeed("test $(readlink /run/current-system) = ${changed}")
-          target.succeed("systemctl kill --signal=KILL trial.service")
-          target.wait_until_fails("test -e /var/lib/flops/pending", timeout=14)
+      def check_recovery(original):
           check_paths(before, before, before)
           check_generation(1)
           assert generations() == original
           target.fail("test -e /run/flops/token")
 
-      target.succeed(start)
-      target.wait_until_succeeds("test -s /run/flops/token", timeout=30)
+      with subtest("recovery finishes if the operator already removed pending"):
+          start_trial()
+          target.succeed("rm /var/lib/flops/pending")
+          target.wait_until_fails("systemctl is-active trial.service", timeout=30)
+          check_paths(before, before, before)
+          target.fail("test -L /nix/var/nix/gcroots/flops/current")
+
+      with subtest("recovery can be retried after the switch lock times out"):
+          original = generations()
+          start_trial()
+          hold_switch()
+          target.succeed("systemctl kill --signal=KILL trial.service")
+          target.wait_until_fails("systemctl is-active 'flops-recover*'", timeout=30)
+          target.succeed("test -s /var/lib/flops/pending && test -L /nix/var/nix/gcroots/flops/current")
+          target.succeed("systemctl stop hold-switch")
+          outcome = json.loads(target.succeed(worker + " recover"))
+          assert outcome["result"] == "rolled-back", outcome
+          assert target.succeed(worker + " recover") == ""
+          check_recovery(original)
+
+      with subtest("recovery waits for the switch lock after the worker dies"):
+          original = generations()
+          start_trial()
+          token = target.succeed("cat /run/flops/token").strip()
+          target.succeed(
+              f"flock {switch_lock} sh -ec 'systemctl kill --signal=KILL trial.service; "
+              f"touch /run/flops/{token}; sleep 3'"
+          )
+          target.wait_until_fails("test -e /var/lib/flops/pending", timeout=14)
+          check_recovery(original)
+          target.fail(f"test -e /run/flops/{token}")
+
+      start_trial()
       target.reboot()
       target.wait_for_unit("multi-user.target")
       target.wait_until_fails("test -e /var/lib/flops/pending", timeout=30)
@@ -245,6 +282,17 @@ pkgs.testers.runNixOSTest {
           assert outcome["result"] == ("confirmed" if status == 0 else "rolled-back"), outcome
           return outcome["verification"]
 
+      def fail_recovery():
+          target.succeed("touch /var/lib/fail-switch /run/fail-boot")
+          status, reply = deployer.execute(cli + "apply target")
+          outcome = json.loads(reply)["machines"][0]
+          assert status == 1 and outcome["result"] == "failed", outcome
+          target.wait_until_fails("systemctl is-active 'flops-recover*'", timeout=30)
+          status, reply = deployer.execute(cli + "apply target")
+          message = json.loads(reply)["machines"][0]["error"]["message"]
+          assert status == 2 and "failed to recover an interrupted trial" in message, reply
+          target.succeed("test -s /var/lib/flops/pending")
+
       invocation = target.succeed("systemctl show -P InvocationID hello.service")
       checked = deploy("apply target --test --to '#12'")
       assert checked["restarts"] == {"hello.service": "match"}, checked
@@ -252,11 +300,34 @@ pkgs.testers.runNixOSTest {
       assert target.succeed("systemctl show -P InvocationID hello.service") != invocation
       target.succeed(before + "/bin/switch-to-configuration test")
 
-      checked = deploy("apply target")
-      assert checked["restarts"] == {"hello.service": "match"}, checked
-      assert checked["result"] == "match", checked
-      check_paths("${changed}", "${changed}", "${changed}")
-      check_generation(2)
+      with subtest("a switch leaves a pending trial for boot recovery"):
+          fail_recovery()
+          target.succeed("rm /var/lib/fail-switch")
+          target.succeed(f"nix-env -p {profile} --set ${changed}")
+          target.succeed("${changed}/bin/switch-to-configuration switch")
+          target.wait_until_fails("systemctl is-active flops-recover.service", timeout=30)
+          target.succeed("test -s /var/lib/flops/pending")
+          check_generation(2)
+          target.reboot()
+          target.wait_for_unit("multi-user.target")
+          target.wait_until_fails("test -e /var/lib/flops/pending", timeout=30)
+          check_paths(before, before, before)
+          check_generation(1)
+          deployer.wait_for_open_port(22, addr="target")
+
+      with subtest("after a fix the first retry recovers and the second deploys"):
+          original = generations()
+          fail_recovery()
+          target.succeed("rm /var/lib/fail-switch")
+          status, reply = deployer.execute(cli + "apply target")
+          message = json.loads(reply)["machines"][0]["error"]["message"]
+          assert status == 2 and "recovered an interrupted trial" in message, reply
+          check_recovery(original)
+          checked = deploy("apply target")
+          assert checked["restarts"] == {"hello.service": "match"}, checked
+          assert checked["result"] == "match", checked
+          check_paths("${changed}", "${changed}", "${changed}")
+          check_generation(2)
 
       with subtest("a failed rollback restores generation 2"):
           target.succeed("touch /run/fail-boot")
@@ -275,6 +346,25 @@ pkgs.testers.runNixOSTest {
           assert status == 2, (status, reply)
           assert "no previous generation" in json.loads(reply)["machines"][0]["error"]["message"], reply
           check_generation(1)
+
+      with subtest("manual repair survives a switch and a reboot"):
+          fail_recovery()
+          target.succeed("rm /var/lib/flops/pending")
+          target.succeed("rm /var/lib/fail-switch")
+          target.succeed(f"nix-env -p {profile} --set ${changed}")
+          target.succeed("${changed}/bin/switch-to-configuration switch")
+          target.succeed("rm /nix/var/nix/gcroots/flops/*")
+          check_paths("${changed}", "${changed}", "${changed}")
+          repaired = target.succeed("readlink " + profile)
+          target.reboot()
+          target.wait_for_unit("multi-user.target")
+          assert target.succeed("readlink " + profile) == repaired
+          check_paths(before, "${changed}", "${changed}")
+          deployer.wait_for_open_port(22, addr="target")
+          deploy("apply target")
+          check_paths("${changed}", "${changed}", "${changed}")
+          deploy("rollback target")
+          check_paths(before, before, before)
 
       target.succeed("touch /run/fail-boot")
       assert deploy("apply target", 1)["result"] == "match"

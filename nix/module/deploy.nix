@@ -40,7 +40,10 @@ in
         "local-fs.target"
         "nix-daemon.socket"
       ];
-      unitConfig.ConditionPathExists = "/var/lib/flops/pending";
+      unitConfig.ConditionPathExists = [
+        "/var/lib/flops/pending"
+        "!/run/nixos/switch-to-configuration.lock"
+      ];
       restartIfChanged = false;
       serviceConfig.ExecStart = "${deploy} recover";
     };

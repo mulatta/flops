@@ -69,7 +69,11 @@ stays enabled.
 A reboot can interrupt any step, including the gap between the profile
 write and the boot entry update. The machine starts the current boot entry
 and loses its lock. A pending trial reserves the machine for recovery.
-The target clears the pending state when the trial or recovery ends.
 Recovery reads the actual paths before each repair. Once reboots stop
 interrupting it, recovery restores `C`, `P`, and `B` or reports all three
 actual paths and a failure. `ReportedPaths` checks the paths at completion.
+
+The target removes the [pending file](../reference/files.md#pending)
+and GC roots only after confirmation or successful recovery. If recovery
+fails, the target keeps both for another attempt. The model does not cover
+that retry.

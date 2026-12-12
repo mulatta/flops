@@ -351,14 +351,36 @@ It can revert a trial even if the CLI loses its SSH connection.
 5. On confirmation, the unit updates the profile and runs
    `switch-to-configuration boot` unless the operator chose `--test`.
    A rollback selects the previous generation without creating one.
-   If the timer expires, the unit restores the original state.
-6. The unit clears the recovery state, reports the result, and releases the lock.
+   If the timer expires, the unit starts recovery.
+6. The unit removes `pending` and the GC roots only if the result is
+   `confirmed` or `rolled-back`. It reports the result and releases the lock.
 
 Activating first and committing after confirmation matters when the machine
 hangs during the wait. A reboot then boots the previous generation, because
 the boot entry still points at it. The target saves the original paths
-in [pending](reference/files.md#pending) before the trial. The recovery
-service restores them after an interruption.
+in [pending](reference/files.md#pending) before the trial.
+
+If the worker dies, a separate recovery unit takes the deployment lock.
+The worker's `switch-to-configuration` process may still hold the NixOS
+switch lock and change the system. Each recovery attempt waits up to
+10 seconds for that lock to become available before checking what needs
+repair. A timeout or a failed repair leaves `pending` and the GC roots
+in place.
+
+If recovery fails, fix the cause on the target and rerun `apply` or
+`rollback`. The target retries recovery first and skips the new deployment.
+After recovery succeeds, rerun the command to deploy.
+
+At boot, `flops-recover` uses `pending` to restore the original system.
+`switch-to-configuration` starts `multi-user.target` again. To prevent
+another recovery during the switch, systemd skips `flops-recover` if the
+switch lock file exists. The switch creates the file before it starts
+units. A reboot clears it with the rest of `/run`.
+
+Before you repair the machine by hand, remove `/var/lib/flops/pending`
+on the target. This cancels recovery at the next boot or deployment.
+After the repair, you can remove the GC roots under
+`/nix/var/nix/gcroots/flops`.
 
 The CLI compares the predicted unit changes with readings taken before
 and after trial activation. A restart must change the unit's `InvocationID`.
@@ -379,7 +401,9 @@ design avoids:
   it.
 
 Each flops deploy has its own token, so a file left by an earlier deploy
-cannot confirm a later one.
+cannot confirm a later one. A reply can arrive after the worker dies.
+Before releasing the deployment lock, recovery removes stale reply files
+named after trial tokens under `/run/flops`, even if recovery fails.
 
 v0 deploys NixOS machines only. nix-darwin has no `switch-to-configuration`,
 no dry activation, and no systemd. `plan`, `apply`, and `rollback` refuse

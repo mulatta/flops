@@ -240,7 +240,7 @@ each machine.
 |---|---|
 | `"confirmed"` | The target kept the verified system. |
 | `"rolled-back"` | The target restored the original running system, profile generation, and boot entry. |
-| `"failed"` | The deployment could not start or the target could not restore the original state. |
+| `"failed"` | The deployment could not start or the target could not restore the original state. This includes recovery of an [interrupted trial](#interrupted-trials). |
 | `"unknown"` | flops sent the confirmation token but could not read the result. Run `flops show HOST` to see what is running. |
 
 A rollback can restore the system even if a service fails to restart.
@@ -323,10 +323,27 @@ in `ref` and the fetched commit in `rev`. For a store path or generation,
 | `deployment-failed` | The trial failed verification or the target did not confirm. Check the machine's `result` and `verification`. |
 | `deployment-unknown` | The deployment outcome is unknown even though verification passed. The exit code is 76. |
 
+### Interrupted trials
+
 If the target finds an interrupted trial before `apply` or `rollback`, it
-runs recovery and skips the new deployment. flops reports `tool-failed`
-for that machine and gives the recovery outcome in `message`. After a
-successful recovery, rerun the command.
+runs recovery and skips the new deployment. The target sends flops an
+event with `reason` set to `"interrupted"`. In the CLI output,
+`machines[].result` is `"failed"` and `error.code` is `"tool-failed"`
+even when recovery succeeds.
+`error.message` gives the recovery outcome and any errors. After successful
+recovery, rerun the command to deploy.
+
+### Failed recovery
+
+If the target cannot restore the original state, `machines[].result` is
+`"failed"`. For both the current trial and an interrupted trial,
+`error.message` includes the recovery errors and explains how to proceed.
+
+- Fix the cause on the target and rerun the command. flops retries
+  recovery first. After recovery succeeds, rerun the command to deploy.
+- Remove `/var/lib/flops/pending` on the target before you repair the
+  machine by hand. After the repair, you can remove the GC roots under
+  `/nix/var/nix/gcroots/flops`.
 
 ### Inventory assertions
 

@@ -308,9 +308,9 @@ fn deploy(
             let message = if result == "rolled-back" {
                 format!("{name}: recovered an interrupted trial. To deploy, rerun the command.")
             } else {
-                format!("{name}: failed to recover an interrupted trial")
+                format!("{name}: failed to recover an interrupted trial.")
             };
-            return Err(with_recovery_errors(failed(message), errors));
+            return Err(with_recovery_errors(failed(message), &result, errors));
         }
         _ => return Err(failed(format!("{name}: target was not ready"))),
     }
@@ -440,14 +440,21 @@ fn deploy(
                     reason.unwrap_or_else(|| row.result.clone()),
                 )
             });
-            Err(with_recovery_errors(error, errors))
+            Err(with_recovery_errors(error, &row.result, errors))
         }
         Event::Refused { error } => Err(Error::flops(&error, format!("{name}: {error}"))),
         _ => Err(failed("missing deployment result")),
     }
 }
 
-fn with_recovery_errors(mut error: Error, errors: Vec<String>) -> Error {
+fn with_recovery_errors(mut error: Error, result: &str, errors: Vec<String>) -> Error {
+    if result == "failed" {
+        error.message.push_str(
+            "\nFix the cause on the target and rerun the command. flops retries recovery first.\n\
+             Or remove /var/lib/flops/pending on the target before you repair it by hand.\n\
+             After the repair, you can remove the GC roots under /nix/var/nix/gcroots/flops.",
+        );
+    }
     if !errors.is_empty() {
         error.message.push_str("\nRecovery errors\n");
         error.message.push_str(&errors.join("\n"));
