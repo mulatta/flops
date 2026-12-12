@@ -38,12 +38,6 @@ pub enum Verdict {
     Different(Vec<Condition>),
 }
 
-impl Verdict {
-    pub fn same_modulo_source(&self) -> bool {
-        !matches!(self, Verdict::Different(_))
-    }
-}
-
 pub fn verdict(diff: &DrvDiff) -> Verdict {
     if diff.equal {
         return Verdict::Equal;

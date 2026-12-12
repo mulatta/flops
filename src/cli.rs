@@ -30,7 +30,6 @@ pub enum Command {
     Machines,
     Status {
         target: Target,
-        to: Option<Ref>,
     },
     Show {
         target: Target,
@@ -160,10 +159,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
                 to,
             }
         }
-        Some("status") => Command::Status {
-            target: target()?,
-            to: to.clone(),
-        },
+        Some("status") if to.is_some() => {
+            return Err(Error::usage(
+                "status does not take --to. Use diff --to REF to compare systems",
+            ));
+        }
+        Some("status") => Command::Status { target: target()? },
         Some("generations") if positionals.len() <= 1 => Command::Generations { target: target()? },
         Some("generations") => return Err(Error::usage("generations takes one HOST")),
         Some("show") => match &positionals[..] {
@@ -241,10 +242,10 @@ mod tests {
 
     #[test]
     fn eval_batch_defaults_to_six_and_takes_a_count() {
-        assert_eq!(args("status").unwrap().eval_batch, 6);
-        assert_eq!(args("--eval-batch 3 status").unwrap().eval_batch, 3);
-        assert_eq!(args("--eval-batch 0 status").unwrap().eval_batch, 0);
-        let error = args("--eval-batch x status").unwrap_err().error;
+        assert_eq!(args("diff --to wt").unwrap().eval_batch, 6);
+        assert_eq!(args("--eval-batch 3 diff --to wt").unwrap().eval_batch, 3);
+        assert_eq!(args("--eval-batch 0 diff --to wt").unwrap().eval_batch, 0);
+        let error = args("--eval-batch x diff --to wt").unwrap_err().error;
         assert_eq!(error.code, "usage");
         assert!(error.message.contains("--eval-batch"), "{}", error.message);
         let rejected = args("--json --eval-batch x diff --from a --to b").unwrap_err();
@@ -252,19 +253,17 @@ mod tests {
     }
 
     #[test]
-    fn status_takes_selectors_and_an_optional_reference() {
+    fn status_takes_selectors() {
         assert_eq!(
             args("status").unwrap().command,
             Command::Status {
                 target: Target::Here,
-                to: None
             }
         );
         assert_eq!(
-            args("status @server --to main").unwrap().command,
+            args("status @server").unwrap().command,
             Command::Status {
                 target: Target::Hosts(vec![Selector::Tag("server".into())]),
-                to: Some(Ref::Rev("main".into())),
             }
         );
     }
@@ -329,6 +328,8 @@ mod tests {
             "apply web1.plan",
             "show --all",
             "status web1 --all",
+            "status --to main",
+            "--to main status",
             "show a b",
             "diff --from booted --to main",
             "diff --from main --to current",
