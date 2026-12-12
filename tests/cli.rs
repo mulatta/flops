@@ -2397,12 +2397,18 @@ fn apply_reports_recovery_before_starting_another_trial() {
     let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
     repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
     for result in ["rolled-back", "failed"] {
-        let event = json!({"deploy": "old", "result": result, "reason": "interrupted"});
+        let event = json!({
+            "deploy": "old",
+            "result": result,
+            "reason": "interrupted",
+            "errors": ["Failed to restart hello.service"]
+        });
         repo.stub("ssh", &format!("#!/bin/sh\necho '{event}'\n"));
         let (code, value) = repo.json(&["apply", "web1"]);
         assert_eq!(code, 2, "{value}");
         let message = value["machines"][0]["error"]["message"].as_str().unwrap();
         assert!(message.contains("interrupted trial"), "{message}");
+        assert!(message.contains("hello.service"), "{message}");
         if result == "rolled-back" {
             assert!(
                 message.contains("recovered") && message.contains("rerun"),

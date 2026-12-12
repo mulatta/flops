@@ -243,6 +243,10 @@ each machine.
 | `"failed"` | The deployment could not start or the target could not restore the original state. |
 | `"unknown"` | flops sent the confirmation token but could not read the result. Run `flops show HOST` to see what is running. |
 
+A rollback can restore the system even if a service fails to restart.
+In that case, `result` is `"rolled-back"` and `error.message` includes the
+restart error along with the reason for the rollback.
+
 ### Trial verification
 
 For `apply` and `rollback`, `machines[].verification` is null when flops

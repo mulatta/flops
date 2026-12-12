@@ -48,6 +48,7 @@ pkgs.testers.runNixOSTest {
       systemd.services.hello = {
         wantedBy = [ "multi-user.target" ];
         stopIfChanged = false;
+        preStart = "test ! -e /run/hello-fail";
         script = "echo 1; exec sleep infinity";
       };
 
@@ -62,6 +63,7 @@ pkgs.testers.runNixOSTest {
         (extendModules {
           modules = [
             {
+              systemd.services.hello.preStart = lib.mkForce "";
               systemd.services.hello.script = lib.mkForce "echo 2; exec sleep infinity";
             }
           ];
@@ -307,5 +309,18 @@ pkgs.testers.runNixOSTest {
           check_paths(before, before, before)
           restored = generations()
           assert restored == original, restored
+
+      with subtest("a failed unit restart does not hide a completed rollback"):
+          original = generations()
+          target.succeed("touch /run/fail-boot /run/hello-fail")
+          status, reply = deployer.execute(cli + "apply target")
+          outcome = json.loads(reply)["machines"][0]
+          check_generation(11)
+          check_paths(before, before, before)
+          assert generations() == original
+          target.succeed("systemctl is-failed hello.service")
+          assert status == 1 and outcome["result"] == "rolled-back", outcome
+          assert "failBoot" in outcome["error"]["message"], outcome
+          assert "hello.service" in outcome["error"]["message"], outcome
     '';
 }

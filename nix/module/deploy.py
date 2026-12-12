@@ -104,7 +104,11 @@ def recover(start, reason):
                 switch(original[key], action)
         except (RuntimeError, OSError) as error:
             errors.append(str(error))
-    restored = not errors and paths() == original and generation() == number
+    restored = (
+        paths() == original
+        and generation() == number
+        and ("newest" not in start or max(generations(), default=0) == start["newest"])
+    )
     result = "rolled-back" if restored else "failed"
     return finish(start, result, reason=reason, errors=errors)
 

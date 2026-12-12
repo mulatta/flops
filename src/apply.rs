@@ -241,6 +241,8 @@ enum Event {
         generation: Option<u32>,
         reboot_required: Option<bool>,
         reason: Option<String>,
+        #[serde(default)]
+        errors: Vec<String>,
     },
     Refused {
         error: String,
@@ -300,13 +302,15 @@ fn deploy(
         Event::End {
             result,
             reason: Some(reason),
+            errors,
             ..
         } if reason == "interrupted" => {
-            return Err(failed(if result == "rolled-back" {
+            let message = if result == "rolled-back" {
                 format!("{name}: recovered an interrupted trial. To deploy, rerun the command.")
             } else {
                 format!("{name}: failed to recover an interrupted trial")
-            }));
+            };
+            return Err(with_recovery_errors(failed(message), errors));
         }
         _ => return Err(failed(format!("{name}: target was not ready"))),
     }
@@ -407,6 +411,7 @@ fn deploy(
             generation,
             reboot_required,
             reason,
+            errors,
         } => {
             if result == "confirmed"
                 && row
@@ -426,18 +431,28 @@ fn deploy(
                     .as_ref()
                     .is_some_and(|check| check.reboot_required)
             });
-            verification?;
-            if row.result != "confirmed" {
-                return Err(Error::flops(
+            if row.result == "confirmed" {
+                return verification;
+            }
+            let error = verification.err().unwrap_or_else(|| {
+                Error::flops(
                     "deployment-failed",
                     reason.unwrap_or_else(|| row.result.clone()),
-                ));
-            }
-            Ok(())
+                )
+            });
+            Err(with_recovery_errors(error, errors))
         }
         Event::Refused { error } => Err(Error::flops(&error, format!("{name}: {error}"))),
         _ => Err(failed("missing deployment result")),
     }
+}
+
+fn with_recovery_errors(mut error: Error, errors: Vec<String>) -> Error {
+    if !errors.is_empty() {
+        error.message.push_str("\nRecovery errors\n");
+        error.message.push_str(&errors.join("\n"));
+    }
+    error
 }
 
 fn confirm(
