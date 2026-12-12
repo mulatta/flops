@@ -51,8 +51,8 @@ bound host key, and the current token. TLC tries a surviving SSH session,
 an old address, a different key, and a stale token. It also checks what
 happens when only the old address works or the new name fails to resolve.
 
-[`apply.cfg`](apply.cfg) models the global `confirmTimeout` as two timer
-ticks. Confirmation and expiry compete for one decision. The target keeps
+[`apply.cfg`](apply.cfg) gives the target two timer ticks to receive
+confirmation. Confirmation and expiry compete for one decision. The target keeps
 running even if SSH never reconnects. TLC assumes weak fairness for the
 target's work and the separate post-boot check. Each runs eventually if it
 stays enabled.

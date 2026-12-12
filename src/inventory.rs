@@ -7,21 +7,35 @@ use crate::output::Error;
 use crate::reference::Selector;
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-pub struct Inventory {
-    pub machines: BTreeMap<String, Machine>,
+pub struct Inventory<M> {
+    pub machines: BTreeMap<String, M>,
     pub tags: BTreeMap<String, Tag>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Machine {
+    #[serde(flatten)]
+    pub config: Configuration,
+    #[serde(deserialize_with = "target_host")]
+    pub target_host: String,
+}
+
+fn target_host<'de, D: serde::Deserializer<'de>>(data: D) -> Result<String, D::Error> {
+    Option::<String>::deserialize(data)?.ok_or_else(|| {
+        serde::de::Error::custom("expected an SSH destination for targetHost, got null")
+    })
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Configuration {
     #[serde(skip_serializing)]
     pub attr_path: Vec<String>,
     pub system: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
     pub class: Class,
-    pub target_host: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -37,7 +51,7 @@ pub struct Tag {
 }
 
 impl Target {
-    pub fn resolve(&self, inventories: &[&Inventory]) -> Result<BTreeSet<String>, Error> {
+    pub fn resolve<M>(&self, inventories: &[&Inventory<M>]) -> Result<BTreeSet<String>, Error> {
         match self {
             Target::All => select(inventories, &[]),
             Target::Hosts(selectors) => select(inventories, selectors),
@@ -67,7 +81,7 @@ impl Target {
         }
     }
 
-    pub fn one(&self, inventory: &Inventory) -> Result<String, Error> {
+    pub fn one(&self, inventory: &Inventory<Machine>) -> Result<String, Error> {
         let mut names = self.resolve(&[inventory])?;
         if names.len() != 1 {
             return Err(Error::usage("select exactly one machine"));
@@ -76,8 +90,8 @@ impl Target {
     }
 }
 
-pub fn select(
-    inventories: &[&Inventory],
+pub fn select<M>(
+    inventories: &[&Inventory<M>],
     selectors: &[Selector],
 ) -> Result<BTreeSet<String>, Error> {
     if selectors.is_empty() {
@@ -121,11 +135,11 @@ pub fn select(
 mod tests {
     use super::*;
 
-    fn inventory(json: &str) -> Inventory {
+    fn inventory(json: &str) -> Inventory<Configuration> {
         serde_json::from_str(json).unwrap()
     }
 
-    fn a() -> Inventory {
+    fn a() -> Inventory<Configuration> {
         inventory(
             r#"{
               "machines": {
@@ -140,7 +154,7 @@ mod tests {
         )
     }
 
-    fn b() -> Inventory {
+    fn b() -> Inventory<Configuration> {
         inventory(
             r#"{
               "machines": {

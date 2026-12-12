@@ -220,29 +220,41 @@ let
       config.seen = inventory;
     };
 
-  facts = inventory [
+  custom = inventory [
     ../fixtures/inventory/flops.nix
     (
-      { lib, ... }:
+      { config, lib, ... }:
       {
         options.machines = lib.mkOption {
           type = lib.types.attrsOf (
-            lib.types.submodule {
-              options.address = lib.mkOption {
-                type = lib.types.nullOr lib.types.str;
-                default = null;
-              };
-            }
+            lib.types.submodule (
+              { name, ... }:
+              {
+                options.note = lib.mkOption { type = lib.types.raw; };
+                config.targetHost = lib.mkDefault "root@${name}.test";
+              }
+            )
           );
         };
+        config.assertions = [
+          {
+            name = "note";
+            assertion = config.machines.web1.note == "private";
+            message = "web1 needs a note.";
+          }
+        ];
         config.machines.web1 = {
-          address = "10.0.0.1";
+          note = "private";
           modules = [ seeInventory ];
         };
-        config.machines.ext.address = "10.0.0.2";
+        config.machines.ext.note = x: x;
         config.machines.broken = linux // {
-          address = "10.0.0.3";
+          note = throw "note forced";
           modules = [ (throw "broken forced") ];
+        };
+        config.instances.example = {
+          service = ../fixtures/services/settings.nix;
+          roles.keep.machines.broken.settings.port = throw "settings forced";
         };
       }
     )
@@ -250,7 +262,7 @@ let
 
   externalSeen =
     (nixos [
-      facts.flops.externalModules.ext
+      custom.flops.externalModules.ext
       seeInventory
       { nixpkgs.hostPlatform = "x86_64-linux"; }
     ]).config.seen;
@@ -262,6 +274,7 @@ in
 {
   inventory-data =
     assert fixture.flops.data == lib.importJSON ../fixtures/inventory-data.json;
+    assert !evaluates (withFixture { machines.laptop.targetHost = null; }).flops.data;
     pass "inventory-data" [ ];
 
   inventory-assertions =
@@ -526,27 +539,32 @@ in
     touch $out
   '';
 
-  inventory-facts =
+  inventory-machines =
     let
-      inherit (facts.nixosConfigurations.web1.config) seen;
+      inherit (custom.nixosConfigurations.web1.config) seen;
+      inherit (custom.flops.data) machines;
     in
-    assert seen.machine == "web1";
+    assert evaluates (builtins.toJSON custom.flops.data);
+    assert custom.flops.data.assertions == [ ];
+    assert machines.web1 == fixture.flops.data.machines.web1;
+    assert machines.laptop.targetHost == "root@laptop.test";
     assert
-      seen.machines.web1 == {
-        class = "nixos";
-        system = "x86_64-linux";
-        tags = [ "server" ];
-        facts.address = "10.0.0.1";
+      machines.broken == linux
+      // {
+        attrPath = [
+          "nixosConfigurations"
+          "broken"
+        ];
+        external = false;
+        tags = [ ];
+        targetHost = "root@broken.test";
       };
-    assert seen.machines.ext.facts == { address = "10.0.0.2"; };
-    assert seen.machines.laptop.facts == { address = null; };
-    assert seen.machines.broken.facts == { address = "10.0.0.3"; };
-    assert evaluates (drv facts.nixosConfigurations.web1);
+    assert seen.machine == "web1";
+    assert seen.machines == machines;
+    assert evaluates (drv custom.nixosConfigurations.web1);
     assert externalSeen.machine == "ext";
-    assert externalSeen.machines.web1.facts == { address = "10.0.0.1"; };
-    assert facts.flops.data.machines.web1.facts == { address = "10.0.0.1"; };
-    assert facts.flops.data.machines.laptop.facts == { address = null; };
-    pass "inventory-facts" [ ];
+    assert externalSeen.machines == machines;
+    pass "inventory-machines" [ ];
 
   inventory-flake-parts =
     let

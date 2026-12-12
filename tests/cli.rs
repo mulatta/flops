@@ -75,6 +75,13 @@ impl Repo {
         std::fs::read_to_string(self.root.join(format!("{tool}.args"))).unwrap_or_default()
     }
 
+    fn record_local_shell(&self) {
+        self.stub(
+            "sh",
+            "#!/bin/sh\necho local >> \"$(dirname \"$0\")/../sh.args\"\nexit 1\n",
+        );
+    }
+
     fn git(&self, args: &[&str]) -> String {
         let output = Command::new("git")
             .args([
@@ -208,8 +215,8 @@ fn diff_compares_the_union_of_two_inventories() {
             "flake.nix",
             &flake(&[
                 machine("web1", "web1", &[("nginx.service", "a")]),
-                machine("old", "old", &[]),
-                machine("moved", "moved", &[]),
+                machine("old", "old", &[]).replace(r#""root@old.test""#, "null"),
+                machine("moved", "moved", &[]).replace(r#"targetHost = "root@moved.test";"#, ""),
             ]),
         ),
     ]);
@@ -723,6 +730,15 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
     assert_eq!(codes, [0, 1, 2, 3, 75]);
 
     let text = String::from_utf8(repo.flops(&["help"]).stdout).unwrap();
+    assert!(
+        text.contains("SSH") && text.contains("targetHost"),
+        "{text}"
+    );
+    let observe = help["effects"][2]["meaning"].as_str().unwrap();
+    assert!(
+        observe.contains("SSH") && !observe.contains("null"),
+        "{observe}"
+    );
     for command in help["commands"].as_array().unwrap() {
         for field in ["usage", "summary"] {
             let line = command[field].as_str().unwrap();
@@ -1364,21 +1380,17 @@ worker 2 user 5u IPv4 0x0 0t0 UDP 127.0.0.1:43->127.0.0.1:44
     assert_eq!(status["machines"][0]["failedUnits"], result["failedUnits"]);
 }
 
-fn local_nixos(name: &str) -> Repo {
+fn nixos_over_ssh(name: &str) -> Repo {
     let repo = Repo::new(name);
-    repo.commit(&[(
-        "flake.nix",
-        &flake(&[r#"
-        machines.here = { class = "nixos"; targetHost = null; attrPath = [ "nixosConfigurations" "here" ]; };"#
-            .to_string()]),
-    )]);
+    repo.commit(&[("flake.nix", &flake(&[host("here", "nixos")]))]);
+    repo.stub("ssh", "#!/bin/sh\nexec sh -s\n");
     repo.stub("readlink", &format!("#!/bin/sh\necho {A}\n"));
     repo
 }
 
 #[test]
 fn show_reports_a_failed_socket_query_as_an_error() {
-    let repo = local_nixos("show-socket-error");
+    let repo = nixos_over_ssh("show-socket-error");
     repo.stub("systemctl", "#!/bin/sh\nexit 0\n");
     repo.stub("ss", "#!/bin/sh\necho 'permission denied' >&2\nexit 1\n");
     let output = repo.flops(&["show", "here"]);
@@ -1392,7 +1404,7 @@ fn show_reports_a_failed_socket_query_as_an_error() {
 
 #[test]
 fn a_failing_systemctl_is_an_error_not_an_empty_list() {
-    let repo = local_nixos("systemctl");
+    let repo = nixos_over_ssh("systemctl");
     repo.stub("systemctl", "#!/bin/sh\nexit 1\n");
     repo.stub("ss", "#!/bin/sh\n");
     let (code, value) = repo.json(&["status", "--all"]);
@@ -1493,6 +1505,7 @@ impl Repo {
 #[test]
 fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
     let repo = Repo::new("plan");
+    repo.stub("uname", "#!/bin/sh\necho web1\n");
     let text = flake(&[machine("web1", "web1", &[("a.service", "1")])]);
     let rev = repo.commit(&[("flake.nix", &text)]);
     let next = repo.commit(&[(
@@ -1515,7 +1528,7 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
     );
     let file = repo.root.join("web1.plan");
 
-    let (code, value) = repo.json(&["plan", "web1", "--to", &next, "-o", file.to_str().unwrap()]);
+    let (code, value) = repo.json(&["plan", "--to", &next, "-o", file.to_str().unwrap()]);
     assert_eq!(code, 0, "{value}");
     let plan = &value;
     assert_eq!(plan["flops"], json!(1));
@@ -1777,7 +1790,69 @@ fn machines_lists_the_inventory_without_contacting_hosts() {
 }
 
 #[test]
-fn omitted_host_selects_only_the_local_machine() {
+fn a_missing_or_null_target_host_stops_the_whole_command_before_ssh() {
+    let repo = Repo::new("missing-target");
+    repo.record_local_shell();
+    for field in ["", "targetHost = null;"] {
+        let text = flake(&[
+            host("alpha", "nixos"),
+            host("beta", "nixos").replace(r#"targetHost = "root@beta.test";"#, field),
+        ]);
+        repo.commit(&[("flake.nix", &text)]);
+        for args in [
+            &["status", "--all"][..],
+            &["show", "beta"],
+            &["generations", "beta"],
+            &["diff", "--all", "--to", "wt"],
+            &["plan", "--all", "--to", "wt"],
+            &["machines"],
+        ] {
+            let (code, value) = repo.json(args);
+            assert_eq!(repo.recorded("ssh"), "", "{args:?}");
+            assert_eq!(repo.recorded("sh"), "", "{args:?}");
+            assert_eq!(repo.recorded("nix"), "", "{args:?}");
+            assert_eq!(code, 2, "{args:?}: {value}");
+            assert!(
+                value["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("targetHost"),
+                "{value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_ssh_failure_on_the_current_host_never_falls_back_to_local_execution() {
+    let repo = Repo::new("self-ssh");
+    repo.record_local_shell();
+    repo.stub("uname", "#!/bin/sh\necho web1\n");
+    let here = host("web1", "nixos").replace("root@web1.test", "root@web1");
+    repo.commit(&[("flake.nix", &flake(&[here]))]);
+    for args in [
+        &["status"][..],
+        &["show"],
+        &["generations"],
+        &["diff", "--to", "wt"],
+        &["plan", "--to", "wt"],
+    ] {
+        let (code, value) = repo.json(args);
+        assert_eq!(code, 75, "{args:?}: {value}");
+    }
+    assert_eq!(repo.recorded("sh"), "");
+    let calls = repo.recorded("ssh");
+    assert_eq!(calls.lines().count(), 5, "{calls}");
+    assert!(
+        calls
+            .lines()
+            .all(|line| line.ends_with("-- root@web1 sh -s")),
+        "{calls}"
+    );
+}
+
+#[test]
+fn omitted_host_selects_only_the_matching_machine() {
     let repo = Repo::new("local");
     repo.stub("uname", "#!/bin/sh\necho web1\n");
     repo.commit(&[(

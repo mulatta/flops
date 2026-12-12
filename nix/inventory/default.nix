@@ -34,19 +34,15 @@ let
       };
     };
 
-  core = lib.attrNames (
-    (lib.evalModules {
-      specialArgs = { inherit inputs; };
-      modules = [ ./options.nix ];
-    }).options.machines.type.getSubOptions
-      [ ]
-  );
-
-  factsOf = machine: removeAttrs machine core;
-
   machines = lib.mapAttrs (_: machine: {
-    inherit (machine) class system tags;
-    facts = factsOf machine;
+    inherit (machine)
+      class
+      system
+      tags
+      external
+      attrPath
+      targetHost
+      ;
   }) inventory.machines;
 
   tags = import ./membership.nix { inherit lib; } inventory;
@@ -176,19 +172,7 @@ in
       lib.warnIf (unused != [ ])
         "flops: declared tags that no machine has: ${lib.concatStringsSep ", " unused}"
         {
-          machines = lib.mapAttrs (_: machine: {
-            inherit (machine)
-              class
-              system
-              targetHost
-              tags
-              external
-              attrPath
-              confirmTimeout
-              ;
-            facts = factsOf machine;
-          }) inventory.machines;
-          inherit tags;
+          inherit machines tags;
           assertions = failures;
         }
     );

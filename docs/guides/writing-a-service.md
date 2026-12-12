@@ -128,6 +128,9 @@ Add an instance to `flops.nix`. Choose an instance name and set
 ```
 
 `web1` is the server. Every NixOS machine, `web1` included, is an agent.
+Run `flops machines` to check the default SSH destinations, `root@web1`
+and `root@web2`. If those names need a domain, you can
+[set a common suffix](../reference/inventory.md#adding-fields-to-machines).
 
 To leave a machine out of a role that selects by tag, add it to `exclude`:
 

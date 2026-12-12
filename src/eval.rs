@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::compare::DrvDiff;
-use crate::inventory::Inventory;
+use crate::inventory::{Configuration, Inventory, Machine};
 use crate::output::{AssertionFailure, Error, Source as ErrorSource};
 use crate::reference::Ref;
 
@@ -215,9 +215,9 @@ pub struct Iets {
 }
 
 #[derive(Deserialize)]
-struct Declaration {
+struct Declaration<M> {
     #[serde(flatten)]
-    inventory: Inventory,
+    inventory: Inventory<M>,
     #[serde(default)]
     assertions: Vec<AssertionFailure>,
 }
@@ -323,15 +323,23 @@ impl Iets {
         })
     }
 
-    pub fn inventory(&self, source: &Source) -> Result<Inventory, Error> {
-        let data: Declaration = self.eval(&source.installable(&["flops".into(), "data".into()]))?;
+    pub fn targets(&self, flake: &Flake) -> Result<Inventory<Machine>, Error> {
+        self.inventory(&flake.resolve(&Ref::WorkTree)?)
+    }
+
+    pub fn inventory<M: DeserializeOwned>(&self, source: &Source) -> Result<Inventory<M>, Error> {
+        let data: Declaration<M> =
+            self.eval(&source.installable(&["flops".into(), "data".into()]))?;
         if !data.assertions.is_empty() {
             return Err(Error::inventory_assertion(data.assertions));
         }
         Ok(data.inventory)
     }
 
-    pub fn historical_inventory(&self, source: &Source) -> Result<Option<Inventory>, Error> {
+    pub fn historical_inventory(
+        &self,
+        source: &Source,
+    ) -> Result<Option<Inventory<Configuration>>, Error> {
         match self.inventory(source) {
             Ok(inventory) => Ok(Some(inventory)),
             Err(error)

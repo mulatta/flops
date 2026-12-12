@@ -28,7 +28,7 @@ const EFFECTS: &[Defined] = &[
     },
     Defined {
         name: ObserveTarget,
-        meaning: "logs in to the target as its targetHost says, which may be as root, and reads its state; with a null targetHost it runs on this workstation as the current user",
+        meaning: "reads the machine over SSH at its targetHost, even when the machine runs flops. The default login is root",
     },
     Defined {
         name: RunTargetCodeAsRoot,
@@ -167,5 +167,7 @@ pub fn usage() -> String {
         .iter()
         .map(|entry| format!("  {}\n    {}\n", entry.usage, entry.summary))
         .collect();
-    format!("usage: {SYNOPSIS}\n\ncommands:\n{commands}\nexit 1 means {DIFFERENT}\n\n{OPTIONS}")
+    format!(
+        "usage: {SYNOPSIS}\n\ncommands:\n{commands}\nflops uses SSH to reach each machine, including this one. targetHost defaults to root@<name>.\n\nexit 1 means {DIFFERENT}\n\n{OPTIONS}"
+    )
 }

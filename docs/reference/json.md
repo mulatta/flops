@@ -57,7 +57,7 @@ When SSH cannot reach a machine, `status` reports each missing value as
 |---|---|
 | `help` | `format`, `usage`, `commands`, `effects`, `exitCodes`. See [help](#help). |
 | `version` | `version`: the version of flops |
-| `machines` | `machines`: one object per declared machine with `name`, `class`, `system`, `tags`, and `targetHost`. |
+| `machines` | `machines` contains one object per declared machine with `name`, `class`, `system`, `tags`, and `targetHost`. The SSH destination `targetHost` is a string and defaults to `root@<name>`. |
 | `status` | `version`, `observedAt`, `ref`, and `machines`. See [status](#status). |
 | `show` | `current`, `booted`, `source`, `revision`, `profile`, `failedUnits`, `listeners`. See [show](#show). |
 | `generations` | `generations`: the observed system profile generations. See [generations](#generations). |
@@ -205,7 +205,7 @@ table, so the two always list the same commands.
   ],
   "effects": [
     { "name": "evaluate-flake", "meaning": "evaluates the checkout's flake with iets on this workstation; …" },
-    { "name": "observe-target", "meaning": "logs in to the target as its targetHost says, …" }
+    { "name": "observe-target", "meaning": "reads the machine over SSH at its targetHost, even when the machine runs flops. The default login is root" }
   ],
   "exitCodes": [
     { "code": 1, "meaning": "diff succeeded and found a difference. --json includes the result" }
@@ -226,7 +226,7 @@ table, so the two always list the same commands.
 |---|---|---|
 | `evaluate-flake` | Evaluates the checkout's flake with `iets` on this workstation. Import-from-derivation may build, and the `iets` cache under `XDG_CACHE_HOME` gets the flake inputs and the results. | `machines`, `status`, `show`, `generations`, `diff`, `plan` |
 | `write-local-store` | Adds paths to this workstation's Nix store: the `.drv` files of a batch evaluation (`--eval-batch`) with their inputs, and a target's flake source that `nix copy --from` copies from it | `diff`, `plan` |
-| `observe-target` | Logs in to the target as its `targetHost` says, which may be as root, and reads its state. With a `null` `targetHost` it runs on this workstation as the current user. See [Reading a machine](cli.md#reading-a-machine). | `status`, `show`, `generations`, `diff`, `plan` |
+| `observe-target` | Reads the machine over SSH at its `targetHost`, even when the machine runs flops. See [Reading a machine](cli.md#reading-a-machine). | `status`, `show`, `generations`, `diff`, `plan` |
 | `run-target-code-as-root` | Puts the target system into the target's store and runs that system's code, `switch-to-configuration dry-activate`, as root. flops does not bound what that code writes. It requests no switch, no profile change, and no GC root. | `plan` |
 
 A new kind of effect gets a new tag. A program that meets a tag it does not
@@ -271,7 +271,7 @@ reference to a system on a machine, `rev` is null.
 | Field under `machines.NAME` | Meaning |
 |---|---|
 | `bound.target` | The exact system output path used for the prediction |
-| `bound.hostKey` | The verified SSH host key fingerprint, or null for a local machine |
+| `bound.hostKey` | The fingerprint of the host key or certificate that SSH verified during dry activation |
 | `bound.current` | The target of `/run/current-system` when flops planned |
 | `bound.profile` | The resolved system profile path, or null when the machine has no profile |
 | `predict` | The observed dry activation. The four action lists name units. `other` holds the remaining output lines. |

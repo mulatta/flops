@@ -135,7 +135,7 @@ imports `flops.externalModules.<machine>`, receives the module argument
 ```nix
 { inventory, ... }:
 {
-	networking.hosts.${inventory.machines.web1.facts.address} = [ "web1" ];
+	networking.hostName = inventory.machine;
 }
 ```
 
@@ -145,11 +145,14 @@ imports `flops.externalModules.<machine>`, receives the module argument
 | `machines.<name>.class` | `"nixos"` or `"darwin"` |
 | `machines.<name>.system` | The platform string |
 | `machines.<name>.tags` | The declared tags that the machine lists, without built-in tags |
-| `machines.<name>.facts` | The fields that inventory modules add to the machine. See [Machine facts](inventory.md#machine-facts). |
+| `machines.<name>.external` | Whether another builder builds the configuration |
+| `machines.<name>.attrPath` | The path to the configuration in the flake, as a list of strings |
+| `machines.<name>.targetHost` | The SSH destination, which defaults to `root@<name>` |
 
 `machines` lists all machines, including this one and all external machines.
-flops computes `inventory` from the declarations alone. Reading another
-machine's facts does not evaluate that machine's configuration.
+Each entry has the same fields as [`flops.data.machines`](inventory.md#flopsdata).
+Reading another machine's entry does not evaluate its configuration.
+[Additional fields](inventory.md#adding-fields-to-machines) stay inside the inventory.
 
 ## Platform differences
 

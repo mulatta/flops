@@ -4,9 +4,7 @@
     "ext": {
       "attrPath": ["nixosConfigurations", "ext"],
       "class": "nixos",
-      "confirmTimeout": 60,
       "external": true,
-      "facts": {},
       "system": "x86_64-linux",
       "tags": ["server"],
       "targetHost": "root@ext.example"
@@ -14,19 +12,15 @@
     "laptop": {
       "attrPath": ["darwinConfigurations", "laptop"],
       "class": "darwin",
-      "confirmTimeout": 120,
       "external": false,
-      "facts": {},
       "system": "aarch64-darwin",
       "tags": [],
-      "targetHost": null
+      "targetHost": "root@laptop"
     },
     "web1": {
       "attrPath": ["nixosConfigurations", "web1"],
       "class": "nixos",
-      "confirmTimeout": 120,
       "external": false,
-      "facts": {},
       "system": "x86_64-linux",
       "tags": ["server"],
       "targetHost": "root@web1.example"

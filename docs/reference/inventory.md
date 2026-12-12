@@ -102,7 +102,6 @@ as a module argument.
 | `nixpkgs` | flake | `inputs.nixpkgs` | Provides `lib.nixosSystem` |
 | `nix-darwin` | null or flake | `inputs.nix-darwin`, or `null` when the input does not exist | Provides `lib.darwinSystem`. Required when a machine has `class = "darwin"` and `external = false`: while it is `null`, evaluating that machine's configuration fails with "flops: a machine has class darwin, so the inventory needs nix-darwin". `flops.data` does not read it. |
 | `specialArgs` | lazy attribute set of raw values | `{ inherit inputs self; }` | Passed to every generated configuration. flops replaces `self`, and `inputs.self`, with a copy that has no fetch metadata. See [Fetch metadata](#fetch-metadata). |
-| `confirmTimeout` | positive integer | `120` | Seconds that `flops apply` waits for confirmation before it rolls back |
 
 ### Package sets
 
@@ -138,46 +137,56 @@ The attribute name is the machine name. The CLI uses the same name.
 |---|---|---|---|
 | `system` | string | required | The platform string, for example `x86_64-linux`. flops sets `nixpkgs.hostPlatform` to it with `lib.mkDefault`. |
 | `class` | `"nixos"` or `"darwin"` | `"darwin"` for `*-darwin` systems, `"nixos"` otherwise | An explicit class must match the class that flops derives from `system`. A mismatch fails inventory evaluation, even for external machines. |
-| `targetHost` | null or string | `null` | `user@host` for SSH. `null` means the machine that runs the CLI. |
+| `targetHost` | string | `root@<name>` | SSH destination for this machine, even when it runs the CLI. See [Reading a machine](cli.md#reading-a-machine). |
 | `tags` | list of declared tags | `[ ]` | See [Tags](#tags) |
 | `modules` | list of modules | `[ ]` | The machine's own configuration. Ignored when `external = true`. |
-| `confirmTimeout` | positive integer | the top-level `confirmTimeout` | Overrides the default for this machine |
 | `external` | boolean | `false` | The configuration is built outside flops. See [Configurations built elsewhere](#configurations-built-elsewhere). |
 | `attrPath` | list of strings | `[ "nixosConfigurations" <name> ]` or `[ "darwinConfigurations" <name> ]` | Where the CLI finds the configuration in the flake |
 
-### Machine facts
+### Adding fields to machines
 
-An inventory module adds fields to every machine when it declares `machines` again
-with a submodule type. The module system merges that declaration with the one
-in flops. The added fields are the machine's facts.
+An inventory module can declare `options.machines` again. The module system
+merges the submodule with the one in flops. Use the added fields inside the
+inventory, for example in [assertions](#inventory-assertions) or role settings.
+flops leaves them out of [`flops.data`](#flopsdata) and the
+[`inventory` argument](module.md#the-inventory-argument) of machine modules.
+
+The same submodule can set a common SSH suffix with `lib.mkDefault`.
+Here `web1` gets `root@web1.example`, and `web2` overrides the default.
 
 ```nix
-{ lib, ... }:
+{ config, lib, ... }:
 {
 	options.machines = lib.mkOption {
 		type = lib.types.attrsOf (
-			lib.types.submodule {
-				options.address = lib.mkOption {
-					type = lib.types.nullOr lib.types.str;
-					default = null;
-				};
-			}
+			lib.types.submodule (
+				{ name, ... }:
+				{
+					options.owner = lib.mkOption { type = lib.types.str; };
+					config.targetHost = lib.mkDefault "root@${name}.example";
+				}
+			)
 		);
 	};
 
-	config.machines.web1.address = "10.0.0.1";
+	config.machines.web1 = {
+		system = "x86_64-linux";
+		owner = "ops";
+	};
+	config.machines.web2 = {
+		system = "x86_64-linux";
+		owner = "ops";
+		targetHost = "root@backup.example";
+	};
+	config.assertions = [
+		{
+			name = "web-owners";
+			assertion = config.machines.web1.owner == config.machines.web2.owner;
+			message = "Both web servers must have the same owner.";
+		}
+	];
 }
 ```
-
-A machine's `facts` holds every field of the machine except the options in the
-table above. flops takes that list of options from its own declaration of
-`machines`. Machine configurations read facts through the
-[`inventory` module argument](module.md#the-inventory-argument), and the CLI reads
-them in [`flops.data`](#flopsdata).
-
-A fact option without a default that a machine leaves unset fails
-`flops.data`, and fails every configuration that reads that fact.
-`nix eval --json .#flops.data` fails when a fact is a function.
 
 ## Tags
 
@@ -292,7 +301,7 @@ inventory, and the inventory does not depend on them.
 
 | Key | Content |
 |---|---|
-| `machines.<name>` | `class`, `system`, `targetHost`, `tags`, `external`, `attrPath`, `confirmTimeout`, and `facts` of the machine. `tags` lists the declared tags that the machine lists, without built-in tags. `facts` is an object of the fields in [Machine facts](#machine-facts), and `{ }` when no inventory module adds a field. |
+| `machines.<name>` | Only `class`, `system`, `tags`, `external`, `attrPath`, and `targetHost`. The list in `tags` excludes built-in tags. |
 | `tags.<name>` | Every declared and built-in tag, with its `description` and the sorted names of its `machines` |
 | `assertions` | The `name` and `message` of each failed [inventory assertion](#inventory-assertions) in list order. The list is empty when all assertions pass. |
 

@@ -219,7 +219,7 @@ pub struct MachineStatus {
     pub boot_required: Obtained<bool>,
     pub state: State,
     pub class: Class,
-    pub target_host: Option<String>,
+    pub target_host: String,
     pub reachable: bool,
     pub current: Obtained<Link>,
     pub booted: Obtained<Link>,
@@ -260,7 +260,7 @@ impl MachineStatus {
                 boot_required: nixos(observation, |n| boot_required(observation, n)),
                 state: State::Unknown,
                 name: name.to_string(),
-                class: machine.class,
+                class: machine.config.class,
                 target_host: machine.target_host.clone(),
                 reachable: true,
                 current: Obtained::Known(observed(observation.current.clone())),
@@ -278,7 +278,7 @@ impl MachineStatus {
                 boot_required: Obtained::unknown(&error.code),
                 state: State::Problem,
                 name: name.to_string(),
-                class: machine.class,
+                class: machine.config.class,
                 target_host: machine.target_host.clone(),
                 reachable: error.code != "unreachable",
                 generations: Obtained::unknown(&error.code),
@@ -474,14 +474,14 @@ impl Report {
                     let machine = &entry.machine;
                     table.row([
                         entry.name.clone(),
-                        match machine.class {
+                        match machine.config.class {
                             Class::Nixos => "nixos",
                             Class::Darwin => "darwin",
                         }
                         .into(),
-                        machine.system.clone().unwrap_or_default(),
-                        machine.tags.join(", "),
-                        machine.target_host.clone().unwrap_or_default(),
+                        machine.config.system.clone().unwrap_or_default(),
+                        machine.config.tags.join(", "),
+                        machine.target_host.clone(),
                     ]);
                 }
                 table
@@ -957,11 +957,13 @@ mod tests {
 
     fn declared(class: Class) -> Machine {
         Machine {
-            attr_path: vec![],
-            system: None,
-            tags: vec![],
-            class,
-            target_host: None,
+            config: crate::inventory::Configuration {
+                attr_path: vec![],
+                system: None,
+                tags: vec![],
+                class,
+            },
+            target_host: "root@web1".into(),
         }
     }
 

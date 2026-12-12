@@ -16,7 +16,7 @@ pub enum Mode {
 #[serde(rename_all = "camelCase")]
 pub struct Bindings {
     pub target: String,
-    pub host_key: Option<String>,
+    pub host_key: String,
     pub current: String,
     pub profile: Option<String>,
 }
@@ -72,7 +72,7 @@ pub fn host_key(stderr: &str) -> Option<String> {
         .map(|word| word.trim_end_matches(',').to_string())
 }
 
-pub fn parse(out: &str, host_key: Option<String>, text: &str) -> Result<Reading, String> {
+pub fn parse(out: &str, host_key: String, text: &str) -> Result<Reading, String> {
     let (head, dry_activate) = text
         .split_once("\n@flops dry-activate\n")
         .ok_or("the reply has no dry-activate section")?;
@@ -153,14 +153,12 @@ pub fn read(
     let options = ["-v", "-o", "ControlPath=none"];
     let reply = machine::session(name, machine, &options, &script(out, current), verbose)?;
     check_current(name, current, &reply.stdout)?;
-    let host_key = match (&machine.target_host, host_key(&reply.stderr)) {
-        (Some(host), None) => {
-            return Err(failed(format!(
-                "ssh -v reported no host key fingerprint for {host}"
-            )));
-        }
-        (_, key) => key,
-    };
+    let host_key = host_key(&reply.stderr).ok_or_else(|| {
+        failed(format!(
+            "ssh -v reported no host key fingerprint for {}",
+            machine.target_host
+        ))
+    })?;
     parse(out, host_key, &reply.stdout).map_err(failed)
 }
 
@@ -218,7 +216,7 @@ would stop the following user units: g.service
     fn a_reading_binds_the_host_key_current_and_profile() {
         let reading = parse(
             OUT,
-            Some(KEY.into()),
+            KEY.into(),
             &reply("would restart the following units: a.service\n"),
         )
         .unwrap();
@@ -226,7 +224,7 @@ would stop the following user units: g.service
             reading.bindings,
             Bindings {
                 target: OUT.into(),
-                host_key: Some(KEY.into()),
+                host_key: KEY.into(),
                 current: CURRENT.into(),
                 profile: Some(CURRENT.into()),
             }
@@ -237,7 +235,7 @@ would stop the following user units: g.service
     #[test]
     fn dry_activate_output_that_looks_like_a_section_stays_in_other() {
         let text = reply("@flops profile\nsetting up /etc...\n");
-        let reading = parse(OUT, None, &text).unwrap();
+        let reading = parse(OUT, KEY.into(), &text).unwrap();
         assert_eq!(
             reading.predict.other,
             ["@flops profile", "setting up /etc..."]
@@ -248,7 +246,10 @@ would stop the following user units: g.service
     #[test]
     fn a_machine_without_a_profile_binds_none() {
         let text = reply("").replace(&format!("@flops profile\n{CURRENT}\n"), "@flops profile\n");
-        assert_eq!(parse(OUT, None, &text).unwrap().bindings.profile, None);
+        assert_eq!(
+            parse(OUT, KEY.into(), &text).unwrap().bindings.profile,
+            None
+        );
     }
 
     #[test]
@@ -280,7 +281,7 @@ would stop the following user units: g.service
     fn a_failed_dry_activation_is_an_error_with_its_output() {
         let text = reply("activation script failed\n")
             .replace("dry-activate-status\n0\n", "dry-activate-status\n1\n");
-        let error = parse(OUT, None, &text).unwrap_err();
+        let error = parse(OUT, KEY.into(), &text).unwrap_err();
         assert!(error.contains("activation script failed"), "{error}");
     }
 

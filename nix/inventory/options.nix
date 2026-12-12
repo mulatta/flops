@@ -1,12 +1,10 @@
 {
-  config,
   lib,
   inputs,
   ...
 }:
 let
   inherit (lib) types mkOption;
-  inventory = config;
 in
 {
   options = {
@@ -82,10 +80,11 @@ in
                 description = "The platform string. flops sets `nixpkgs.hostPlatform` to it with `lib.mkDefault`.";
               };
               targetHost = mkOption {
-                type = types.nullOr types.str;
-                default = null;
+                type = types.str;
+                default = "root@${name}";
+                defaultText = lib.literalMD "`root@<name>`";
                 example = "root@web1.example";
-                description = "`user@host` for SSH. `null` means the machine that runs the CLI.";
+                description = "SSH destination for this machine, even when it runs the CLI.";
               };
               tags = mkOption {
                 type = types.listOf types.str;
@@ -96,12 +95,6 @@ in
                 type = types.listOf types.deferredModule;
                 default = [ ];
                 description = "The machine's own configuration.";
-              };
-              confirmTimeout = mkOption {
-                type = types.ints.positive;
-                default = inventory.confirmTimeout;
-                defaultText = lib.literalExpression "confirmTimeout";
-                description = "Seconds that `flops apply` waits for confirmation on this machine.";
               };
               external = mkOption {
                 type = types.bool;
@@ -214,12 +207,6 @@ in
       };
       defaultText = lib.literalExpression "{ inherit inputs self; }";
       description = "Passed to every generated configuration. flops replaces `self`, and `inputs.self`, with a copy that has no fetch metadata.";
-    };
-
-    confirmTimeout = mkOption {
-      type = types.ints.positive;
-      default = 120;
-      description = "Seconds that `flops apply` waits for confirmation before it rolls back.";
     };
   };
 }

@@ -18,7 +18,7 @@ use std::process::ExitCode;
 use cli::{Command, Target};
 use compare::{Model, Verdict};
 use eval::{Flake, Iets, Source};
-use inventory::{Class, Inventory, Machine};
+use inventory::{Class, Configuration, Inventory, Machine};
 use machine::Observation;
 use output::{
     DiffResult, Difference, Error, Evidence, MachineDiff, MachinePlan, MachineStatus, PlanResult,
@@ -50,7 +50,7 @@ fn main() -> ExitCode {
         Command::Help => Ok(Report::Help),
         Command::Version => Ok(Report::Version),
         Command::Machines => Flake::open(&args.flake).and_then(|flake| {
-            let inventory = iets.inventory(&flake.resolve(&Ref::WorkTree)?)?;
+            let inventory = iets.targets(&flake)?;
             Ok(Report::Machines(output::Machines {
                 machines: inventory
                     .machines
@@ -64,7 +64,7 @@ fn main() -> ExitCode {
         }
         Command::Show { target } | Command::Generations { target } => Flake::open(&args.flake)
             .and_then(|flake| {
-                let inventory = iets.inventory(&flake.resolve(&Ref::WorkTree)?)?;
+                let inventory = iets.targets(&flake)?;
                 let host = target.one(&inventory)?;
                 let observation =
                     machine::observe(&host, &inventory.machines[&host], iets.verbose)?;
@@ -129,29 +129,29 @@ fn now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-fn path(machine: &Machine, rest: &[&str]) -> Vec<String> {
+fn path(machine: &Configuration, rest: &[&str]) -> Vec<String> {
     let rest = rest.iter().map(|s| s.to_string());
     machine.attr_path.iter().cloned().chain(rest).collect()
 }
 
-fn toplevel(source: &Source, machine: &Machine) -> String {
+fn toplevel(source: &Source, machine: &Configuration) -> String {
     source.installable(&path(machine, &["config", "system", "build", "toplevel"]))
 }
 
-fn model(iets: &Iets, source: &Source, machine: &Machine) -> Result<Model, Error> {
+fn model(iets: &Iets, source: &Source, machine: &Configuration) -> Result<Model, Error> {
     iets.eval(&source.installable(&path(machine, &["config", "flops", "model"])))
 }
 
 struct System {
     source: Source,
-    machine: Machine,
+    machine: Configuration,
     out: String,
     generation: Option<u32>,
     evidence: Evidence,
 }
 
 enum Side {
-    Tree(Source, Inventory),
+    Tree(Source, Inventory<Configuration>),
     Store(Stored),
     OnMachine(Ref),
 }
@@ -206,7 +206,7 @@ impl Side {
 
 struct Stored {
     source: Source,
-    inventory: Option<Inventory>,
+    inventory: Option<Inventory<Configuration>>,
     observed: resolve::Observed,
 }
 
@@ -241,7 +241,7 @@ impl Stored {
             .inventory
             .as_ref()
             .and_then(|inventory| inventory.machines.get(host))
-            .unwrap_or(local);
+            .unwrap_or(&local.config);
         let system = System::evaluate(iets, &self.source, machine)?;
         resolve::accept(&self.source.reference, &self.observed.link, &system.out)?;
         Ok(System {
@@ -253,7 +253,7 @@ impl Stored {
 }
 
 impl System {
-    fn evaluate(iets: &Iets, source: &Source, machine: &Machine) -> Result<System, Error> {
+    fn evaluate(iets: &Iets, source: &Source, machine: &Configuration) -> Result<System, Error> {
         let out = iets.eval(&source.installable(&path(
             machine,
             &["config", "system", "build", "toplevel", "outPath"],
@@ -312,7 +312,7 @@ fn diff(
             machines.push(MachineDiff { name, difference });
         }
     } else {
-        let inventory = iets.inventory(&flake.resolve(&Ref::WorkTree)?)?;
+        let inventory = iets.targets(flake)?;
         for name in target.resolve(&[&inventory])? {
             let machine = &inventory.machines[&name];
             let observation = (matches!(from, Side::OnMachine(_))
@@ -355,7 +355,7 @@ fn compare_systems(iets: &Iets, from: System, to: System) -> Result<Difference, 
 }
 
 fn status(flake: &Flake, iets: &Iets, target: &Target) -> Result<Report, Error> {
-    let inventory = iets.inventory(&flake.resolve(&Ref::WorkTree)?)?;
+    let inventory = iets.targets(flake)?;
     let names = target.resolve(&[&inventory])?;
     let checkout = flake.checkout();
     let reference = checkout.and_then(position::reference);
@@ -400,11 +400,11 @@ fn plan(
     mode: Mode,
     file: Option<&std::path::Path>,
 ) -> Result<Report, Error> {
-    let inventory = iets.inventory(&flake.resolve(&Ref::WorkTree)?)?;
+    let inventory = iets.targets(flake)?;
     let names = target.resolve(&[&inventory])?;
     if let Some(name) = names
         .iter()
-        .find(|name| inventory.machines[*name].class == Class::Darwin)
+        .find(|name| inventory.machines[*name].config.class == Class::Darwin)
     {
         return Err(Error::flops(
             "unsupported-platform",

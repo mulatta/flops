@@ -356,8 +356,8 @@ the SSH session. The unit:
 3. Checks the plan's bindings.
 4. Activates the target with `switch-to-configuration test`. The profile and
    the boot entry stay unchanged.
-5. Waits `confirmTimeout` seconds for a confirmation that carries this
-   deploy's token.
+5. Waits for a confirmation that carries this deploy's token or for the
+   timer to expire.
 6. On confirmation, sets the system profile and runs
    `switch-to-configuration boot`. Without one, activates the previous system
    again.

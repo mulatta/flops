@@ -48,7 +48,9 @@ that CI builds from git.
 | `log HOST [-n N]` | Print the ledger, newest first | Read |
 
 `diff` without `--from` compares from the observed `current` system of each selected machine.
-With `--from`, both references must be local: git revisions, `wt`, or local store paths. This comparison uses no SSH.
+With `--from`, use git revisions, `wt`, or local store paths for both references.
+This comparison uses no SSH. Two revisions can be compared even if an older
+inventory lacks `targetHost`.
 
 `plan` runs the target system's `switch-to-configuration dry-activate` as
 root on the machine. That is code of the target: it takes the switch lock in
@@ -60,7 +62,7 @@ the remote UID and `/run/current-system`. A non-root UID is a
 `tool-failed` error. A changed current system is a `binding-changed`
 error with exit code 3. Both checks run before flops copies the target.
 
-When the local store has the target path and the machine has a `targetHost`,
+When the local store has the target path,
 flops copies the path with `nix copy --to ssh-ng://TARGETHOST --no-check-sigs`.
 Otherwise the path must be in the machine's store or in a cache it trusts.
 
@@ -85,9 +87,8 @@ The plan's mode decides what `apply` changes:
 | `--boot` | No | Set |
 | `--test` | Yes | Unchanged |
 
-In the default mode and with `--test`, `apply` waits `confirmTimeout`
-seconds for confirmation and activates the previous system again when none
-arrives.
+In the default mode and with `--test`, `apply` activates the previous
+system again if confirmation times out.
 
 ## Migrating from `status --to`
 
@@ -105,15 +106,23 @@ when the output paths match.
 
 ## Reading a machine
 
-flops reads a machine with one `ssh` call and sends the commands on standard
-input:
+flops connects over SSH to `machines.<name>.targetHost`, even when you run
+flops on that machine. The inventory defaults to `root@<name>`. You can
+[set a common suffix](inventory.md#adding-fields-to-machines) or override
+the address for one machine. Check the addresses with `flops machines`.
+
+If an older flake omits `targetHost` or returns `null` for any machine,
+flops stops before it connects. Update the flake's flops input and remove
+any `targetHost = null;` declarations. If SSH cannot resolve the host name,
+flops exits with code 75.
+
+flops sends the commands for one observation on standard input to `ssh`.
 
 ```
 ssh -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- TARGETHOST sh -s
 ```
 
-A machine whose `targetHost` is `null` runs `sh -s` locally. On both
-platforms, flops reads the current system, the system profile and its
+On both platforms, flops reads the current system, the system profile and its
 generations, and each system's `flops/source` and `flops/revision`.
 `status` reads the selected machines in parallel.
 

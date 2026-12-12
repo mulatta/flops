@@ -239,12 +239,12 @@ const SSH_OPTIONS: [&str; 8] = [
 ];
 
 pub fn observe(name: &str, machine: &Machine, verbose: bool) -> Result<Observation, Error> {
-    let script = match machine.class {
+    let script = match machine.config.class {
         Class::Nixos => NIXOS,
         Class::Darwin => DARWIN,
     };
     let reply = session(name, machine, &[], &format!("{SCRIPT}{script}"), verbose)?;
-    parse(machine.class, &reply.stdout)
+    parse(machine.config.class, &reply.stdout)
         .map_err(|e| Error::flops("tool-failed", format!("{name}: {e}")))
 }
 
@@ -260,14 +260,11 @@ pub fn session(
     script: &str,
     verbose: bool,
 ) -> Result<Reply, Error> {
-    let mut words = vec!["sh", "-s"];
-    if let Some(host) = &machine.target_host {
-        let ssh = std::iter::once("ssh")
-            .chain(options.iter().copied())
-            .chain(SSH_OPTIONS)
-            .chain(["--", host]);
-        words.splice(0..0, ssh);
-    }
+    let host = machine.target_host.as_str();
+    let mut words = vec!["ssh"];
+    words.extend_from_slice(options);
+    words.extend(SSH_OPTIONS);
+    words.extend(["--", host, "sh", "-s"]);
     let output = run(&words, None, script.as_bytes(), verbose)?;
     let reply = Reply {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -277,9 +274,9 @@ pub fn session(
         .filter(|line| !line.starts_with("debug1: "))
         .collect();
     let stderr = stderr.join("\n");
-    match (output.status.code(), &machine.target_host) {
-        (Some(0), _) => Ok(reply),
-        (Some(255), Some(host)) => Err(Error::unreachable(format!("{host}: {stderr}"))),
+    match output.status.code() {
+        Some(0) => Ok(reply),
+        Some(255) => Err(Error::unreachable(format!("{host}: {stderr}"))),
         _ => Err(Error::flops(
             "tool-failed",
             format!(
@@ -304,17 +301,17 @@ pub fn store_url(host: &str) -> Result<String, Error> {
 }
 
 pub fn fetch(machine: &Machine, path: &str, verbose: bool) -> Result<(), Error> {
-    match &machine.target_host {
-        Some(host) if !std::path::Path::new(path).exists() => copy(host, "--from", path, verbose),
-        _ => Ok(()),
+    if !std::path::Path::new(path).exists() {
+        copy(&machine.target_host, "--from", path, verbose)?;
     }
+    Ok(())
 }
 
 pub fn send(machine: &Machine, path: &str, verbose: bool) -> Result<(), Error> {
-    match &machine.target_host {
-        Some(host) if std::path::Path::new(path).exists() => copy(host, "--to", path, verbose),
-        _ => Ok(()),
+    if std::path::Path::new(path).exists() {
+        copy(&machine.target_host, "--to", path, verbose)?;
     }
+    Ok(())
 }
 
 fn copy(host: &str, direction: &str, path: &str, verbose: bool) -> Result<(), Error> {

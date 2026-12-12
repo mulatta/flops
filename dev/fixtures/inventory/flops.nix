@@ -21,6 +21,5 @@
     targetHost = "root@ext.example";
     tags = [ "server" ];
     external = true;
-    confirmTimeout = 60;
   };
 }

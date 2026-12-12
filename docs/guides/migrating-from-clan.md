@@ -40,6 +40,11 @@ into its clan configuration. In a flake-parts flake with clan's flake module,
 }
 ```
 
+Run `flops machines` to check the SSH destinations. flops uses `root@web1`
+unless you set `targetHost` as above. It uses SSH even on the machine that
+runs flops. If several names share a domain, you can
+[set a common suffix](../reference/inventory.md#adding-fields-to-machines).
+
 To try a local checkout of flops, set the input to
 `git+file:///path/to/flops?rev=<commit>`, where `<commit>` is the full
 40-character commit hash. The options are in

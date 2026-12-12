@@ -36,8 +36,11 @@ Import the file with `flops.inventory` in `flake.nix`.
 }
 ```
 
-flops builds `nixosConfigurations.web1`. List the machines and inspect
-the changes for `web1`.
+flops builds `nixosConfigurations.web1`. `flops machines` lists the inventory
+without connecting. The other commands below use SSH, even on `web1` itself.
+The default `targetHost` is `root@web1`. This example sets it to
+`root@web1.example`. You can also
+[set a common suffix](docs/reference/inventory.md#adding-fields-to-machines).
 
 ```sh
 flops machines
