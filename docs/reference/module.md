@@ -142,6 +142,8 @@ imports `flops.externalModules.<machine>`, receives the module argument
 | Attribute | Content |
 |---|---|
 | `machine` | The name of this machine in the inventory |
+| `networks.<name>` | The [network](inventory.md#networks) declaration with `interface`, `domain`, `hosts`, and `members`, even for networks this machine has not joined |
+| `networks.<name>.members.<machine>` | The member's `ipv4` and `ipv6` strings. A missing address is `null`. |
 | `machines.<name>.class` | `"nixos"` or `"darwin"` |
 | `machines.<name>.system` | The platform string |
 | `machines.<name>.tags` | The declared tags that the machine lists, without built-in tags |

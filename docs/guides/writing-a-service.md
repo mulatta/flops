@@ -64,6 +64,10 @@ The exact attributes are in [Service module](../reference/service.md) and
 
 	```nix
 	{ agents, retention }:
+	{ inventory, ... }:
+	let
+		inherit (inventory.networks.metrics) domain;
+	in
 	{
 		services.prometheus = {
 			enable = true;
@@ -72,7 +76,7 @@ The exact attributes are in [Service module](../reference/service.md) and
 				{
 					job_name = "node";
 					static_configs = [
-						{ targets = map (agent: "${agent}:9100") agents; }
+						{ targets = map (agent: "${agent}.${domain}:9100") agents; }
 					];
 				}
 			];
@@ -101,7 +105,9 @@ A machine whose class has no module in the result gets nothing.
 
 ## Apply the service in the inventory
 
-Add an instance to `flops.nix`. Choose an instance name and set
+Declare the [network](../reference/inventory.md#networks) that connects the
+server and agents in `flops.nix`. Use the interface and addresses you
+configured on the machines. Choose an instance name and set
 `instances.<name>.service` to the module you wrote.
 
 ```nix
@@ -119,6 +125,13 @@ Add an instance to `flops.nix`. Choose an instance name and set
 		modules = [ ./machines/web2 ];
 	};
 
+	networks.metrics = {
+		interface = "wg0";
+		domain = "metrics.example";
+		members.web1.ipv4 = "192.0.2.1";
+		members.web2.ipv4 = "192.0.2.2";
+	};
+
 	instances.monitoring = {
 		service = ./services/monitoring;
 		roles.server.machines.web1.settings.retention = "90d";
@@ -128,6 +141,8 @@ Add an instance to `flops.nix`. Choose an instance name and set
 ```
 
 `web1` is the server. Every NixOS machine, `web1` included, is an agent.
+flops adds `web1.metrics.example` and `web2.metrics.example` to both hosts
+files. Prometheus uses those names to reach the agents on port 9100.
 Run `flops machines` to check the default SSH destinations, `root@web1`
 and `root@web2`. If those names need a domain, you can
 [set a common suffix](../reference/inventory.md#adding-fields-to-machines).

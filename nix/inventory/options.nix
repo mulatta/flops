@@ -120,6 +120,52 @@ in
       );
     };
 
+    networks = mkOption {
+      default = { };
+      description = "Networks keyed by name.";
+      type = types.attrsOf (
+        types.submodule {
+          options = {
+            interface = mkOption {
+              type = types.nonEmptyStr;
+              example = "wg0";
+              description = "The interface name that machine modules use for this network.";
+            };
+            domain = mkOption {
+              type = types.str;
+              example = "lan.example";
+              description = "The domain appended to each member's machine name.";
+            };
+            hosts = mkOption {
+              type = types.bool;
+              default = true;
+              description = "Add all members to each member's hosts file.";
+            };
+            members = mkOption {
+              default = { };
+              description = "Addresses on this network, keyed by machine name.";
+              type = types.attrsOf (
+                types.submodule {
+                  options = {
+                    ipv4 = mkOption {
+                      type = types.nullOr types.str;
+                      default = null;
+                      description = "The member's IPv4 address without a prefix length.";
+                    };
+                    ipv6 = mkOption {
+                      type = types.nullOr types.str;
+                      default = null;
+                      description = "The member's IPv6 address without a prefix length.";
+                    };
+                  };
+                }
+              );
+            };
+          };
+        }
+      );
+    };
+
     instances = mkOption {
       default = { };
       description = "Service instances, keyed by instance name.";

@@ -611,3 +611,14 @@ in
     assert evaluates (lib.attrNames (partsOn [ "x86_64-netbsd" ] [ ] { }).checks.x86_64-netbsd);
     pass "inventory-flake-parts" [ ];
 }
+// import ./networks.nix {
+  inherit
+    lib
+    pkgs
+    evalError
+    fixture
+    withFixture
+    nixos
+    pass
+    ;
+}

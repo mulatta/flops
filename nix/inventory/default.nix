@@ -47,6 +47,8 @@ let
 
   tags = import ./membership.nix { inherit lib; } inventory;
 
+  networking = import ./networks.nix { inherit lib; } inventory;
+
   instances = import ./instances.nix { inherit lib; } { inherit inventory tags; };
 
   failures = map (rule: { inherit (rule) name message; }) (
@@ -59,6 +61,7 @@ let
     else
       builtins.deepSeq [
         tags
+        networking.check
         (lib.mapAttrs (_: machine: machine.tags) inventory.machines)
       ] null;
 
@@ -73,6 +76,7 @@ let
         darwin = ../module/darwin.nix;
       }
       .${machine.class}
+      (networking.module name machine.class)
     ]
     ++ instances.modules name machine;
     options.flops.machine = lib.mkOption {
@@ -84,6 +88,7 @@ let
       _module.args.inventory = {
         machine = name;
         inherit machines;
+        inherit (networking) networks;
       };
       flops = {
         flake = self;

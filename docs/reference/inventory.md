@@ -2,8 +2,8 @@
 
 Status: implemented.
 
-The inventory module declares your machines, their tags, and the services that
-span machines. flops evaluates it once and produces the machine
+The inventory module declares machines, tags, networks, and services that span
+machines. flops evaluates it once and produces the machine
 configurations, a module per external machine, the data that the CLI reads,
 and checks.
 
@@ -96,6 +96,7 @@ as a module argument.
 |---|---|---|---|
 | `tags.<name>` | string | none | Declares a tag, with a one-line description |
 | `machines.<name>` | machine | none | See [Machines](#machines) |
+| `networks.<name>` | network | none | See [Networks](#networks) |
 | `assertions` | list of assertions | `[ ]` | See [Inventory assertions](#inventory-assertions) |
 | `instances.<name>` | service instance | none | See [Service instances](#service-instances) |
 | `pkgs` | lazy attribute set of raw values | `inputs.nixpkgs.legacyPackages` | One [package set](#package-sets) per system |
@@ -207,6 +208,48 @@ Evaluation fails when:
 - A role names a tag that is neither declared nor built in.
 
 A declared tag that no machine has is a warning.
+
+## Networks
+
+Each `networks.<name>` declares the addresses of machines on one network.
+You can set addresses directly or compute them in an inventory module.
+flops leaves interface setup, address assignment, and routing to your
+machine or service modules. Network membership does not change `targetHost`.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `interface` | nonempty string | required | The interface name available to machine modules |
+| `domain` | string | required | The suffix in `<machine>.<domain>`, for example `lan` or `lan.example` |
+| `hosts` | boolean | `true` | Add all members to each member's hosts file |
+| `members` | attribute set | `{ }` | Members keyed by machine name |
+| `members.<machine>.ipv4` | null or string | `null` | An IPv4 address without a prefix length |
+| `members.<machine>.ipv6` | null or string | `null` | An IPv6 address without a prefix length |
+
+Every member must be a declared machine and have at least one address.
+One member can have both an IPv4 and an IPv6 address. Addresses must be
+unique within a network. Across networks, the same name can have only one
+address per family. Name comparisons ignore case. The domain and the full
+name must each fit in 253 characters. Each dot-separated label must have
+1 to 63 ASCII letters, digits, or hyphens and start and end with a letter
+or digit.
+
+Evaluating any machine configuration or `flops.externalModules.<machine>`
+checks every network, including those with `hosts = false`. Machine modules
+can read every network through [`inventory.networks`](module.md#the-inventory-argument).
+The CLI does not use network addresses, so `flops.data` omits networks and
+does not evaluate their addresses.
+
+With `hosts = true`, each member gets an entry for every member, including
+itself, under `<machine>.<domain>`. External machines get the same entries
+when they import their flops module. Nonmembers get no entries. Set
+`hosts = false` when another tool manages names for that network.
+
+- On NixOS, flops adds the names to `networking.hosts`.
+- The pinned nix-darwin has no `networking.hosts` option. In
+  `system.activationScripts.postActivation`, flops replaces the lines in
+  `/etc/hosts` that end in ` # flops inventory`. It removes those lines when
+  the machine leaves its last network. If `/etc/hosts` is a symlink, flops
+  refuses to replace it.
 
 ## Inventory assertions
 
