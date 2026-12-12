@@ -203,8 +203,9 @@ scope, and first owning process. A wildcard bind has scope `all`. A scoped
 address shows its interface. For other addresses, flops shows the interface
 when exactly one interface has that address, or the address itself otherwise.
 IPv4 and IPv6 sockets with the same protocol, port, and scope share a row.
-When several processes own the port, `+N` counts the others. An empty owner
-means the account saw no process for that socket.
+The scope and owner columns line up across port rows. The owner column shows
+the first process name. `+N` counts other distinct names that own the port.
+An empty owner means the account saw no process for that socket.
 
 Ports appear in protocol and numeric port order. Only the first `port` or
 `failed` row carries its field name. The last row, such as `local  9 ports`,

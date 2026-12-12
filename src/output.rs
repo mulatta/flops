@@ -9,7 +9,7 @@ use Evidence::{Computed, Observed};
 use crate::compare::{Condition, ModelDiff};
 use crate::eval::Source as System;
 use crate::fleet::{Class, Machine};
-use crate::listener::{Listener, Owner};
+use crate::listener::Listener;
 use crate::machine::{Generation, Link, Observation};
 use crate::plan::{Bindings, Mode, Prediction};
 use crate::position::{Place, Position};
@@ -769,30 +769,39 @@ fn show_ports(table: &mut Table, listeners: &[Listener]) {
             .entry((listener.protocol, listener.port))
             .or_insert_with(BTreeMap::new);
         if let Some(scope) = listener.reachable_scope() {
-            let owners: &mut Vec<&Owner> = scopes.entry(scope).or_default();
+            let names: &mut Vec<&str> = scopes.entry(scope).or_default();
             for owner in listener.owners.known().into_iter().flatten() {
-                if !owners.contains(&owner) {
-                    owners.push(owner);
+                let name = owner.name.as_str();
+                if !names.contains(&name) {
+                    names.push(name);
                 }
             }
         }
     }
 
     let local = ports.values().filter(|scopes| scopes.is_empty()).count();
-    let mut key = "port";
+    let mut rows = Vec::new();
+    let mut port_width = 0;
+    let mut scope_width = 0;
     for ((protocol, port), scopes) in ports {
-        for (scope, owners) in scopes {
-            let mut value = format!("{protocol}/{port}  {scope}");
-            if let Some((first, rest)) = owners.split_first() {
-                value.push_str("  ");
-                value.push_str(&first.name);
-                if !rest.is_empty() {
-                    value.push_str(&format!(" +{}", rest.len()));
-                }
-            }
-            table.row([key.into(), value]);
-            key = "";
+        for (scope, names) in scopes {
+            let port = format!("{protocol}/{port}");
+            let owner = match names.as_slice() {
+                [] => String::new(),
+                [name] => name.to_string(),
+                [first, rest @ ..] => format!("{first} +{}", rest.len()),
+            };
+            port_width = port_width.max(port.len());
+            scope_width = scope_width.max(scope.chars().count());
+            rows.push((port, scope, owner));
         }
+    }
+    for (index, (port, scope, owner)) in rows.into_iter().enumerate() {
+        let key = if index == 0 { "port" } else { "" };
+        table.row([
+            key.into(),
+            format!("{port:<port_width$}  {scope:<scope_width$}  {owner}"),
+        ]);
     }
     if local > 0 {
         let unit = if local == 1 { "port" } else { "ports" };

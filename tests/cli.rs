@@ -892,8 +892,8 @@ tcp LISTEN 0 1 [::1]:53 [::]:*
 tcp LISTEN 0 1 127.1.2.3:53 0.0.0.0:*
 udp UNCONN 0 0 [fe80::1]%lo:53 [::]:*
 tcp LISTEN 0 1 192.0.2.2:443 0.0.0.0:*
-tcp LISTEN 0 1 192.0.2.1:443 0.0.0.0:*
-tcp LISTEN 0 1 [fe80::1%net0]:443 [::]:*
+tcp LISTEN 0 1 192.0.2.1:443 0.0.0.0:* users:(("worker",pid=3,fd=1))
+tcp LISTEN 0 1 [fe80::1%net0]:443 [::]:* users:(("worker",pid=4,fd=1),("helper",pid=5,fd=1))
 tcp LISTEN 0 1 0.0.0.0:22 0.0.0.0:* users:(("server",pid=1,fd=3))
 tcp LISTEN 0 1 [::]:22 [::]:* users:(("server",pid=1,fd=4),("server",pid=2,fd=3))
 tcp LISTEN 0 1 127.0.0.1:22 0.0.0.0:*
@@ -917,15 +917,28 @@ tcp LISTEN 0 1 127.0.0.1:22 0.0.0.0:*
             ["profile", "2"],
             ["failed", "alpha.service"],
             ["", "beta.service"],
-            ["port", "tcp/22  all  server +1"],
+            ["port", "tcp/22   all        server"],
             ["", "tcp/443  192.0.2.2"],
-            ["", "tcp/443  net0"],
-            ["", "udp/22  all"],
+            ["", "tcp/443  net0       worker +1"],
+            ["", "udp/22   all"],
             ["local", "2 ports"],
         ]
     );
     let (_, json) = repo.json(&["show", "web1"]);
     assert_eq!(json["listeners"]["value"].as_array().unwrap().len(), 10);
+    let socket = json["listeners"]["value"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|socket| socket["address"] == "[::]")
+        .unwrap();
+    assert_eq!(
+        socket["owners"]["value"],
+        json!([
+            {"name": "server", "pid": 1},
+            {"name": "server", "pid": 2}
+        ])
+    );
     assert_eq!(json["revision"]["value"], "1234567890-dirty");
 }
 
