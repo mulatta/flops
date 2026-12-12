@@ -72,6 +72,7 @@ done
 s failed; systemctl --failed --no-legend --plain || exit 1
 s uid; id -u || exit 1
 s listeners; ss -tulnpH || exit 1
+s interfaces; ip -o address show | awk '$3 == "inet" || $3 == "inet6" {print $2, $4}'
 "#;
 
 const DARWIN: &str = r#"s failed; launchctl list || exit 1
@@ -84,6 +85,7 @@ sockets() {
 }
 sockets -iTCP -sTCP:LISTEN 3>&1 || exit 1
 sockets -iUDP 3>&1 || exit 1
+s interfaces; ifconfig | awk '/^[^[:space:]]/ {dev=$1; sub(/:$/, "", dev)} $1 == "inet" || $1 == "inet6" {print dev, $2}'
 "#;
 
 pub fn readlink(text: &str) -> Option<String> {
@@ -190,7 +192,7 @@ pub fn parse(class: Class, text: &str) -> Result<Observation, String> {
                 .and_then(revision),
         })
     };
-    let (nixos, failed_units, listeners) = match class {
+    let (nixos, failed_units, mut listeners) = match class {
         Class::Darwin => (
             None,
             failed_jobs(section("failed")?),
@@ -214,6 +216,7 @@ pub fn parse(class: Class, text: &str) -> Result<Observation, String> {
             )?,
         ),
     };
+    listener::name_interfaces(&mut listeners, section("interfaces").unwrap_or_default());
     Ok(Observation {
         current: link("current")?,
         profile: profile(section("profile")?),

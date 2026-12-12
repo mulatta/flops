@@ -878,16 +878,31 @@ fn status_text_names_an_unreachable_machine_and_the_comparison() {
 }
 
 #[test]
-fn show_lists_one_failed_unit_or_listener_per_row() {
-    let repo = Repo::new("show-lists");
+fn show_groups_reachable_ports_and_counts_loopback_only_ports() {
+    let repo = Repo::new("show-ports");
     repo.commit(&[("flake.nix", &flake(&[host("web1", "nixos")]))]);
-    let mut reply = nixos(B, S, A, "alpha.service\nbeta.service\n");
-    let listeners = &mut reply
+    let mut reply = nixos(B, S, B, "alpha.service\nbeta.service\n");
+    reply.push(("current-revision", "1234567890-dirty\n".into()));
+    reply.push((
+        "interfaces",
+        "net0 192.0.2.1/24\nnet0 192.0.2.2/24\nnet1 192.0.2.2/24\n".into(),
+    ));
+    let sockets = r#"udp UNCONN 0 0 *:22 *:*
+tcp LISTEN 0 1 [::1]:53 [::]:*
+tcp LISTEN 0 1 127.1.2.3:53 0.0.0.0:*
+udp UNCONN 0 0 [fe80::1]%lo:53 [::]:*
+tcp LISTEN 0 1 192.0.2.2:443 0.0.0.0:*
+tcp LISTEN 0 1 192.0.2.1:443 0.0.0.0:*
+tcp LISTEN 0 1 [fe80::1%net0]:443 [::]:*
+tcp LISTEN 0 1 0.0.0.0:22 0.0.0.0:* users:(("server",pid=1,fd=3))
+tcp LISTEN 0 1 [::]:22 [::]:* users:(("server",pid=1,fd=4),("server",pid=2,fd=3))
+tcp LISTEN 0 1 127.0.0.1:22 0.0.0.0:*
+"#;
+    reply
         .iter_mut()
         .find(|(key, _)| *key == "listeners")
         .unwrap()
-        .1;
-    listeners.push_str("tcp LISTEN 0 128 [::1]:443 [::]:*\n");
+        .1 = sockets.into();
     repo.reply("root@web1.test", &sections(&reply));
     let text = String::from_utf8(repo.flops(&["show", "web1"]).stdout).unwrap();
     let rows: Vec<_> = text
@@ -896,14 +911,22 @@ fn show_lists_one_failed_unit_or_listener_per_row() {
         .map(cells)
         .collect();
     assert_eq!(
-        &rows[5..],
+        &rows[1..],
         [
+            ["current", "nixos 27.05.1234 bbbbbbb rev 1234567-dirty"],
+            ["profile", "2"],
             ["failed", "alpha.service"],
             ["", "beta.service"],
-            ["listen", "0.0.0.0:22"],
-            ["", "[::1]:443"],
+            ["port", "tcp/22  all  server +1"],
+            ["", "tcp/443  192.0.2.2"],
+            ["", "tcp/443  net0"],
+            ["", "udp/22  all"],
+            ["local", "2 ports"],
         ]
     );
+    let (_, json) = repo.json(&["show", "web1"]);
+    assert_eq!(json["listeners"]["value"].as_array().unwrap().len(), 10);
+    assert_eq!(json["revision"]["value"], "1234567890-dirty");
 }
 
 #[test]
@@ -927,7 +950,7 @@ fn show_and_generations_report_state_and_history_separately() {
             { "number": 2, "out": B, "source": S, "revision": null, "current": true, "booted": false }
         ])
     );
-    for (command, count) in [("show", 6), ("generations", 2)] {
+    for (command, count) in [("show", 4), ("generations", 2)] {
         let text = String::from_utf8(repo.flops(&[command]).stdout).unwrap();
         assert!(
             text.starts_with('╭') && text.trim_end().ends_with('╯'),
@@ -936,6 +959,8 @@ fn show_and_generations_report_state_and_history_separately() {
         let headers = cells(text.lines().nth(1).unwrap());
         if command == "show" {
             assert_eq!(headers, ["field", "value"]);
+            assert!(text.contains("booted"));
+            assert!(!text.contains("failed"));
         } else {
             assert_eq!(headers, ["generation", "system", "current", "booted"]);
         }
@@ -1123,7 +1148,13 @@ fn darwin_reports_failed_jobs_and_bound_sockets() {
             ("profile", "system-7-link\n"),
             ("generations", &format!("7 {A} \n")),
             ("failed", "PID Status Label\n- 0 org.nixos.healthy\n- -9 org.nixos.worker\n- 1 com.example.job\n"),
-            ("listeners", "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nlaunchd 1 root 20u IPv6 0x0 0t0 TCP *:22 (LISTEN)\nworker 2 user 3u IPv4 0x0 0t0 UDP 127.0.0.1:42\nworker 2 user 4u IPv4 0x0 0t0 UDP *:*\nworker 2 user 5u IPv4 0x0 0t0 UDP 127.0.0.1:43->127.0.0.1:44\n"),
+            ("listeners", "\
+COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME
+launchd 1 root 20u IPv6 0x0 0t0 TCP *:22 (LISTEN)
+worker 2 user 3u IPv4 0x0 0t0 UDP 127.0.0.1:42
+worker 2 user 4u IPv4 0x0 0t0 UDP *:*
+worker 2 user 5u IPv4 0x0 0t0 UDP 127.0.0.1:43->127.0.0.1:44
+"),
         ],
     );
     let (code, value) = repo.json(&["diff", "laptop", "--to", "booted"]);
@@ -1146,6 +1177,11 @@ fn darwin_reports_failed_jobs_and_bound_sockets() {
             {"protocol": "udp", "address": "127.0.0.1", "port": 42, "owners": {"evidence": "observed", "value": [{"name":"worker", "pid":2}]}}
         ])
     );
+    let text = String::from_utf8(repo.flops(&["show", "laptop"]).stdout).unwrap();
+    assert!(!text.contains("booted"));
+    assert!(!text.contains("unsupported-platform"));
+    assert!(text.contains("tcp/22  all  launchd"));
+    assert!(text.contains("1 port"));
     let (code, status) = repo.json(&["status", "laptop"]);
     assert_eq!(code, 0);
     assert_eq!(status["machines"][0]["state"], "problem");

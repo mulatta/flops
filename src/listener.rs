@@ -1,3 +1,7 @@
+use std::collections::BTreeMap;
+use std::fmt;
+use std::net::IpAddr;
+
 use serde::Serialize;
 
 use crate::output::{Obtained, observed};
@@ -7,6 +11,15 @@ use crate::output::{Obtained, observed};
 pub enum Protocol {
     Tcp,
     Udp,
+}
+
+impl fmt::Display for Protocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Tcp => "tcp",
+            Self::Udp => "udp",
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -19,8 +32,64 @@ pub struct Owner {
 pub struct Listener {
     pub protocol: Protocol,
     pub address: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
     pub port: u16,
     pub owners: Obtained<Vec<Owner>>,
+}
+
+fn address_parts(address: &str) -> (&str, Option<&str>) {
+    let (ip, interface) = address
+        .split_once('%')
+        .map_or((address, None), |(ip, interface)| {
+            (ip, Some(interface.trim_end_matches(']')))
+        });
+    (ip.trim_matches(['[', ']']), interface)
+}
+
+pub fn name_interfaces(listeners: &mut [Listener], text: &str) {
+    let mut interfaces = BTreeMap::new();
+    for line in text.lines() {
+        let Some((interface, address)) = line.split_once(' ') else {
+            continue;
+        };
+        let address = address
+            .split_once('/')
+            .map_or(address, |(address, _)| address);
+        let Ok(ip) = address_parts(address).0.parse::<IpAddr>() else {
+            continue;
+        };
+        let name = interface
+            .split_once('@')
+            .map_or(interface, |(name, _)| name);
+        let entry = interfaces.entry(ip.to_canonical()).or_insert(Some(name));
+        if *entry != Some(name) {
+            *entry = None;
+        }
+    }
+    for listener in listeners {
+        let (address, interface) = address_parts(&listener.address);
+        listener.interface = interface
+            .or_else(|| {
+                let ip = address.parse::<IpAddr>().ok()?.to_canonical();
+                interfaces.get(&ip).copied().flatten()
+            })
+            .map(String::from);
+    }
+}
+
+impl Listener {
+    pub fn reachable_scope(&self) -> Option<&str> {
+        let address = address_parts(&self.address).0;
+        let ip = address.parse::<IpAddr>().ok().map(|ip| ip.to_canonical());
+        match self.interface.as_deref() {
+            Some("lo" | "lo0") => None,
+            _ if ip.is_some_and(|ip| ip.is_loopback()) => None,
+            Some(interface) => Some(interface),
+            None if address == "*" || ip.is_some_and(|ip| ip.is_unspecified()) => Some("all"),
+            None => Some(address),
+        }
+    }
 }
 
 fn endpoint(local: &str) -> Option<(String, u16)> {
@@ -68,6 +137,7 @@ pub fn ss(text: &str, uid: u32) -> Result<Vec<Listener>, String> {
             Ok(Listener {
                 protocol,
                 address,
+                interface: None,
                 port,
                 owners,
             })
@@ -102,6 +172,7 @@ pub fn lsof(text: &str) -> Result<Vec<Listener>, String> {
         listeners.push(Listener {
             protocol,
             address,
+            interface: None,
             port,
             owners: Obtained::Known(observed(vec![owner])),
         });

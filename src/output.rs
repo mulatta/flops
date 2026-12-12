@@ -9,7 +9,7 @@ use Evidence::{Computed, Observed};
 use crate::compare::{Condition, ModelDiff};
 use crate::eval::Source as System;
 use crate::fleet::{Class, Machine};
-use crate::listener::Listener;
+use crate::listener::{Listener, Owner};
 use crate::machine::{Generation, Link, Observation};
 use crate::plan::{Bindings, Mode, Prediction};
 use crate::position::{Place, Position};
@@ -109,13 +109,6 @@ impl<T> Obtained<T> {
             value: (),
             evidence: (),
             reason: reason.to_string(),
-        }
-    }
-
-    fn display(&self, format: impl FnOnce(&T) -> String) -> String {
-        match self {
-            Self::Known(value) => format(&value.value),
-            Self::Unknown { reason, .. } => reason.clone(),
         }
     }
 
@@ -325,10 +318,11 @@ pub struct StatusResult {
 pub struct ShowResult {
     pub current: Evidenced<String>,
     pub booted: Obtained<String>,
+    pub revision: Evidenced<Option<String>>,
     pub source: Evidenced<Option<String>>,
     pub profile: Evidenced<Option<u32>>,
-    pub failed_units: Obtained<Vec<String>>,
-    pub listeners: Obtained<Vec<Listener>>,
+    pub failed_units: Evidenced<Vec<String>>,
+    pub listeners: Evidenced<Vec<Listener>>,
 }
 
 impl ShowResult {
@@ -336,10 +330,11 @@ impl ShowResult {
         ShowResult {
             current: observed(observation.current.out.clone()),
             booted: nixos(observation, |n| n.booted.out.clone()),
+            revision: observed(observation.current.revision.clone()),
             source: observed(observation.current.source.clone()),
             profile: observed(observation.profile),
-            failed_units: Obtained::Known(observed(observation.failed_units.clone())),
-            listeners: Obtained::Known(observed(observation.listeners.clone())),
+            failed_units: observed(observation.failed_units.clone()),
+            listeners: observed(observation.listeners.clone()),
         }
     }
 }
@@ -767,48 +762,67 @@ fn store_label(path: &str) -> String {
     format!("{label} {}", short(hash))
 }
 
-fn show_list<T>(
-    table: &mut Table,
-    field: &str,
-    values: &Obtained<Vec<T>>,
-    display: impl Fn(&T) -> String,
-) {
-    match values {
-        Obtained::Known(entries) => {
-            let mut entries = entries.value.iter().map(display);
-            table.row([field.into(), entries.next().unwrap_or_default()]);
-            for entry in entries {
-                table.row([String::new(), entry]);
+fn show_ports(table: &mut Table, listeners: &[Listener]) {
+    let mut ports = BTreeMap::new();
+    for listener in listeners {
+        let scopes = ports
+            .entry((listener.protocol, listener.port))
+            .or_insert_with(BTreeMap::new);
+        if let Some(scope) = listener.reachable_scope() {
+            let owners: &mut Vec<&Owner> = scopes.entry(scope).or_default();
+            for owner in listener.owners.known().into_iter().flatten() {
+                if !owners.contains(&owner) {
+                    owners.push(owner);
+                }
             }
         }
-        Obtained::Unknown { reason, .. } => table.row([field.into(), reason.clone()]),
+    }
+
+    let local = ports.values().filter(|scopes| scopes.is_empty()).count();
+    let mut key = "port";
+    for ((protocol, port), scopes) in ports {
+        for (scope, owners) in scopes {
+            let mut value = format!("{protocol}/{port}  {scope}");
+            if let Some((first, rest)) = owners.split_first() {
+                value.push_str("  ");
+                value.push_str(&first.name);
+                if !rest.is_empty() {
+                    value.push_str(&format!(" +{}", rest.len()));
+                }
+            }
+            table.row([key.into(), value]);
+            key = "";
+        }
+    }
+    if local > 0 {
+        let unit = if local == 1 { "port" } else { "ports" };
+        table.row(["local".into(), format!("{local} {unit}")]);
     }
 }
 
 fn show_text(show: &ShowResult) -> Table {
     let mut table = Table::new(&[("field", None), ("value", Some(Observed))]);
-    let mut row = |field: &str, value: String| table.row([field.into(), value]);
-    row("current", store_label(&show.current.value));
-    row("booted", show.booted.display(|s| store_label(s)));
-    row(
-        "source",
-        show.source
-            .value
-            .as_deref()
-            .map(store_label)
-            .unwrap_or_else(|| "none".into()),
-    );
-    row(
-        "profile",
-        show.profile
-            .value
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "none".into()),
-    );
-    show_list(&mut table, "failed", &show.failed_units, String::clone);
-    show_list(&mut table, "listen", &show.listeners, |listener| {
-        format!("{}:{}", listener.address, listener.port)
-    });
+    let mut current = store_label(&show.current.value);
+    if let Some(revision) = &show.revision.value {
+        let (commit, suffix) = revision.split_at(revision.find('-').unwrap_or(revision.len()));
+        current.push_str(&format!(" rev {}{suffix}", short(commit)));
+    }
+    table.row(["current".into(), current]);
+    if let Some(booted) = show
+        .booted
+        .known()
+        .filter(|path| *path != &show.current.value)
+    {
+        table.row(["booted".into(), store_label(booted)]);
+    }
+    if let Some(profile) = show.profile.value {
+        table.row(["profile".into(), profile.to_string()]);
+    }
+    for (index, unit) in show.failed_units.value.iter().enumerate() {
+        let key = if index == 0 { "failed" } else { "" };
+        table.row([key.into(), unit.clone()]);
+    }
+    show_ports(&mut table, &show.listeners.value);
     table
 }
 
