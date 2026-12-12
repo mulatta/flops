@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::fmt;
 use std::net::IpAddr;
 
 use serde::Serialize;
@@ -11,15 +10,6 @@ use crate::output::{Obtained, observed};
 pub enum Protocol {
     Tcp,
     Udp,
-}
-
-impl fmt::Display for Protocol {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Tcp => "tcp",
-            Self::Udp => "udp",
-        })
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -79,16 +69,12 @@ pub fn name_interfaces(listeners: &mut [Listener], text: &str) {
 }
 
 impl Listener {
-    pub fn reachable_scope(&self) -> Option<&str> {
-        let address = address_parts(&self.address).0;
-        let ip = address.parse::<IpAddr>().ok().map(|ip| ip.to_canonical());
-        match self.interface.as_deref() {
-            Some("lo" | "lo0") => None,
-            _ if ip.is_some_and(|ip| ip.is_loopback()) => None,
-            Some(interface) => Some(interface),
-            None if address == "*" || ip.is_some_and(|ip| ip.is_unspecified()) => Some("all"),
-            None => Some(address),
-        }
+    pub fn is_loopback(&self) -> bool {
+        matches!(self.interface.as_deref(), Some("lo" | "lo0"))
+            || address_parts(&self.address)
+                .0
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.to_canonical().is_loopback())
     }
 }
 

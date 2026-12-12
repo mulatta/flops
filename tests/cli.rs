@@ -893,7 +893,7 @@ fn status_text_keeps_reachable_and_unreachable_machines() {
 }
 
 #[test]
-fn show_groups_reachable_ports_and_counts_loopback_only_ports() {
+fn show_counts_each_protocol_and_port_once_across_addresses_and_scopes() {
     let repo = Repo::new("show-ports");
     repo.commit(&[("flake.nix", &flake(&[host("web1", "nixos")]))]);
     let mut reply = nixos(B, S, B, "alpha.service\nbeta.service\n");
@@ -932,18 +932,20 @@ tcp LISTEN 0 1 127.0.0.1:22 0.0.0.0:*
             ["profile", "2"],
             ["failed", "alpha.service"],
             ["", "beta.service"],
-            ["port", "tcp/22   all        server"],
-            ["", "tcp/443  192.0.2.2"],
-            ["", "tcp/443  net0       worker +1"],
-            ["", "udp/22   all"],
-            ["local", "2 ports"],
+            ["ports", "3 open, 2 local"],
         ]
     );
-    let (_, json) = repo.json(&["show", "web1"]);
-    assert_eq!(json["listeners"]["value"].as_array().unwrap().len(), 10);
-    let socket = json["listeners"]["value"]
-        .as_array()
-        .unwrap()
+    let (code, json) = repo.json(&["show", "web1"]);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["listeners"]["evidence"], "observed");
+    let sockets = json["listeners"]["value"].as_array().unwrap();
+    assert_eq!(sockets.len(), 10);
+    assert!(
+        sockets
+            .iter()
+            .any(|socket| socket["address"] == "192.0.2.1" && socket["interface"] == "net0")
+    );
+    let socket = sockets
         .iter()
         .find(|socket| socket["address"] == "[::]")
         .unwrap();
@@ -955,6 +957,27 @@ tcp LISTEN 0 1 127.0.0.1:22 0.0.0.0:*
         ])
     );
     assert_eq!(json["revision"]["value"], "1234567890-dirty");
+}
+
+#[test]
+fn show_distinguishes_no_listeners_from_loopback_only_ports() {
+    let repo = Repo::new("show-local");
+    repo.commit(&[("flake.nix", &flake(&[host("web1", "nixos")]))]);
+    let mut reply = nixos(B, S, B, "");
+    reply.retain(|(key, _)| *key != "listeners");
+    for (sockets, expected) in [
+        ("", "none"),
+        ("tcp LISTEN 0 1 [::1]:53 [::]:*\n", "1 local"),
+    ] {
+        let mut fields = sections(&reply);
+        fields.push(("listeners", sockets));
+        repo.reply("root@web1.test", &fields);
+        let text = String::from_utf8(repo.flops(&["show", "web1"]).stdout).unwrap();
+        assert!(
+            text.lines().any(|line| cells(line) == ["ports", expected]),
+            "{text}"
+        );
+    }
 }
 
 #[test]
@@ -1016,17 +1039,22 @@ fn show_reports_udp_processes_and_why_an_owner_is_missing() {
     repo.reply("root@web1.test", &sections(&reply));
     let (code, value) = repo.json(&["show", "web1"]);
     assert_eq!(code, 0, "{value}");
-    let listeners = &value["listeners"]["value"];
     assert_eq!(
-        listeners[0]["owners"],
-        json!({"value": null, "evidence": null, "reason": "needs-root"})
-    );
-    assert_eq!(
-        listeners[1],
+        value["listeners"],
         json!({
-            "protocol": "udp", "address": "[::]", "port": 655,
-            "owners": {"value": [{"name": "test daemon", "pid": 1}, {"name": "helper", "pid": 2}], "evidence": "observed"}
+            "evidence": "observed",
+            "value": [
+                {"protocol": "tcp", "address": "0.0.0.0", "port": 22,
+                 "owners": {"value": null, "evidence": null, "reason": "needs-root"}},
+                {"protocol": "udp", "address": "[::]", "port": 655,
+                 "owners": {"value": [{"name": "test daemon", "pid": 1}, {"name": "helper", "pid": 2}], "evidence": "observed"}}
+            ]
         })
+    );
+    let text = String::from_utf8(repo.flops(&["show", "web1"]).stdout).unwrap();
+    assert!(
+        text.lines().any(|line| cells(line) == ["ports", "2 open"]),
+        "{text}"
     );
 }
 
@@ -1196,17 +1224,19 @@ worker 2 user 5u IPv4 0x0 0t0 UDP 127.0.0.1:43->127.0.0.1:44
     let text = String::from_utf8(repo.flops(&["show", "laptop"]).stdout).unwrap();
     assert!(!text.contains("booted"));
     assert!(!text.contains("unsupported-platform"));
-    assert!(text.contains("tcp/22  all  launchd"));
-    assert!(text.contains("1 port"));
+    assert!(
+        text.lines()
+            .any(|line| cells(line) == ["ports", "1 open, 1 local"]),
+        "{text}"
+    );
     let (code, status) = repo.json(&["status", "laptop"]);
     assert_eq!(code, 0);
     assert_eq!(status["machines"][0]["state"], "problem");
     assert_eq!(status["machines"][0]["failedUnits"], result["failedUnits"]);
 }
 
-#[test]
-fn a_failing_systemctl_is_an_error_not_an_empty_list() {
-    let repo = Repo::new("systemctl");
+fn local_nixos(name: &str) -> Repo {
+    let repo = Repo::new(name);
     repo.commit(&[(
         "flake.nix",
         &flake(&[r#"
@@ -1214,6 +1244,26 @@ fn a_failing_systemctl_is_an_error_not_an_empty_list() {
             .to_string()]),
     )]);
     repo.stub("readlink", &format!("#!/bin/sh\necho {A}\n"));
+    repo
+}
+
+#[test]
+fn show_reports_a_failed_socket_query_as_an_error() {
+    let repo = local_nixos("show-socket-error");
+    repo.stub("systemctl", "#!/bin/sh\nexit 0\n");
+    repo.stub("ss", "#!/bin/sh\necho 'permission denied' >&2\nexit 1\n");
+    let output = repo.flops(&["show", "here"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("permission denied"));
+    let (code, value) = repo.json(&["show", "here"]);
+    assert_eq!(code, 2, "{value}");
+    assert_eq!(value["error"]["code"], "tool-failed");
+}
+
+#[test]
+fn a_failing_systemctl_is_an_error_not_an_empty_list() {
+    let repo = local_nixos("systemctl");
     repo.stub("systemctl", "#!/bin/sh\nexit 1\n");
     repo.stub("ss", "#!/bin/sh\n");
     let (code, value) = repo.json(&["status", "--all"]);

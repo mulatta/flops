@@ -206,21 +206,20 @@ of the working tree's inventory.
 a build revision, the row includes `rev` and the short commit, with `-dirty`
 for an uncommitted build. NixOS shows `booted` when its store path differs
 from `current`. The `profile` row gives the generation number when known.
-Each failed unit or job gets a row.
+Each failed unit or job gets a row. Only the first carries the `failed` label.
 
-A `port` row such as `tcp/443  all  nginx` gives the protocol, port, bind
-scope, and first owning process. A wildcard bind has scope `all`. A scoped
-address shows its interface. For other addresses, flops shows the interface
-when exactly one interface has that address, or the address itself otherwise.
-IPv4 and IPv6 sockets with the same protocol, port, and scope share a row.
-The scope and owner columns line up across port rows. The owner column shows
-the first process name. `+N` counts other distinct names that own the port.
-An empty owner means the account saw no process for that socket.
+The `ports` row counts each protocol and port number once across IPv4, IPv6,
+and all bind scopes. TCP and UDP on the same port number count separately.
+For example, `ports  12 open, 9 local` counts 21 pairs.
 
-Ports appear in protocol and numeric port order. Only the first `port` or
-`failed` row carries its field name. The last row, such as `local  9 ports`,
-counts protocol and port pairs bound only to loopback. Use `--json` for
-individual sockets, including loopback addresses and every reported owner.
+- `open` means at least one socket binds beyond loopback, including a wildcard
+  bind. flops does not check whether a firewall allows traffic.
+- `local` means every socket for the pair binds to a loopback address or
+  to the `lo` or `lo0` interface.
+
+flops omits zero counts. The row reads `none` for an empty listener list.
+A failed socket query returns `tool-failed`. A socket still counts when its owner is unknown.
+Use [`--json`](json.md#show) for individual sockets and their owners.
 
 ## Status table
 

@@ -736,50 +736,21 @@ fn store_label(path: &str) -> String {
     format!("{label} {}", short(hash))
 }
 
-fn show_ports(table: &mut Table, listeners: &[Listener]) {
+fn show_ports(listeners: &[Listener]) -> String {
     let mut ports = BTreeMap::new();
     for listener in listeners {
-        let scopes = ports
+        let open = ports
             .entry((listener.protocol, listener.port))
-            .or_insert_with(BTreeMap::new);
-        if let Some(scope) = listener.reachable_scope() {
-            let names: &mut Vec<&str> = scopes.entry(scope).or_default();
-            for owner in listener.owners.known().into_iter().flatten() {
-                let name = owner.name.as_str();
-                if !names.contains(&name) {
-                    names.push(name);
-                }
-            }
-        }
+            .or_insert(false);
+        *open |= !listener.is_loopback();
     }
 
-    let local = ports.values().filter(|scopes| scopes.is_empty()).count();
-    let mut rows = Vec::new();
-    let mut port_width = 0;
-    let mut scope_width = 0;
-    for ((protocol, port), scopes) in ports {
-        for (scope, names) in scopes {
-            let port = format!("{protocol}/{port}");
-            let owner = match names.as_slice() {
-                [] => String::new(),
-                [name] => name.to_string(),
-                [first, rest @ ..] => format!("{first} +{}", rest.len()),
-            };
-            port_width = port_width.max(port.len());
-            scope_width = scope_width.max(scope.chars().count());
-            rows.push((port, scope, owner));
-        }
-    }
-    for (index, (port, scope, owner)) in rows.into_iter().enumerate() {
-        let key = if index == 0 { "port" } else { "" };
-        table.row([
-            key.into(),
-            format!("{port:<port_width$}  {scope:<scope_width$}  {owner}"),
-        ]);
-    }
-    if local > 0 {
-        let unit = if local == 1 { "port" } else { "ports" };
-        table.row(["local".into(), format!("{local} {unit}")]);
+    let open = ports.values().filter(|&&open| open).count();
+    match (open, ports.len() - open) {
+        (0, 0) => "none".into(),
+        (open, 0) => format!("{open} open"),
+        (0, local) => format!("{local} local"),
+        (open, local) => format!("{open} open, {local} local"),
     }
 }
 
@@ -805,7 +776,7 @@ fn show_text(show: &ShowResult) -> Table {
         let key = if index == 0 { "failed" } else { "" };
         table.row([key.into(), unit.clone()]);
     }
-    show_ports(&mut table, &show.listeners.value);
+    table.row(["ports".into(), show_ports(&show.listeners.value)]);
     table
 }
 
