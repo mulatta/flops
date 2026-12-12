@@ -12,6 +12,8 @@ Monitoring and other tools can read these files. `inputs.json` has a
 | `/var/lib/flops/boot` | The NixOS boot installer | It successfully writes a boot entry |
 | `/var/lib/flops/pending` | The deployment service | The service writes it before trial activation and before a profile change. It removes it after confirmation or successful recovery. |
 | `/run/flops/lock` | The deployment service | The service holds an exclusive lock on this file during deployment or recovery |
+| `/run/flops/token` | The deployment service | The worker publishes the trial token after activation. It removes the file on exit. Recovery removes it if the worker died. |
+| `/run/flops/<token>` | The verification SSH session | The session creates this reply file when it receives the current token. |
 
 On NixOS, `/run/booted-system/flops` holds the booted system's files.
 
@@ -113,3 +115,10 @@ Before you repair the machine by hand, remove `/var/lib/flops/pending`
 on the target. This cancels recovery at the next boot or deployment.
 After the repair, you can remove the GC roots under
 `/nix/var/nix/gcroots/flops`.
+
+## Trial replies
+
+A confirmation can arrive after the worker dies. Before releasing the
+deployment lock, the target removes reply files in `/run/flops` whose names
+consist of 64 lowercase hexadecimal digits. It removes these files even
+when recovery fails or `/run/flops/token` is already gone.

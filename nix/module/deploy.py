@@ -77,6 +77,9 @@ def finish(start, result, **details):
         "generation": generation(),
         **details,
     }
+    for reply in runtime.iterdir():
+        if re.fullmatch(r"[0-9a-f]{64}", reply.name):
+            reply.unlink(missing_ok=True)
     if result != "failed":
         pending.unlink(missing_ok=True)
         for link in roots.iterdir():

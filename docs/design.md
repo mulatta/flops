@@ -401,7 +401,9 @@ design avoids:
   it.
 
 Each flops deploy has its own token, so a file left by an earlier deploy
-cannot confirm a later one.
+cannot confirm a later one. A reply can arrive after the worker dies.
+Before releasing the deployment lock, recovery removes stale reply files
+named after trial tokens under `/run/flops`, even if recovery fails.
 
 v0 deploys NixOS machines only. nix-darwin has no `switch-to-configuration`,
 no dry activation, and no systemd. `plan`, `apply`, and `rollback` refuse

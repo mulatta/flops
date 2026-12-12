@@ -259,9 +259,14 @@ pkgs.testers.runNixOSTest {
       with subtest("recovery waits for the switch lock after the worker dies"):
           original = generations()
           start_trial()
-          target.succeed(f"flock {switch_lock} sh -ec 'systemctl kill --signal=KILL trial.service; sleep 3'")
+          token = target.succeed("cat /run/flops/token").strip()
+          target.succeed(
+              f"flock {switch_lock} sh -ec 'systemctl kill --signal=KILL trial.service; "
+              f"touch /run/flops/{token}; sleep 3'"
+          )
           target.wait_until_fails("test -e /var/lib/flops/pending", timeout=14)
           check_recovery(original)
+          target.fail(f"test -e /run/flops/{token}")
 
       start_trial()
       target.reboot()
