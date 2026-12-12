@@ -5,6 +5,7 @@ use std::process::{Command, Output, Stdio};
 use serde::Serialize;
 
 use crate::fleet::{Class, Machine};
+use crate::listener::{self, Listener};
 use crate::output::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -19,12 +20,6 @@ pub struct Generation {
     pub number: u32,
     #[serde(flatten)]
     pub link: Link,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Listener {
-    pub address: String,
-    pub port: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,7 +70,8 @@ for p in kernel initrd kernel-modules; do
   [ "$(readlink /run/booted-system/$p)" = "$(readlink /run/current-system/$p)" ] || echo "$p"
 done
 s failed; systemctl --failed --no-legend --plain || exit 1
-s listeners; ss -tlnH || exit 1
+s uid; id -u || exit 1
+s listeners; ss -tulnpH || exit 1
 "#;
 
 pub fn readlink(text: &str) -> Option<String> {
@@ -97,25 +93,6 @@ pub fn failed_units(text: &str) -> Vec<String> {
     text.lines()
         .filter_map(|line| line.split_whitespace().next())
         .map(String::from)
-        .collect()
-}
-
-pub fn listeners(text: &str) -> Result<Vec<Listener>, String> {
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            let local = line.split_whitespace().nth(3);
-            let parsed = local
-                .and_then(|local| local.rsplit_once(':'))
-                .and_then(|(address, port)| Some((address, port.parse().ok()?)));
-            match parsed {
-                Some((address, port)) => Ok(Listener {
-                    address: address.to_string(),
-                    port,
-                }),
-                None => Err(format!("unexpected ss line '{line}'")),
-            }
-        })
         .collect()
 }
 
@@ -199,7 +176,13 @@ pub fn parse(class: Class, text: &str) -> Result<Observation, String> {
                 .ok()
                 .map(|text| text.lines().map(String::from).collect()),
             failed_units: failed_units(section("failed")?),
-            listeners: listeners(section("listeners")?)?,
+            listeners: listener::ss(
+                section("listeners")?,
+                section("uid")?
+                    .trim()
+                    .parse()
+                    .map_err(|_| "invalid remote uid")?,
+            )?,
         }),
     };
     Ok(Observation {
@@ -404,6 +387,7 @@ mod tests {
             ("profile", "system-10-link\n"),
             ("generations", ""),
             ("failed", ""),
+            ("uid", "0\n"),
             ("listeners", ""),
         ]);
         let observation = parse(Class::Nixos, &text).unwrap();
@@ -422,6 +406,7 @@ mod tests {
             ("profile", ""),
             ("generations", ""),
             ("failed", ""),
+            ("uid", "0\n"),
             ("listeners", ""),
         ]);
         let nixos = parse(Class::Nixos, &text).unwrap().nixos.unwrap();
@@ -474,13 +459,13 @@ backup.timer       loaded failed failed Daily backup
     #[test]
     fn listeners_split_the_local_address_at_its_last_colon() {
         let text = "\
-LISTEN 0 128 0.0.0.0:22 0.0.0.0:*
-LISTEN 0 64 10.0.0.1%wg0:8125 0.0.0.0:*
-LISTEN 0 128 [::]:22 [::]:*
-LISTEN 0 32 [::ffff:10.0.0.2]:6000 *:*
-LISTEN 0 16 *:8443 *:*
+tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*
+tcp LISTEN 0 64 10.0.0.1%wg0:8125 0.0.0.0:*
+tcp LISTEN 0 128 [::]:22 [::]:*
+tcp LISTEN 0 32 [::ffff:10.0.0.2]:6000 *:*
+tcp LISTEN 0 16 *:8443 *:*
 ";
-        let parsed = listeners(text).unwrap();
+        let parsed = listener::ss(text, 0).unwrap();
         let found: Vec<(&str, u16)> = parsed
             .iter()
             .map(|l| (l.address.as_str(), l.port))
@@ -495,7 +480,7 @@ LISTEN 0 16 *:8443 *:*
                 ("*", 8443),
             ]
         );
-        assert!(listeners("LISTEN 0 128 0.0.0.0:http 0.0.0.0:*\n").is_err());
+        assert!(listener::ss("tcp LISTEN 0 128 0.0.0.0:http 0.0.0.0:*\n", 0).is_err());
     }
 
     #[test]
@@ -541,7 +526,8 @@ LISTEN 0 16 *:8443 *:*
             ("profile", "system-10-link\n"),
             ("generations", &format!("9 {A} \n10 {B} {S}\n")),
             ("failed", "nginx.service loaded failed failed nginx\n"),
-            ("listeners", "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n"),
+            ("uid", "0\n"),
+            ("listeners", "tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n"),
         ]);
         let observation = parse(Class::Nixos, &text).unwrap();
         assert_eq!(observation.current, link(B, Some(S)));

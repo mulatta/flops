@@ -3,6 +3,7 @@ mod compare;
 mod eval;
 mod fleet;
 mod help;
+mod listener;
 
 mod machine;
 mod output;

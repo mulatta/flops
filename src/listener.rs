@@ -1,0 +1,76 @@
+use serde::Serialize;
+
+use crate::output::{Obtained, observed};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    Tcp,
+    Udp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Owner {
+    pub name: String,
+    pub pid: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Listener {
+    pub protocol: Protocol,
+    pub address: String,
+    pub port: u16,
+    pub owners: Obtained<Vec<Owner>>,
+}
+
+fn endpoint(local: &str) -> Option<(String, u16)> {
+    let (address, port) = local.rsplit_once(':')?;
+    Some((address.to_string(), port.parse().ok()?))
+}
+
+fn ss_owners(users: &str) -> Option<Vec<Owner>> {
+    users
+        .strip_prefix("((")?
+        .strip_suffix("))")?
+        .split("),(")
+        .map(|entry| {
+            let (name, fields) = entry.strip_prefix('"')?.rsplit_once("\",pid=")?;
+            let (pid, _) = fields.split_once(',')?;
+            Some(Owner {
+                name: name.into(),
+                pid: pid.parse().ok()?,
+            })
+        })
+        .collect()
+}
+
+pub fn ss(text: &str, uid: u32) -> Result<Vec<Listener>, String> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let invalid = || format!("unexpected ss line '{line}'");
+            let (socket, users) = match line.split_once("users:") {
+                Some((socket, users)) => (socket, ss_owners(users.trim()).ok_or_else(invalid)?),
+                None => (line, Vec::new()),
+            };
+            let mut words = socket.split_whitespace();
+            let protocol = match words.next() {
+                Some("tcp") => Protocol::Tcp,
+                Some("udp") => Protocol::Udp,
+                _ => return Err(invalid()),
+            };
+            let (address, port) = words.nth(3).and_then(endpoint).ok_or_else(invalid)?;
+            let owners = if users.is_empty() && uid != 0 {
+                Obtained::unknown("needs-root")
+            } else {
+                Obtained::Known(observed(users))
+            };
+            Ok(Listener {
+                protocol,
+                address,
+                port,
+                owners,
+            })
+        })
+        .collect()
+}

@@ -9,7 +9,8 @@ use Evidence::{Computed, Observed};
 use crate::compare::{Condition, ModelDiff};
 use crate::eval::Source as System;
 use crate::fleet::{Class, Machine};
-use crate::machine::{Generation, Link, Listener, Observation};
+use crate::listener::Listener;
+use crate::machine::{Generation, Link, Observation};
 use crate::plan::{Bindings, Mode, Prediction};
 use crate::position::{Place, Position};
 
@@ -71,7 +72,7 @@ pub enum Evidence {
     Observed,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Evidenced<T> {
     pub value: T,
     pub evidence: Evidence,
@@ -91,7 +92,7 @@ pub fn observed<T>(value: T) -> Evidenced<T> {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Obtained<T> {
     Known(Evidenced<T>),

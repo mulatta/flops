@@ -23,7 +23,7 @@ while [ "$1" != "--" ]; do shift; done
 script="$(cat)"
 reply="$root/replies/$2"
 case "$script" in
-*"id -u"*) reply="$reply.plan" ;;
+*"flops plan needs root"*) reply="$reply.plan" ;;
 esac
 case "$script" in
 *dry-activate*) printf '%s\n' "$script" > "$root/plan.script" ;;
@@ -680,7 +680,11 @@ fn nixos(current: &str, source: &str, booted: &str, failed: &str) -> Vec<(&'stat
         ("booted", format!("{booted}\n")),
         ("booted-source", String::new()),
         ("failed", failed.into()),
-        ("listeners", "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n".into()),
+        ("uid", "0\n".into()),
+        (
+            "listeners",
+            "tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n".into(),
+        ),
     ]
 }
 
@@ -881,7 +885,7 @@ fn show_lists_one_failed_unit_or_listener_per_row() {
         .find(|(key, _)| *key == "listeners")
         .unwrap()
         .1;
-    listeners.push_str("LISTEN 0 128 [::1]:443 [::]:*\n");
+    listeners.push_str("tcp LISTEN 0 128 [::1]:443 [::]:*\n");
     repo.reply("root@web1.test", &sections(&reply));
     let text = String::from_utf8(repo.flops(&["show", "web1"]).stdout).unwrap();
     let rows: Vec<_> = text
@@ -939,7 +943,35 @@ fn show_and_generations_report_state_and_history_separately() {
     }
     assert_eq!(
         result["listeners"]["value"],
-        json!([{ "address": "0.0.0.0", "port": 22 }])
+        json!([{ "protocol": "tcp", "address": "0.0.0.0", "port": 22,
+            "owners": { "value": [], "evidence": "observed" } }])
+    );
+}
+
+#[test]
+fn show_reports_udp_processes_and_why_an_owner_is_missing() {
+    let repo = Repo::new("listener-owners");
+    repo.commit(&[("flake.nix", &flake(&[host("web1", "nixos")]))]);
+    let mut reply = nixos(B, S, A, "");
+    reply.iter_mut().find(|(key, _)| *key == "uid").unwrap().1 = "1000\n".into();
+    reply.iter_mut().find(|(key, _)| *key == "listeners").unwrap().1.push_str(
+        r#"udp UNCONN 0 0 [::]:655 [::]:* users:(("test daemon",pid=1,fd=11),("helper",pid=2,fd=9))
+"#,
+    );
+    repo.reply("root@web1.test", &sections(&reply));
+    let (code, value) = repo.json(&["show", "web1"]);
+    assert_eq!(code, 0, "{value}");
+    let listeners = &value["listeners"]["value"];
+    assert_eq!(
+        listeners[0]["owners"],
+        json!({"value": null, "evidence": null, "reason": "needs-root"})
+    );
+    assert_eq!(
+        listeners[1],
+        json!({
+            "protocol": "udp", "address": "[::]", "port": 655,
+            "owners": {"value": [{"name": "test daemon", "pid": 1}, {"name": "helper", "pid": 2}], "evidence": "observed"}
+        })
     );
 }
 
