@@ -42,4 +42,9 @@ lib.genAttrs lib.systems.flakeExposed (
       )
     )
   ) problems
+  // lib.mapAttrs' (
+    name: machine:
+    lib.nameValuePair "toplevel-${name}" (lib.getAttrFromPath machine.attrPath self)
+    .config.system.build.toplevel
+  ) (lib.filterAttrs (_: machine: machine.system == system) inventory.machines)
 )

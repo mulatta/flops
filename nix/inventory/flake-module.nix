@@ -21,6 +21,11 @@ in
     type = lib.types.lazyAttrsOf lib.types.raw;
   };
 
+  options.flake.flops = lib.mkOption {
+    type = lib.types.lazyAttrsOf lib.types.raw;
+    description = "The inventory data, external machine modules, and checks.";
+  };
+
   config = {
     flake = {
       inherit (inventory) nixosConfigurations darwinConfigurations flops;

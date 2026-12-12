@@ -372,6 +372,60 @@ in
       fixture.flops.checks.${system}.flops-laptop
     ];
 
+  inventory-pkgs = pkgs.runCommand "inventory-pkgs" { nativeBuildInputs = [ pkgs.nix ]; } ''
+    export HOME=$TMPDIR NIX_STATE_DIR=$TMPDIR/state NIX_LOG_DIR=$TMPDIR/log
+    nix-instantiate --store dummy:// --eval --strict ${./pkgs.nix} \
+      --arg flops ${flops} --arg nixpkgs ${nixpkgs} 2> trace || { cat trace >&2; exit 1; }
+    grep '^trace: pkgs ' trace | sort > actual
+    diff -u - actual <<'EOF'
+    trace: pkgs aarch64-linux
+    trace: pkgs x86_64-linux
+    EOF
+    touch $out
+  '';
+
+  inventory-pkgs-errors =
+    let
+      rejects =
+        nixpkgs:
+        !evaluates (
+          drv
+            (withFixture {
+              machines.web1.modules = [ { inherit nixpkgs; } ];
+            }).nixosConfigurations.web1
+        );
+    in
+    assert rejects { pkgs = nixpkgs.legacyPackages.x86_64-linux; };
+    assert rejects { pkgs = lib.mkForce nixpkgs.legacyPackages.x86_64-linux; };
+    assert rejects { overlays = [ (_: _: { }) ]; };
+    assert rejects { config = { }; };
+    assert rejects { config = lib.mkOptionDefault { }; };
+    assert
+      !evaluates (
+        drv
+          (withFixture {
+            machines.laptop.modules = [ { nixpkgs.overlays = [ ]; } ];
+          }).darwinConfigurations.laptop
+      );
+    assert (withFixture { pkgs = throw "pkgs forced"; }).flops.data == fixture.flops.data;
+    pass "inventory-pkgs-errors" [
+      (evalError "missing-pkgs" "flops: machine web1 has no pkgs for x86_64-linux" "{ pkgs = { }; }"
+        "nixosConfigurations.web1.config.system.build.toplevel.drvPath"
+      )
+    ];
+
+  inventory-toplevel =
+    let
+      outputs = partsOn [ "x86_64-linux" "aarch64-darwin" ] [ ] ../fixtures/inventory/flops.nix;
+    in
+    assert outputs.checks.x86_64-linux.toplevel-web1.drvPath == drv outputs.nixosConfigurations.web1;
+    assert
+      outputs.checks.aarch64-darwin.toplevel-laptop.drvPath == drv outputs.darwinConfigurations.laptop;
+    assert !(outputs.checks.x86_64-linux ? toplevel-laptop);
+    assert
+      recursive.flops.checks.x86_64-linux.toplevel-C.drvPath == drv recursive.nixosConfigurations.C;
+    pass "inventory-toplevel" [ ];
+
   inventory-self =
     assert stripped probed.probe.self;
     assert stripped probed.probe.self.sourceInfo;
@@ -479,6 +533,7 @@ in
   inventory-flake-parts =
     let
       neither = partsWith [ ];
+      extended = partsWith [ { flake.flops.extra = true; } ];
       settings.instances.example = {
         service = ../fixtures/services/settings.nix;
         roles.keep.tags = [ "all" ];
@@ -493,6 +548,7 @@ in
         ];
       };
     in
+    assert extended.flops.extra && extended.flops.data == fixture.flops.data;
     assert direct.flops.data == viaParts.flops.data;
     assert lib.all
       (

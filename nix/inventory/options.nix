@@ -185,6 +185,13 @@ in
       );
     };
 
+    pkgs = mkOption {
+      type = types.lazyAttrsOf types.raw;
+      default = inputs.nixpkgs.legacyPackages;
+      defaultText = lib.literalExpression "inputs.nixpkgs.legacyPackages";
+      description = "The package sets that machines built by flops share, keyed by system.";
+    };
+
     nixpkgs = mkOption {
       type = types.raw;
       default = inputs.nixpkgs;

@@ -106,6 +106,38 @@ let
         inventory.nix-darwin.lib.darwinSystem;
   };
 
+  machinePackages =
+    name: machine:
+    { options, ... }:
+    let
+      overridden =
+        option:
+        option.highestPrio != (lib.mkOptionDefault null).priority || lib.length option.definitions > 1;
+      conflict = lib.findFirst overridden null (
+        with options.nixpkgs;
+        [
+          pkgs
+          overlays
+          config
+        ]
+      );
+    in
+    {
+      options.nixpkgs.pkgs = lib.mkOption {
+        default =
+          inventory.pkgs.${machine.system}
+            or (throw "flops: machine ${name} has no pkgs for ${machine.system}");
+        defaultText = lib.literalExpression "inventory.pkgs.${machine.system}";
+        apply =
+          pkgs:
+          if conflict == null then
+            pkgs
+          else
+            throw "flops: machine ${name} sets ${conflict}. Set inventory.pkgs.${machine.system} instead.";
+      };
+      config.nixpkgs.hostPlatform = lib.mkDefault machine.system;
+    };
+
   configurations =
     class:
     mapCheckedMachines (
@@ -114,7 +146,7 @@ let
         inherit specialArgs;
         modules = machine.modules ++ [
           (machineModule name machine)
-          { nixpkgs.hostPlatform = lib.mkDefault machine.system; }
+          (machinePackages name machine)
         ];
       }
     ) (lib.filterAttrs (_: machine: machine.class == class && !machine.external) inventory.machines);

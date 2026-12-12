@@ -33,9 +33,9 @@ With flake-parts:
 ```
 
 `flops.inventory = ./flops.nix;` works too. The flake-parts module declares
-`flake.darwinConfigurations` with its type only, so it merges with the
-declaration of nix-darwin's or clan's flake module. It adds `flops.checks` to
-`checks`.
+`flake.flops` as a lazy attribute set and adds `flops.checks` to `checks`.
+It declares `flake.darwinConfigurations` with its type only, so it merges with
+the declaration of nix-darwin's or clan's flake module.
 
 Without flake-parts:
 
@@ -98,10 +98,35 @@ as a module argument.
 | `machines.<name>` | machine | none | See [Machines](#machines) |
 | `assertions` | list of assertions | `[ ]` | See [Inventory assertions](#inventory-assertions) |
 | `instances.<name>` | service instance | none | See [Service instances](#service-instances) |
+| `pkgs` | lazy attribute set of raw values | `inputs.nixpkgs.legacyPackages` | One [package set](#package-sets) per system |
 | `nixpkgs` | flake | `inputs.nixpkgs` | Provides `lib.nixosSystem` |
 | `nix-darwin` | null or flake | `inputs.nix-darwin`, or `null` when the input does not exist | Provides `lib.darwinSystem`. Required when a machine has `class = "darwin"` and `external = false`: while it is `null`, evaluating that machine's configuration fails with "flops: a machine has class darwin, so the inventory needs nix-darwin". `flops.data` does not read it. |
 | `specialArgs` | lazy attribute set of raw values | `{ inherit inputs self; }` | Passed to every generated configuration. flops replaces `self`, and `inputs.self`, with a copy that has no fetch metadata. See [Fetch metadata](#fetch-metadata). |
 | `confirmTimeout` | positive integer | `120` | Seconds that `flops apply` waits for confirmation before it rolls back |
+
+### Package sets
+
+Within one evaluation, all machines that flops builds for the same `system`
+share `pkgs.<system>` through `nixpkgs.pkgs`. External machines keep the
+package set that their builder supplies. Reading `flops.data` does not
+evaluate any package set.
+
+Defining `pkgs` replaces the default set of systems. If a system is missing,
+evaluating a machine that needs it fails with the machine name and system.
+Machine modules for configurations that flops builds cannot set `nixpkgs.pkgs`,
+`nixpkgs.overlays`, or `nixpkgs.config`. Supply overlays and configuration
+when you import nixpkgs in the inventory.
+
+```nix
+{ inputs, ... }:
+{
+	pkgs.x86_64-linux = import inputs.nixpkgs {
+		system = "x86_64-linux";
+		overlays = [ ./overlay.nix ];
+	};
+	pkgs.aarch64-darwin = inputs.nixpkgs.legacyPackages.aarch64-darwin;
+}
+```
 
 ## Machines
 
@@ -248,7 +273,7 @@ role's whole value for that option, including an `attrsOf` or a list:
 | `darwinConfigurations.<machine>` | The same for `class = "darwin"`, with `nix-darwin.lib.darwinSystem` |
 | `flops.externalModules.<machine>` | For each machine with `external = true`: one module of the machine's class with the machine module, `flops.flake`, `flops.revision`, the `inventory` module argument, the internal option `flops.machine` set to the machine's name, and the service modules |
 | `flops.data` | The [inventory data](#flopsdata) that the CLI reads. It contains no configuration and no module. |
-| `flops.checks.<system>` | For each system in `lib.systems.flakeExposed`, a derivation `flops-<machine>` per machine that fails when a check in [Checks](#checks) fails for that machine |
+| `flops.checks.<system>` | A `flops-<machine>` check for every machine and a `toplevel-<machine>` check for each machine on this system. See [Checks](#checks). |
 
 Each output is computed per machine on demand. Evaluating one machine calls
 `perInstance` only for that machine. It still evaluates the manifest and the
@@ -305,9 +330,13 @@ module still evaluates and builds. `flops.checks` is where the omission fails.
 
 ## Checks
 
-These checks read machine configurations, so they live in
-`flops.checks.<system>` and never run while `flops.data` or
-`flops.externalModules` is evaluated. `flops.checks` fails when:
+For each system in `lib.systems.flakeExposed`, `flops.checks.<system>` contains
+`toplevel-<machine>` for every machine whose `system` matches, including
+external machines. The check builds `config.system.build.toplevel` of the
+configuration at the machine's `attrPath`.
+
+Each system also has a `flops-<machine>` check for every machine in the
+inventory. This check fails in the following cases.
 
 - An external machine has no configuration at its `attrPath`.
 - An external machine's configuration does not import
@@ -331,4 +360,3 @@ checks. They fail evaluation, as [Tags](#tags) and
 |---|---|
 | `machines/<name>/configuration.nix` | Added to `modules` when the file exists |
 | `flops.nix` | Imported by the flake-parts module when the file exists |
-| Shared package sets | One import of nixpkgs per system, shared by every machine of that system |
