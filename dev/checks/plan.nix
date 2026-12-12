@@ -30,6 +30,10 @@ pkgs.testers.runNixOSTest {
   nodes.target =
     { extendModules, ... }:
     {
+      imports = [ ../../nix/module/nixos.nix ];
+      flops.flake.outPath = ../fixtures/a;
+      flops.source.enable = true;
+
       services.openssh.enable = true;
       users.users.root.openssh.authorizedKeys.keys = [ keys.snakeOilPublicKey ];
       users.users.reader = {
@@ -58,7 +62,11 @@ pkgs.testers.runNixOSTest {
       iets = pkgs.writeShellScriptBin "iets" ''
         case "$*" in
         *"#.flops.data") cat ${inventory} ;;
+        *"path:/nix/store/"*".toplevel.outPath") echo '"${nodes.target.system.build.toplevel}"' ;;
         *".toplevel.outPath") echo '"${changed}"' ;;
+        *"path:/root/inventory#"*".config.flops.model") cat ${changed}/flops/model.json ;;
+        diff*"path:/root/inventory#"*) cat ${../../tests/fixtures/diff/input-drv.json} ;;
+        diff*) cat ${../../tests/fixtures/diff/equal.json} ;;
         *) echo "unexpected iets $*" >&2; exit 1 ;;
         esac
       '';
@@ -84,12 +92,17 @@ pkgs.testers.runNixOSTest {
 
       start_all()
       target.wait_for_unit("hello.service")
-      target.wait_for_open_port(22)
+      deployer.wait_for_open_port(22, addr="target")
       deployer.succeed("install -Dm600 ${keys.snakeOilPrivateKey} /root/.ssh/id_ecdsa")
       deployer.succeed("printf 'StrictHostKeyChecking no\nUserKnownHostsFile /dev/null\n' > /root/.ssh/config")
       deployer.succeed("mkdir /root/inventory")
 
       before = target.succeed("readlink /run/current-system").strip()
+      current = json.loads(deployer.succeed("${flopsBin} --flake /root/inventory --json diff target --to current"))
+      assert current["machines"][0]["change"] == "same", current
+      status, reply = deployer.execute("${flopsBin} --flake /root/inventory --json diff target --to wt")
+      assert status == 1, (status, reply)
+      assert "hello.service" in json.loads(reply)["machines"][0]["model"]["value"]["units"]["changed"], reply
       invocation = target.succeed("systemctl show -P InvocationID hello.service")
       target.fail("nix-store --check-validity ${changed}")
 

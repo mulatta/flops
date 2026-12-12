@@ -198,8 +198,8 @@ machine: the configuration of every other machine and the encrypted secrets of
 every machine. Any local user can read the store, and so can a container that
 shares it. Without the link, a machine holds only what its own system needs.
 
-flops does not need the link. The commit comes from `flops/revision`, and the
-CLI evaluates that commit from the local checkout. Turn the link on only when
+flops can read the model from `flops/model.json` and the commit from
+`flops/revision` without a source link. Turn the link on only when
 a machine must evaluate or rebuild itself without a checkout. With the link
 on, every commit also changes the toplevel through the link line, and the
 comparison below masks that line too.
@@ -292,10 +292,25 @@ The CLI evaluates each machine at the attribute path that the inventory records,
 and the same source give the same derivation, so a CI build of that
 configuration is a cache hit for the deploy.
 
-## Observed systems are resolved through their commit
+## The running system carries its model
 
-`current`, `booted`, and `gen:N` name an output path on the machine. A path
-has no derivation and no model by itself. flops resolves it:
+The checkout may lack the commit that built the running system. A dirty
+tree may have changed since the build. The machine module writes the model
+to `flops/model.json` so `diff` reads the running model over SSH instead of
+evaluating it. The verdict still needs the system's derivation.
+
+The model covers only part of the system. Two systems can have the same
+model even when their packages differ. A revision change alone also changes
+the output path. To tell these cases apart, `diff` compares the toplevel
+derivations. It reads the derivation path alongside the model and uses the
+`.drv` file if the workstation has it.
+
+If the model or local derivation is missing, `diff` resolves the system
+through its source. It still uses the model from the machine when present.
+`plan` always resolves an explicit target on the machine because it must
+check the target inventory before it runs the target's code.
+
+flops resolves a system through its source in this order:
 
 1. Read `flops/revision` inside the path on the machine. When it names a
    clean commit that the local checkout has, evaluate the machine's
@@ -305,11 +320,8 @@ has no derivation and no model by itself. flops resolves it:
 3. Accept the result only when its output path equals the observed path
    exactly.
 
-The derivation and the model of an accepted result are computed. The claim
-that this path runs on the machine stays observed. A path built from a dirty
-tree, built from a commit that the checkout lacks, or with neither a revision
-nor a source link has no model, and flops reports the comparison as unknown
-with the reason. Fetching the commit resolves the second case.
+If neither source is available or the paths differ, flops reports
+`unresolved`. The claim that a path runs on the machine stays observed.
 
 The ledger works the same way. A ledger line names a revision. flops evaluates
 that revision and accepts it only when the output path equals the running path

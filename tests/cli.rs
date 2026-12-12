@@ -496,6 +496,7 @@ fn plan_checks_all_observed_assertions_before_copy_or_dry_activation() {
     for (name, current, rev) in [("web1", out.as_str(), &good), ("web2", B, &bad)] {
         let mut reply = nixos(current, "", A, "");
         reply.push(("current-revision", format!("{rev}\n")));
+        reply.push(("current-model", "{}\n".into()));
         repo.reply(&format!("root@{name}.test"), &sections(&reply));
     }
     let file = repo.root.join("inventory.plan");
@@ -1275,6 +1276,128 @@ fn an_unreachable_machine_exits_75() {
 }
 
 #[test]
+fn diff_ignores_revision_changes_when_the_deriver_is_missing_locally() {
+    let repo = Repo::new("missing-deriver");
+    let text = flake(&[machine("web1", "web1", &[])]).replace(
+        "ln -s ${self} $out/flops/source",
+        r"printf '%s\\n' ${self.rev} > $out/flops/revision",
+    );
+    let old = repo.commit(&[("flake.nix", &text)]);
+    let new = repo.commit(&[("README.md", "docs\n")]);
+    let (code, local) = repo.json(&["diff", "web1", "--from", &old, "--to", &new]);
+    assert_eq!(code, 0, "{local}");
+    let from = &local["machines"][0]["from"];
+    assert_ne!(from["out"], local["machines"][0]["to"]["out"]);
+    let drv = from["drv"].as_str().unwrap();
+    assert!(!Path::new(drv).exists());
+    let mut reply = nixos(from["out"].as_str().unwrap(), "", A, "");
+    reply.push(("current-revision", format!("{old}\n")));
+    reply.push(("current-deriver", format!("{drv}\n")));
+    reply.push(("current-model", "{}\n".into()));
+    repo.reply("root@web1.test", &sections(&reply));
+
+    let (code, result) = repo.json(&["diff", "web1", "--to", &new]);
+    assert_eq!(code, 0, "{result}");
+    assert_eq!(result["machines"][0]["change"], "same");
+    assert_eq!(result["machines"][0]["from"]["drv"], drv);
+}
+
+#[test]
+fn diff_uses_the_running_model_when_resolving_the_revision() {
+    let repo = Repo::new("running-model");
+    let old = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    let current = repo.out(&old);
+    repo.commit(&[(
+        "flake.nix",
+        &flake(&[machine("web1", "web1", &[("new.service", "2")])]),
+    )]);
+    let mut reply = nixos(&current, "", A, "");
+    reply.push(("current-revision", format!("{old}\n")));
+    reply.push(("current-model", "{\"units\":{\"old.service\":{}}}\n".into()));
+    repo.reply("root@web1.test", &sections(&reply));
+
+    let output = repo.flops(&["--json", "-v", "diff", "web1", "--to", "wt"]);
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{result}");
+    let machine = &result["machines"][0];
+    assert_eq!(machine["from"]["out"], current);
+    assert_eq!(machine["from"]["rev"], old);
+    assert_eq!(machine["from"]["generation"], 2);
+    assert!(machine["from"]["drv"].as_str().unwrap().ends_with(".drv"));
+    assert_eq!(machine["reasons"]["value"], json!(["link-line"]));
+    let units = &machine["model"]["value"]["units"];
+    assert_eq!(units["removed"], json!(["old.service"]));
+    assert_eq!(units["added"], json!(["new.service"]));
+    assert!(
+        !runs(&output.stderr, "eval")
+            .iter()
+            .any(|line| line.contains(&old) && line.contains(".config.flops.model"))
+    );
+    assert_eq!(repo.recorded("ssh").lines().count(), 1);
+}
+
+#[test]
+fn diff_ignores_revision_changes_when_both_derivations_are_local() {
+    let repo = Repo::new("booted-model");
+    std::fs::create_dir_all(&repo.store).unwrap();
+    let old = repo.commit(&[("flake.nix", &flake(&[broken("web1")]))]);
+    repo.commit(&[("README.md", "docs\n")]);
+    let mut reply = nixos(B, "", A, "");
+    reply.push(("current-revision", format!("{old}\n")));
+    for (section, rev) in [("current-deriver", "a"), ("booted-deriver", "b")] {
+        let drv = repo.store.join(format!("{}-system.drv", rev.repeat(32)));
+        let command = format!("mkdir -p $out/flops && printf '%s\\n' {rev} > $out/flops/revision");
+        std::fs::write(
+            &drv,
+            format!(
+                r#"Derive([],[],[],"x86_64-linux","/bin/sh",[],[("buildCommand",{})])"#,
+                json!(command)
+            ),
+        )
+        .unwrap();
+        reply.push((section, format!("{}\n", drv.display())));
+    }
+    reply.push(("current-model", "{}\n".into()));
+    reply.push(("booted-model", "{}\n".into()));
+    repo.reply("root@web1.test", &sections(&reply));
+
+    let output = repo.flops(&["--json", "-v", "diff", "web1", "--to", "booted"]);
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{result}");
+    assert_eq!(result["machines"][0]["change"], "same");
+    let trace = String::from_utf8_lossy(&output.stderr);
+    assert!(!trace.contains(&old), "{trace}");
+    assert_eq!(repo.recorded("ssh").lines().count(), 1);
+}
+
+#[test]
+fn diff_evaluates_the_revision_when_the_model_file_is_absent() {
+    let repo = Repo::new("legacy-model");
+    let old = repo.commit(&[(
+        "flake.nix",
+        &flake(&[machine("web1", "web1", &[("old.service", "1")])]),
+    )]);
+    let current = repo.out(&old);
+    repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    let mut reply = nixos(&current, "", A, "");
+    reply.push(("current-revision", format!("{old}\n")));
+    repo.reply("root@web1.test", &sections(&reply));
+
+    let output = repo.flops(&["--json", "-v", "diff", "web1", "--to", "wt"]);
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{result}");
+    assert_eq!(
+        result["machines"][0]["model"]["value"]["units"]["removed"],
+        json!(["old.service"])
+    );
+    assert!(
+        runs(&output.stderr, "eval")
+            .iter()
+            .any(|line| line.contains(&old) && line.contains(".config.flops.model"))
+    );
+}
+
+#[test]
 fn diff_from_a_machine_resolves_its_source() {
     let repo = Repo::new("resolve");
     let text = flake(&[machine("web1", "web1", &[("a.service", "1")])]);
@@ -1649,6 +1772,33 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
 }
 
 #[test]
+fn plan_reads_the_current_model_before_dry_activation() {
+    let repo = Repo::new("plan-model");
+    let old = repo.commit(&[("flake.nix", &flake(&[broken("web1")]))]);
+    repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    let out = repo.out("wt");
+    repo.reply_plan("root@web1.test", &planned(B, &out, ""));
+    let mut reply = nixos(B, "", A, "");
+    reply.push(("current-revision", format!("{old}\n")));
+    reply.push(("current-model", "{\n".into()));
+    repo.reply("root@web1.test", &sections(&reply));
+    let (code, result) = repo.json(&["plan", "web1", "--to", "wt"]);
+    assert_eq!(code, 2, "{result}");
+    assert_eq!(result["error"]["code"], "tool-failed");
+    assert!(!repo.root.join("plan.script").exists());
+
+    reply.pop();
+    reply.push(("current-model", "{}\n".into()));
+    repo.reply("root@web1.test", &sections(&reply));
+    let output = repo.flops(&["--json", "-v", "plan", "web1", "--to", "wt"]);
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{result}");
+    assert_eq!(result["machines"]["web1"]["bound"]["current"], B);
+    let trace = String::from_utf8_lossy(&output.stderr);
+    assert!(!trace.contains(&old), "{trace}");
+}
+
+#[test]
 fn plan_without_a_source_link_still_predicts() {
     let repo = Repo::new("plan-unresolved");
     let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
@@ -1769,6 +1919,7 @@ fn an_observed_system_without_a_usable_revision_or_link_is_unresolved() {
     ] {
         let mut web1 = nixos(B, "", A, "");
         web1.push(("current-revision", format!("{revision}\n")));
+        web1.push(("current-model", "{}\n".into()));
         repo.reply("root@web1.test", &sections(&web1));
         let (code, value) = repo.json(&["diff", "web1", "--to", "HEAD"]);
         assert_ne!(code, 0, "{value}");

@@ -14,12 +14,13 @@ mod resolve;
 
 use std::io::Write;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use cli::{Command, Target};
 use compare::{Model, Verdict};
 use eval::{Flake, Iets, Source};
 use inventory::{Class, Configuration, Inventory, Machine};
-use machine::Observation;
+use machine::{Observation, Query};
 use output::{
     DiffResult, Difference, Error, Evidence, MachineDiff, MachinePlan, MachineStatus, PlanResult,
     PlanTarget, Report, Revision, ShowResult, StatusResult, SystemRef, computed, observed,
@@ -66,8 +67,12 @@ fn main() -> ExitCode {
             .and_then(|flake| {
                 let inventory = iets.targets(&flake)?;
                 let host = target.one(&inventory)?;
-                let observation =
-                    machine::observe(&host, &inventory.machines[&host], iets.verbose)?;
+                let observation = machine::observe(
+                    &host,
+                    &inventory.machines[&host],
+                    Query::State,
+                    iets.verbose,
+                )?;
                 Ok(match args.command {
                     Command::Generations { .. } => {
                         Report::Generations(output::Generations::new(observation))
@@ -134,17 +139,15 @@ fn path(machine: &Configuration, rest: &[&str]) -> Vec<String> {
     machine.attr_path.iter().cloned().chain(rest).collect()
 }
 
-fn toplevel(source: &Source, machine: &Configuration) -> String {
-    source.installable(&path(machine, &["config", "system", "build", "toplevel"]))
-}
-
-fn model(iets: &Iets, source: &Source, machine: &Configuration) -> Result<Model, Error> {
-    iets.eval(&source.installable(&path(machine, &["config", "flops", "model"])))
+enum ModelSource {
+    Flake(String),
+    File(Arc<Model>),
 }
 
 struct System {
-    source: Source,
-    machine: Configuration,
+    installable: String,
+    model: ModelSource,
+    revision: Revision,
     out: String,
     generation: Option<u32>,
     evidence: Evidence,
@@ -182,6 +185,7 @@ impl Side {
         host: &str,
         local: &Machine,
         observation: Option<&Observation>,
+        query: Query,
     ) -> Result<System, Error> {
         match self {
             Side::Tree(source, inventory) => {
@@ -197,8 +201,25 @@ impl Side {
             Side::OnMachine(reference) => {
                 let observation = observation.expect("a machine reference needs an observation");
                 let observed = resolve::on_machine(host, observation, reference)?;
-                Stored::resolve(flake, iets, reference, observed, Some(local))?
-                    .system(iets, host, local)
+                let resolve = |observed| {
+                    Stored::resolve(flake, iets, reference, observed, Some(local))?
+                        .system(iets, host, local)
+                };
+                if let Query::Diff(_) = query
+                    && let Some(built) = observation.models.get(&observed.link.out)
+                {
+                    let installable = match &built.drv {
+                        Some(drv) if std::path::Path::new(drv).is_file() => drv.clone(),
+                        _ => resolve(observed.clone())?.installable,
+                    };
+                    return Ok(System::built(
+                        reference,
+                        observed,
+                        installable,
+                        built.model.clone(),
+                    ));
+                }
+                resolve(observed)
             }
         }
     }
@@ -253,29 +274,56 @@ impl Stored {
 }
 
 impl System {
+    fn built(
+        reference: &Ref,
+        observed: resolve::Observed,
+        installable: String,
+        model: Arc<Model>,
+    ) -> System {
+        let rev = observed.link.revision;
+        System {
+            installable,
+            model: ModelSource::File(model),
+            revision: Revision {
+                reference: reference.to_string(),
+                dirty: rev.as_ref().is_some_and(|r| r.ends_with("-dirty")),
+                rev: rev.map(|r| r.trim_end_matches("-dirty").into()),
+            },
+            out: observed.link.out,
+            generation: observed.generation,
+            evidence: observed.evidence,
+        }
+    }
+
     fn evaluate(iets: &Iets, source: &Source, machine: &Configuration) -> Result<System, Error> {
-        let out = iets.eval(&source.installable(&path(
-            machine,
-            &["config", "system", "build", "toplevel", "outPath"],
-        )))?;
+        let toplevel =
+            source.installable(&path(machine, &["config", "system", "build", "toplevel"]));
+        let out = iets.eval(&format!("{toplevel}.outPath"))?;
+        let model = source.installable(&path(machine, &["config", "flops", "model"]));
         Ok(System {
-            source: source.clone(),
-            machine: machine.clone(),
+            installable: toplevel,
+            model: ModelSource::Flake(model),
+            revision: Revision::from(source),
             out,
             generation: None,
             evidence: Evidence::Computed,
         })
     }
-}
 
-impl From<(&System, &str)> for SystemRef {
-    fn from((system, drv): (&System, &str)) -> Self {
+    fn model(&self, iets: &Iets) -> Result<Arc<Model>, Error> {
+        match &self.model {
+            ModelSource::Flake(model) => iets.eval(model).map(Arc::new),
+            ModelSource::File(model) => Ok(model.clone()),
+        }
+    }
+
+    fn reference(self, drv: String) -> SystemRef {
         SystemRef {
-            revision: Revision::from(&system.source),
-            drv: drv.to_string(),
-            out: system.out.clone(),
-            generation: system.generation,
-            evidence: system.evidence,
+            revision: self.revision,
+            drv,
+            out: self.out,
+            generation: self.generation,
+            evidence: self.evidence,
         }
     }
 }
@@ -288,6 +336,7 @@ fn diff(
     to: &Ref,
 ) -> Result<Report, Error> {
     let from = Side::new(flake, iets, from)?;
+    let query = Query::Diff(to);
     let to = Side::new(flake, iets, to)?;
     let mut machines = Vec::new();
     if let (Side::Tree(a, old), Side::Tree(b, new)) = (&from, &to) {
@@ -317,10 +366,10 @@ fn diff(
             let machine = &inventory.machines[&name];
             let observation = (matches!(from, Side::OnMachine(_))
                 || matches!(to, Side::OnMachine(_)))
-            .then(|| machine::observe(&name, machine, iets.verbose))
+            .then(|| machine::observe(&name, machine, query, iets.verbose))
             .transpose()?;
-            let to = to.system(flake, iets, &name, machine, observation.as_ref())?;
-            let from = from.system(flake, iets, &name, machine, observation.as_ref())?;
+            let to = to.system(flake, iets, &name, machine, observation.as_ref(), query)?;
+            let from = from.system(flake, iets, &name, machine, observation.as_ref(), query)?;
             let difference = compare_systems(iets, from, to)?;
             machines.push(MachineDiff { name, difference });
         }
@@ -329,27 +378,20 @@ fn diff(
 }
 
 fn compare_systems(iets: &Iets, from: System, to: System) -> Result<Difference, Error> {
-    let drv = iets.diff(
-        &toplevel(&from.source, &from.machine),
-        &toplevel(&to.source, &to.machine),
-    )?;
-    let (start, end) = (
-        SystemRef::from((&from, drv.a.as_str())),
-        SystemRef::from((&to, drv.b.as_str())),
-    );
+    let drv = iets.diff(&from.installable, &to.installable)?;
     Ok(match compare::verdict(&drv) {
         Verdict::Different(reasons) => Difference::Changed {
-            from: start,
-            to: end,
             reasons: computed(reasons),
             model: Box::new(computed(compare::model(
-                &model(iets, &from.source, &from.machine)?,
-                &model(iets, &to.source, &to.machine)?,
+                from.model(iets)?.as_ref(),
+                to.model(iets)?.as_ref(),
             ))),
+            from: from.reference(drv.a),
+            to: to.reference(drv.b),
         },
         _ => Difference::Same {
-            from: start,
-            to: end,
+            from: from.reference(drv.a),
+            to: to.reference(drv.b),
         },
     })
 }
@@ -372,7 +414,8 @@ fn status(flake: &Flake, iets: &Iets, target: &Target) -> Result<Report, Error> 
             .iter()
             .map(|name| {
                 let machine = &inventory.machines[name];
-                let read = scope.spawn(move || machine::observe(name, machine, verbose));
+                let read =
+                    scope.spawn(move || machine::observe(name, machine, Query::State, verbose));
                 (name, machine, read)
             })
             .collect();
@@ -419,9 +462,9 @@ fn plan(
     let mut targets = Vec::new();
     for name in names {
         let machine = &inventory.machines[&name];
-        let observation = machine::observe(&name, machine, iets.verbose)?;
+        let observation = machine::observe(&name, machine, Query::Plan, iets.verbose)?;
         let out = side
-            .system(flake, iets, &name, machine, Some(&observation))?
+            .system(flake, iets, &name, machine, Some(&observation), Query::Plan)?
             .out;
         targets.push((name, machine, out, observation.current.out));
     }

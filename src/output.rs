@@ -933,6 +933,7 @@ mod tests {
             rev,
         );
         Observation {
+            models: BTreeMap::new(),
             nixos: Some(Nixos {
                 booted: current.clone(),
                 boot_parts: Some(boot.iter().map(|p| p.to_string()).collect()),
@@ -981,6 +982,7 @@ mod tests {
             reason: "no-revision".into(),
         };
         let darwin = Observation {
+            models: BTreeMap::new(),
             current: link(&path('d', "darwin-system-26.11.abc"), Some(&old)),
             profile: None,
             generations: vec![],

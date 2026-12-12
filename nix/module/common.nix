@@ -103,7 +103,7 @@ in
     };
     model = lib.mkOption {
       readOnly = true;
-      description = "The model of this system that the CLI compares. Every string in it is free of store path context.";
+      description = "The model of this system that the CLI compares, written to `$out/flops/model.json`. Every string in it is free of store path context.";
       type = lib.types.submodule {
         options = {
           class = lib.mkOption {
@@ -184,6 +184,10 @@ in
 
   config = lib.mkIf (cfg.flake != null) {
     system.systemBuilderCommands = lib.mkMerge [
+      ''
+        mkdir -p $out/flops
+        printf '%s' ${lib.escapeShellArg (builtins.toJSON cfg.model)} > $out/flops/model.json
+      ''
       (lib.mkIf cfg.source.enable "mkdir -p $out/flops && ln -s ${cfg.flake} $out/flops/source")
       (lib.mkIf (
         cfg.revision != null

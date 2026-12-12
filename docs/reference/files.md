@@ -3,20 +3,19 @@
 Status: the files that the machine module builds are implemented. The ledger
 and the lock are design.
 
-These are the files that flops puts on a machine. Monitoring and other tools
-can read them. Each JSON file has a `version` field. A reader refuses a version
-newer than it knows.
+Monitoring and other tools can read these files. `inputs.json` and the ledger
+entries have a `version` field. A reader refuses a version newer than it knows.
 
 | Path | Written by | Changes when |
 |---|---|---|
 | `/run/current-system/flops/revision` | The machine module, at build time | The commit changes |
 | `/run/current-system/flops/source` | The machine module, at build time, when `flops.source.enable` is on | The flake source changes |
 | `/run/current-system/flops/inputs.json` | The machine module, at build time | `flake.lock` changes |
+| `/run/current-system/flops/model.json` | The machine module, at build time | `flops.model` changes |
 | `/var/lib/flops/ledger.jsonl` | `flops apply` and `flops verify` | A deploy runs |
 | `/run/flops/lock` | `flops apply` | A deploy runs. Removed when it ends. |
 
-On NixOS, `/run/booted-system` holds the same `flops/revision`,
-`flops/source`, and `flops/inputs.json` for the booted system.
+On NixOS, `/run/booted-system/flops` holds the booted system's files.
 
 ## revision
 
@@ -81,6 +80,12 @@ The locked inputs of the flake that built the system, read from its
 | `rev` | null or string | The locked revision |
 | `narHash` | null or string | The locked hash. `null` for a relative path input, which `flake.lock` locks without one. |
 | `lastModified` | null or integer | Seconds since the epoch, from `flake.lock` |
+
+## model.json
+
+The machine module writes [`config.flops.model`](module.md#model) as a JSON
+object. The file has no version field or trailing newline. It does not depend
+on the source link or the presence of a revision.
 
 ## ledger.jsonl
 
