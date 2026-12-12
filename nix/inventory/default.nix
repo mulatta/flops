@@ -53,10 +53,18 @@ let
 
   instances = import ./instances.nix { inherit lib; } { inherit inventory tags; };
 
-  checkedDeclaration = builtins.deepSeq [
-    tags
-    (lib.mapAttrs (_: machine: machine.tags) inventory.machines)
-  ] { };
+  failures = map (rule: { inherit (rule) name message; }) (
+    lib.filter (rule: !rule.assertion) inventory.assertions
+  );
+
+  checkedDeclaration =
+    if failures != [ ] then
+      throw (lib.concatMapStringsSep "\n" (rule: "flops: ${rule.name}: ${rule.message}") failures)
+    else
+      builtins.deepSeq [
+        tags
+        (lib.mapAttrs (_: machine: machine.tags) inventory.machines)
+      ] { };
 
   machineModule = name: machine: {
     _class = machine.class;
@@ -132,6 +140,7 @@ in
             facts = factsOf machine;
           }) inventory.machines;
           inherit tags;
+          assertions = failures;
         }
     );
     externalModules = lib.mapAttrs machineModule (

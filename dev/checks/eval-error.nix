@@ -31,6 +31,8 @@ pkgs.runCommand name { nativeBuildInputs = [ pkgs.nix ]; } ''
     echo "evaluation succeeded" >&2
     exit 1
   fi
-  grep -F ${lib.escapeShellArg message} error
+  ${lib.concatMapStringsSep "\n" (line: "grep -F ${lib.escapeShellArg line} error") (
+    lib.toList message
+  )}
   touch $out
 ''

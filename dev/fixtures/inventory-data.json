@@ -1,4 +1,5 @@
 {
+  "assertions": [],
   "machines": {
     "ext": {
       "attrPath": ["nixosConfigurations", "ext"],

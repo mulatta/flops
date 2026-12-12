@@ -264,6 +264,77 @@ in
     assert fixture.flops.data == lib.importJSON ../fixtures/inventory-data.json;
     pass "inventory-data" [ ];
 
+  inventory-assertions =
+    let
+      passing = withFixture (
+        { config, ... }:
+        {
+          assertions = [
+            {
+              name = "server-platform";
+              assertion = config.machines.web1.system == config.machines.ext.system;
+              message = "Servers must use the same platform.";
+            }
+          ];
+        }
+      );
+      failures = [
+        {
+          name = "unreachable";
+          message = "A server needs a peer.";
+        }
+        {
+          name = "binding-changed";
+          message = "Server tags must match.";
+        }
+      ];
+      rules.assertions = [
+        {
+          name = "passing";
+          assertion = true;
+          message = "This rule passes.";
+        }
+      ]
+      ++ map (failure: failure // { assertion = false; }) failures;
+      failing = withFixture rules;
+      duplicate = lib.generators.toPretty { } {
+        imports = [ rules ];
+        assertions = [
+          {
+            name = "unreachable";
+            assertion = true;
+            message = "A second rule.";
+          }
+        ];
+      };
+      toplevel = "nixosConfigurations.web1.config.system.build.toplevel.drvPath";
+    in
+    assert passing.flops.data.assertions == [ ];
+    assert evaluates (drv passing.nixosConfigurations.web1);
+    assert failing.flops.data.assertions == failures;
+    assert !evaluates (drv failing.darwinConfigurations.laptop);
+    assert
+      !evaluates (
+        drv (nixos [
+          failing.flops.externalModules.ext
+          { nixpkgs.hostPlatform = "x86_64-linux"; }
+        ])
+      );
+    pass "inventory-assertions" [
+      (evalError "duplicate-assertion" "flops: duplicate inventory assertion names: unreachable" duplicate
+        "flops.data"
+      )
+      (evalError "duplicate-assertion-configuration"
+        "flops: duplicate inventory assertion names: unreachable"
+        duplicate
+        toplevel
+      )
+      (evalError "failed-assertions" [
+        "unreachable: A server needs a peer."
+        "binding-changed: Server tags must match."
+      ] (lib.generators.toPretty { } rules) toplevel)
+    ];
+
   inventory-class =
     assert !evaluates (withFixture { machines.web1.class = "darwin"; }).flops.data;
     assert !evaluates (drv (withFixture { machines.laptop.class = "nixos"; }).nixosConfigurations.web1);
