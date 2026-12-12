@@ -171,6 +171,10 @@ const EXIT_CODES: &[Exit] = &[
         code: 75,
         meaning: "a network or SSH failure. A retry may succeed.",
     },
+    Exit {
+        code: 76,
+        meaning: "the deployment outcome is unknown after confirmation. Run flops show HOST to see what is running.",
+    },
 ];
 
 const SYNOPSIS: &str =

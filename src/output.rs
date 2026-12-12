@@ -73,6 +73,7 @@ impl Error {
 
     pub fn exit_code(&self) -> u8 {
         match self.code.as_str() {
+            "deployment-unknown" => 76,
             "unreachable" => 75,
             "binding-changed" | "locked" => 3,
             "deployment-failed" => 1,

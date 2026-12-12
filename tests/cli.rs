@@ -48,6 +48,7 @@ case "$*" in
   elif [ "$(cat "$root/case")" != premature ]; then
     echo '{"token":"fresh","before":{},"after":{}}'
   fi
+  [ "$(cat "$root/case")" != lost-result ] || exit 255
   echo '{"deploy":"test","result":"confirmed","generation":2,"rebootRequired":false}'
   exit 0 ;;
 *"sh -s verify")
@@ -850,7 +851,7 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
             exit["code"].as_u64().unwrap()
         })
         .collect();
-    assert_eq!(codes, [0, 1, 2, 3, 75]);
+    assert_eq!(codes, [0, 1, 2, 3, 75, 76]);
 
     let text = String::from_utf8(repo.flops(&["help"]).stdout).unwrap();
     assert!(
@@ -2411,6 +2412,31 @@ fn apply_reports_recovery_before_starting_another_trial() {
             assert!(message.contains("failed"), "{message}");
         }
     }
+}
+
+#[test]
+fn apply_reports_an_unknown_outcome_if_the_result_is_lost_after_confirmation() {
+    let repo = Repo::new("apply-lost-result");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "lost-result").unwrap();
+    let (code, value) = repo.json(&["apply", "web1"]);
+    assert_eq!(
+        std::fs::read_to_string(repo.root.join("confirmed")).unwrap(),
+        "fresh\n"
+    );
+    let row = &value["machines"][0];
+    assert_eq!(code, 76, "{row}");
+    assert_eq!(row["result"], "unknown");
+    assert_eq!(row["verification"]["result"], "match");
+    assert_eq!(row["error"]["code"], "deployment-unknown");
+    assert!(
+        row["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("flops show web1")
+    );
 }
 
 #[test]

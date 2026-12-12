@@ -231,6 +231,18 @@ table, so the two always list the same commands.
 A new kind of effect gets a new tag. A program that meets a tag it does not
 know asks before it runs the command.
 
+### Deployment results
+
+For `apply` and `rollback`, `machines[].result` describes the outcome on
+each machine.
+
+| Result | Meaning |
+|---|---|
+| `"confirmed"` | The target kept the verified system. |
+| `"rolled-back"` | The target restored the original running system, profile generation, and boot entry. |
+| `"failed"` | The deployment could not start or the target could not restore the original state. |
+| `"unknown"` | flops sent the confirmation token but could not read the result. Run `flops show HOST` to see what is running. |
+
 ### Trial verification
 
 For `apply` and `rollback`, `machines[].verification` is null when flops
@@ -305,6 +317,7 @@ in `ref` and the fetched commit in `rev`. For a store path or generation,
 | `binding-changed` | `apply` found a changed binding, or `current` changed while `plan` ran. The exit code is 3. |
 | `locked` | Another deploy holds the machine |
 | `deployment-failed` | The trial failed verification or the target did not confirm. Check the machine's `result` and `verification`. |
+| `deployment-unknown` | The deployment outcome is unknown even though verification passed. The exit code is 76. |
 
 If the target finds an interrupted trial before `apply` or `rollback`, it
 runs recovery and skips the new deployment. flops reports `tool-failed`

@@ -95,6 +95,8 @@ flops connects. A machine reference requires an observation first.
 The operator needs root over SSH and the system must be available for
 [copy or realisation](#commands). The target holds a lock while flops
 observes the machine, copies the closure, and runs dry activation.
+After it takes the lock, the target waits up to 1800 seconds for the
+trial request. This limit includes the copy and dry activation.
 flops writes the prediction to standard error before it starts the trial.
 
 The target runs `switch-to-configuration test`. A second SSH connection
@@ -378,6 +380,7 @@ machine.
 | 2 | Usage error, evaluation error, an unsupported platform, or output that flops could not write to standard output |
 | 3 | The running system changed during planning or another deploy holds the lock. |
 | 75 | A network or SSH failure. A retry may succeed. |
+| 76 | flops sent the confirmation token but could not read the result. The deployment may have succeeded. Run `flops show HOST` to see what is running before you retry. |
 
 `diff` exits 0 when all selected systems match and 1 when it finds a
 difference. Both codes include the full result with `--json`.

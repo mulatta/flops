@@ -387,7 +387,18 @@ fn deploy(
                     ))
                 }
             });
-        result = worker.event()?;
+        result = match worker.event() {
+            Err(error) if verification.is_ok() => {
+                row.result = "unknown".into();
+                return Err(Error::flops(
+                    "deployment-unknown",
+                    format!(
+                        "No result after sending confirmation. Run `flops show {name}` to see what is running. {error}"
+                    ),
+                ));
+            }
+            event => event?,
+        };
     }
     match result {
         Event::End {
