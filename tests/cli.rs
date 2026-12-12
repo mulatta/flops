@@ -48,8 +48,11 @@ case "$*" in
   elif [ "$(cat "$root/case")" != premature ]; then
     echo '{"token":"fresh","before":{},"after":{}}'
   fi
-  [ "$(cat "$root/case")" != lost-result ] || exit 255
-  echo '{"deploy":"test","result":"confirmed","generation":2,"rebootRequired":false}'
+  case "$(cat "$root/case")" in
+    lost-result) exit 255 ;;
+    recovery-failed) echo '{"deploy":"test","result":"failed","reason":"boot failed","errors":["Failed to restart hello.service"]}' ;;
+    *) echo '{"deploy":"test","result":"confirmed","generation":2,"rebootRequired":false}' ;;
+  esac
   exit 0 ;;
 *"sh -s verify")
   while IFS= read -r line; do
@@ -852,6 +855,11 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
         })
         .collect();
     assert_eq!(codes, [0, 1, 2, 3, 75, 76]);
+    let meaning = help["exitCodes"][2]["meaning"].as_str().unwrap();
+    assert!(
+        meaning.contains("recovery of an interrupted trial"),
+        "{meaning}"
+    );
 
     let text = String::from_utf8(repo.flops(&["help"]).stdout).unwrap();
     assert!(
@@ -2391,6 +2399,17 @@ fn trial(repo: &Repo, rev: &str) {
     repo.reply("trial", &sections(&reply));
 }
 
+fn assert_recovery_advice(message: &str) {
+    for detail in [
+        "Fix the cause on the target and rerun the command",
+        "retries recovery first",
+        "remove /var/lib/flops/pending on the target before you repair it by hand",
+        "After the repair, you can remove the GC roots under /nix/var/nix/gcroots/flops",
+    ] {
+        assert!(message.contains(detail), "missing {detail:?} in {message}");
+    }
+}
+
 #[test]
 fn apply_reports_recovery_before_starting_another_trial() {
     let repo = Repo::new("apply-interrupted");
@@ -2406,7 +2425,10 @@ fn apply_reports_recovery_before_starting_another_trial() {
         repo.stub("ssh", &format!("#!/bin/sh\necho '{event}'\n"));
         let (code, value) = repo.json(&["apply", "web1"]);
         assert_eq!(code, 2, "{value}");
-        let message = value["machines"][0]["error"]["message"].as_str().unwrap();
+        let row = &value["machines"][0];
+        assert_eq!(row["result"], "failed");
+        assert_eq!(row["error"]["code"], "tool-failed");
+        let message = row["error"]["message"].as_str().unwrap();
         assert!(message.contains("interrupted trial"), "{message}");
         assert!(message.contains("hello.service"), "{message}");
         if result == "rolled-back" {
@@ -2415,9 +2437,28 @@ fn apply_reports_recovery_before_starting_another_trial() {
                 "{message}"
             );
         } else {
-            assert!(message.contains("failed"), "{message}");
+            assert!(message.contains("failed to recover"), "{message}");
+            assert_recovery_advice(message);
         }
     }
+}
+
+#[test]
+fn apply_explains_how_to_recover_when_the_trial_cannot_roll_back() {
+    let repo = Repo::new("apply-recovery-failed");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "recovery-failed").unwrap();
+    let (code, value) = repo.json(&["apply", "web1"]);
+    let row = &value["machines"][0];
+    assert_eq!(code, 1, "{row}");
+    assert_eq!(row["result"], "failed");
+    assert_eq!(row["error"]["code"], "deployment-failed");
+    let message = row["error"]["message"].as_str().unwrap();
+    assert!(message.contains("boot failed"), "{message}");
+    assert!(message.contains("hello.service"), "{message}");
+    assert_recovery_advice(message);
 }
 
 #[test]

@@ -161,7 +161,7 @@ const EXIT_CODES: &[Exit] = &[
     },
     Exit {
         code: 2,
-        meaning: "a usage error, an evaluation error, an unsupported platform, or output that flops could not write to stdout",
+        meaning: "Usage error, evaluation error, an unsupported platform, recovery of an interrupted trial, or output that flops could not write to standard output",
     },
     Exit {
         code: 3,

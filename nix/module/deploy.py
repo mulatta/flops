@@ -15,6 +15,7 @@ runtime = Path("/run/flops")
 profile = Path("/nix/var/nix/profiles/system")
 pending = state / "pending"
 roots = Path("/nix/var/nix/gcroots/flops")
+switch_lock = Path("/run/nixos/switch-to-configuration.lock")
 
 
 def paths():
@@ -76,13 +77,21 @@ def finish(start, result, **details):
         "generation": generation(),
         **details,
     }
-    pending.unlink()
-    for link in roots.iterdir():
-        link.unlink()
+    if result != "failed":
+        pending.unlink(missing_ok=True)
+        for link in roots.iterdir():
+            link.unlink()
     return event
 
 
 def recover(start, reason):
+    if switch_lock.exists():
+        try:
+            subprocess.run(
+                ["flock", "--timeout", "10", switch_lock, "true"], check=True
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            return finish(start, "failed", reason=reason, errors=[str(error)])
     original = start["paths"]
     number = start["generation"]
     errors = []

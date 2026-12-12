@@ -102,13 +102,11 @@ flops writes the prediction to standard error before it starts the trial.
 The target runs `switch-to-configuration test`. A second SSH connection
 to the target revision's address must present the same host key and
 the token for this trial. After verification, a switch sets the profile
-and runs `switch-to-configuration boot`. Without confirmation
-the target restores the original paths. If the worker exits during the
-trial, a separate service takes the same lock and recovers any pending
-deployment. Recovery resumes after a reboot.
-If the target finds an interrupted trial before a new deployment, it runs
-recovery and stops. When flops reports that recovery succeeded, rerun the
-command to start the requested deployment.
+and runs `switch-to-configuration boot`. Without confirmation, the target
+tries to restore the original paths. If the worker exits during the trial,
+a separate service takes the same lock and runs recovery. Recovery resumes
+after a reboot. If the target finds an interrupted trial before a new
+deployment, it runs recovery and stops. See [Exit status](#exit-status).
 
 The target starts a 60-second timer when trial activation finishes.
 `--confirm-timeout SECONDS` changes that interval for `apply` or
@@ -132,7 +130,7 @@ the inventory assertions, and requires the exact recorded system path.
 It runs the same dry activation, trial, and fresh SSH verification as
 `apply`. On confirmation, the target runs `nix-env --switch-generation`
 and installs the boot entry. This creates no new generation. If installation
-fails, the target restores the original profile generation, boot entry,
+fails, the target tries to restore the original profile generation, boot entry,
 and running system.
 
 ## Verifying a system
@@ -379,7 +377,7 @@ machine.
 |---|---|
 | 0 | Equal, nothing wrong, or the deploy was confirmed |
 | 1 | A comparison found a difference, or a deployment rolled back or failed |
-| 2 | Usage error, evaluation error, an unsupported platform, or output that flops could not write to standard output |
+| 2 | Usage error, evaluation error, an unsupported platform, recovery of an interrupted trial, or output that flops could not write to standard output |
 | 3 | The running system changed during planning or another deploy holds the lock. |
 | 75 | A network or SSH failure. A retry may succeed. |
 | 76 | flops sent the confirmation token but could not read the result. The deployment may have succeeded. Run `flops show HOST` to see what is running before you retry. |
@@ -387,6 +385,22 @@ machine.
 `diff` exits 0 when all selected systems match and 1 when it finds a
 difference. Both codes include the full result with `--json`.
 `flops help --json` lists every code.
+
+When `apply` or `rollback` finds an interrupted trial, the target skips
+the requested deployment. flops reports `tool-failed` with exit code 2
+for that machine even if recovery succeeds. After successful recovery,
+rerun the command to deploy.
+
+If recovery fails during a trial or before a new deployment, the target
+keeps the [pending file](files.md#pending) and GC roots. The error message
+gives you two options.
+
+- Fix the cause on the target and rerun the command. flops retries
+  recovery first and stops.
+- Remove `/var/lib/flops/pending` on the target before you repair the
+  machine by hand. This cancels recovery at the next boot or deployment.
+  After the repair, you can remove the GC roots under
+  `/nix/var/nix/gcroots/flops`.
 
 When flops cannot write standard output, as with a closed pipe or a full
 disk, it prints the error `tool-failed` on standard error and exits 2,
