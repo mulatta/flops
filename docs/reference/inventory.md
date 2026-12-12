@@ -115,7 +115,9 @@ Defining `pkgs` replaces the default set of systems. If a system is missing,
 evaluating a machine that needs it fails with the machine name and system.
 Machine modules for configurations that flops builds cannot set `nixpkgs.pkgs`,
 `nixpkgs.overlays`, or `nixpkgs.config`. Supply overlays and configuration
-when you import nixpkgs in the inventory.
+when you import nixpkgs in the inventory. A machine can set
+`nixpkgs.hostPlatform` or `nixpkgs.buildPlatform` only to the platforms of
+that package set, so cross-compiling a machine needs a package set for it.
 
 ```nix
 { inputs, ... }:

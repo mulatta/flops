@@ -400,6 +400,14 @@ in
     assert rejects { overlays = [ (_: _: { }) ]; };
     assert rejects { config = { }; };
     assert rejects { config = lib.mkOptionDefault { }; };
+    assert rejects { hostPlatform = "aarch64-linux"; };
+    assert rejects { buildPlatform = "aarch64-linux"; };
+    assert evaluates (
+      drv
+        (withFixture {
+          machines.web1.modules = [ { nixpkgs.hostPlatform = "x86_64-linux"; } ];
+        }).nixosConfigurations.web1
+    );
     assert
       !evaluates (
         drv
@@ -410,6 +418,16 @@ in
     assert (withFixture { pkgs = throw "pkgs forced"; }).flops.data == fixture.flops.data;
     pass "inventory-pkgs-errors" [
       (evalError "missing-pkgs" "flops: machine web1 has no pkgs for x86_64-linux" "{ pkgs = { }; }"
+        "nixosConfigurations.web1.config.system.build.toplevel.drvPath"
+      )
+      (evalError "platform"
+        "flops: machine web1 sets nixpkgs.buildPlatform to aarch64-linux, but inventory.pkgs.x86_64-linux builds on x86_64-linux"
+        ''
+          {
+            pkgs.x86_64-linux = import ${nixpkgs} { system = "x86_64-linux"; };
+            machines.web1.modules = [ { nixpkgs.buildPlatform = "aarch64-linux"; } ];
+          }
+        ''
         "nixosConfigurations.web1.config.system.build.toplevel.drvPath"
       )
     ];

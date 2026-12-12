@@ -108,19 +108,16 @@ let
 
   machinePackages =
     name: machine:
-    { options, ... }:
+    { config, options, ... }:
     let
       overridden =
         option:
         option.highestPrio != (lib.mkOptionDefault null).priority || lib.length option.definitions > 1;
-      conflict = lib.findFirst overridden null (
-        with options.nixpkgs;
-        [
-          pkgs
-          overlays
-          config
-        ]
-      );
+      conflict = lib.findFirst (name: overridden options.nixpkgs.${name}) null [
+        "pkgs"
+        "overlays"
+        "config"
+      ];
     in
     {
       options.nixpkgs.pkgs = lib.mkOption {
@@ -130,10 +127,28 @@ let
         defaultText = lib.literalExpression "inventory.pkgs.${machine.system}";
         apply =
           pkgs:
-          if conflict == null then
-            pkgs
+          let
+            mismatch = lib.findFirst (platform: platform.wanted != platform.given) null [
+              {
+                option = "hostPlatform";
+                wanted = config.nixpkgs.hostPlatform.system;
+                given = pkgs.stdenv.hostPlatform.system;
+                verb = "targets";
+              }
+              {
+                option = "buildPlatform";
+                wanted = config.nixpkgs.buildPlatform.system;
+                given = pkgs.stdenv.buildPlatform.system;
+                verb = "builds on";
+              }
+            ];
+          in
+          if conflict != null then
+            throw "flops: machine ${name} sets nixpkgs.${conflict}. Set inventory.pkgs.${machine.system} instead."
+          else if mismatch != null then
+            throw "flops: machine ${name} sets nixpkgs.${mismatch.option} to ${mismatch.wanted}, but inventory.pkgs.${machine.system} ${mismatch.verb} ${mismatch.given}"
           else
-            throw "flops: machine ${name} sets ${conflict}. Set inventory.pkgs.${machine.system} instead.";
+            pkgs;
       };
       config.nixpkgs.hostPlatform = lib.mkDefault machine.system;
     };
