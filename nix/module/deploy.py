@@ -168,6 +168,18 @@ def trial(request):
     token = secrets.token_hex(32)
     reply = runtime / token
     try:
+        subprocess.run(
+            [
+                "systemd-run",
+                "--quiet",
+                "--collect",
+                "--service-type=exec",
+                f"--unit=flops-recover-{start['deploy']}",
+                original["current"] + "/flops/deploy",
+                "recover",
+            ],
+            check=True,
+        )
         reboot = switch(target, "test")
         signal.signal(signal.SIGALRM, expired)
         signal.setitimer(signal.ITIMER_REAL, request["timeout"])
@@ -208,14 +220,16 @@ def trial(request):
 def main():
     runtime.mkdir(mode=0o700, exist_ok=True)
     roots.mkdir(exist_ok=True)
+    recovering = sys.argv[1:] == ["recover"]
     with (runtime / "lock").open("a") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if recovering else fcntl.LOCK_NB))
         except BlockingIOError:
             return {"error": "locked"}
         if pending.exists():
+            (runtime / "token").unlink(missing_ok=True)
             return recover(json.loads(pending.read_text()), "interrupted")
-        if sys.argv[1:] == ["recover"]:
+        if recovering:
             return None
         paths()
         print('{"ready":true}', flush=True)

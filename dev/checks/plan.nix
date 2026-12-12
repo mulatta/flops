@@ -194,6 +194,11 @@ pkgs.testers.runNixOSTest {
           link = target.succeed("readlink " + profile).strip()
           assert link == f"system-{number}-link", link
 
+      def generations():
+          links = target.succeed(f"ls -d {profile}-*-link").split()
+          menu = target.succeed("grep -oE 'Configuration [0-9]+' /boot/grub/grub.cfg")
+          return links, menu
+
       paths = {"current": before, "profile": before, "boot": before}
       request = json.dumps({
           "bound": {**paths, "target": "${changed}"},
@@ -210,6 +215,19 @@ pkgs.testers.runNixOSTest {
       target.succeed("touch /run/flops/stale")
       target.wait_until_fails("test -e /var/lib/flops/pending", timeout=30)
       check_paths(before, before, before)
+
+      with subtest("a killed worker releases the trial for recovery without a reboot"):
+          original = generations()
+          target.succeed(start)
+          target.wait_until_succeeds("test -s /run/flops/token", timeout=30)
+          target.succeed("test $(readlink /run/current-system) = ${changed}")
+          target.succeed("systemctl kill --signal=KILL trial.service")
+          target.wait_until_fails("test -e /var/lib/flops/pending", timeout=14)
+          check_paths(before, before, before)
+          check_generation(1)
+          assert generations() == original
+          target.fail("test -e /run/flops/token")
+
       target.succeed(start)
       target.wait_until_succeeds("test -s /run/flops/token", timeout=30)
       target.reboot()
@@ -282,11 +300,6 @@ pkgs.testers.runNixOSTest {
           check_paths(before, before, before)
 
       with subtest("a failed apply removes the new generation from the profile and GRUB"):
-          def generations():
-              links = target.succeed(f"ls -d {profile}-*-link").split()
-              menu = target.succeed("grep -oE 'Configuration [0-9]+' /boot/grub/grub.cfg")
-              return links, menu
-
           original = generations()
           target.succeed("touch /run/fail-boot")
           assert deploy("apply target", 1)["result"] == "match"

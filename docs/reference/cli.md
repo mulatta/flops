@@ -103,7 +103,9 @@ The target runs `switch-to-configuration test`. A second SSH connection
 to the target revision's address must present the same host key and
 the token for this trial. After verification, a switch sets the profile
 and runs `switch-to-configuration boot`. Without confirmation
-the target restores the original paths. Recovery resumes after a reboot.
+the target restores the original paths. If the worker exits during the
+trial, a separate service takes the same lock and recovers any pending
+deployment. Recovery resumes after a reboot.
 If the target finds an interrupted trial before a new deployment, it runs
 recovery and stops. When flops reports that recovery succeeded, rerun the
 command to start the requested deployment.
