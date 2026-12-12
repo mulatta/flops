@@ -79,15 +79,15 @@ module apply {
     }
   }
 
-  action check(m, h) = all {
+  action prepare(m, h) = all {
     h.phase == "checking",
-    any {
-      finish(m, h, "refused"),
-      all {
-        h.paths == Original,
-        update(m, { ...h, start: h.paths, phase: if (mode == "boot") "profile" else "activate" }),
-      },
-    },
+    h.paths == Original,
+    update(m, { ...h, start: h.paths, phase: if (mode == "boot") "profile" else "activate" }),
+  }
+
+  action check(m, h) = any {
+    all { h.phase == "checking", finish(m, h, "refused") },
+    prepare(m, h),
   }
 
   action contend(m, h) = any {
@@ -123,13 +123,11 @@ module apply {
     },
   }
 
-  action confirm(m, h) = all {
+  action confirm(m, h, q) = all {
     h.phase == "waiting", h.decisions == [],
     h.trial == "pass",
-    {
-      nondet q = Requests.oneOf()
-      all { accept(q), update(m, { ...h, decisions: h.decisions.append(q) }) }
-    },
+    accept(q),
+    update(m, { ...h, decisions: h.decisions.append(q) }),
   }
 
   action tick(m, h) = all {
@@ -158,9 +156,10 @@ module apply {
     },
     all {
       h.phase == "boot",
-      any {
-        update(m, { ...h, phase: "recover" }),
-        update(m, { ...h, paths: { ...h.paths, boot: Target }, phase: "commit" }),
+      {
+        nondet installed = Bool.oneOf()
+        if (installed) update(m, { ...h, paths: { ...h.paths, boot: Target }, phase: "commit" })
+        else update(m, { ...h, phase: "recover" })
       },
     },
     all { h.phase == "commit", finish(m, h, "success") },
@@ -179,9 +178,10 @@ module apply {
   action recover(m, h) = all {
     h.phase == "recover",
     if (h.paths == h.start) finish(m, h, "rolled-back")
-    else any {
-      finish(m, h, "failed"),
-      update(m, { ...h, paths: repair(h.paths, h.start) }),
+    else {
+      nondet repaired = Bool.oneOf()
+      if (repaired) update(m, { ...h, paths: repair(h.paths, h.start) })
+      else finish(m, h, "failed")
     },
   }
 
@@ -213,9 +213,33 @@ module apply {
       nondet m = machines.oneOf()
       val h = hosts.get(m)
       any {
-        begin(m), drive(m), contend(m, h), reboot(m, h), verifyTrial(m, h), confirm(m, h),
+        begin(m), drive(m), contend(m, h), reboot(m, h), verifyTrial(m, h),
+        {
+          nondet q = Requests.oneOf()
+          confirm(m, h, q)
+        },
       }
     },
+  }
+
+  action replayInit = {
+    nondet kind = Set("switch", "test", "rollback").oneOf()
+    nondet path = Routes.oneOf()
+    all {
+      machines' = Set("alpha"), route' = path,
+      mode' = if (kind == "rollback") "switch" else kind,
+      hosts' = Map("alpha" -> Initial),
+    }
+  }
+
+  action replay = {
+    val m = "alpha"
+    val h = hosts.get(m)
+    any {
+      begin(m), prepare(m, h), activate(m, h), verifyTrial(m, h), confirm(m, h, Fresh),
+      all { route.link != "up" or h.trial == "fail", tick(m, h) },
+      decide(m, h), persist(m, h), recover(m, h),
+    }
   }
 
   val Expected =

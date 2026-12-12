@@ -1,4 +1,4 @@
-# TLA+ models
+# Specification checks
 
 ## Interface collection
 
@@ -77,3 +77,20 @@ The target removes the [pending file](../reference/files.md#pending)
 and GC roots only after confirmation or successful recovery. If recovery
 fails, the target keeps both for another attempt. The model does not cover
 that retry.
+
+### Comparing the Quint model
+
+Run `nix build -L .#checks.x86_64-linux.spec-apply-quint` to check
+[`apply.qnt`](apply.qnt) with TLC. `safety` combines the eight invariants
+in `apply.cfg`. `progress` checks the three temporal properties under the
+same weak fairness assumptions. To reproduce the counterexample, remove
+`h.trial == "pass"` from `confirm` and run
+`quint verify docs/spec/apply.qnt --backend tlc --invariant VerifiedTrial`
+in the development shell.
+
+Run `nix develop -c cargo test --test cli replay_apply` to replay the
+model against the CLI. `replay` schedules one machine through a trial
+without a reboot or lock contention. The test runs one command per trace
+and compares the requested mode, verification verdict, confirmation token,
+and final result. It uses a fake SSH target. The `plan` VM test checks
+the actual profile generations and boot menu.

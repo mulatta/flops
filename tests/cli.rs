@@ -3,6 +3,9 @@ use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 
+#[path = "cli/apply.rs"]
+mod apply;
+
 struct Repo {
     root: PathBuf,
     dir: PathBuf,
@@ -55,6 +58,10 @@ case "$*" in
       printf '{"token":"%s","before":{},"after":{}}\n' "$issued"
     fi
     wait_for_file "$root/verified"
+    if [ -f "$root/end" ]; then
+      cat "$root/end"
+      exit 0
+    fi
     if [ ! -e "$root/confirmed" ]; then
       echo '{"deploy":"test","result":"rolled-back"}'
       exit 0
@@ -2401,7 +2408,7 @@ fn apply_all_deploys_concurrently_and_reports_every_result() {
     assert!(!repo.recorded("ssh").contains("laptop"));
 }
 
-fn trial(repo: &Repo, rev: &str) {
+fn trial(repo: &Repo, rev: &str) -> String {
     let out = repo.out(rev);
     repo.reply("root@web1.test", &sections(&nixos(A, "", A, "")));
     repo.reply_plan("root@web1.test", &planned(A, &out, ""));
@@ -2412,6 +2419,7 @@ fn trial(repo: &Repo, rev: &str) {
     ));
     reply.push(("token", "fresh\n".into()));
     repo.reply("trial", &sections(&reply));
+    out
 }
 
 fn assert_recovery_advice(message: &str) {
