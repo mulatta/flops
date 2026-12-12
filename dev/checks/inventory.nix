@@ -329,10 +329,19 @@ in
         duplicate
         toplevel
       )
-      (evalError "failed-assertions" [
-        "unreachable: A server needs a peer."
-        "binding-changed: Server tags must match."
-      ] (lib.generators.toPretty { } rules) toplevel)
+      (evalError "failed-assertions"
+        [
+          "unreachable: A server needs a peer."
+          "binding-changed: Server tags must match."
+        ]
+        ''
+          {
+            imports = [ ${lib.generators.toPretty { } rules} ];
+            machines.web1.modules = [ (throw "web1 forced") ];
+          }
+        ''
+        toplevel
+      )
     ];
 
   inventory-class =

@@ -64,12 +64,14 @@ let
       builtins.deepSeq [
         tags
         (lib.mapAttrs (_: machine: machine.tags) inventory.machines)
-      ] { };
+      ] null;
+
+  mapCheckedMachines =
+    f: lib.mapAttrs (name: machine: builtins.seq checkedDeclaration (f name machine));
 
   machineModule = name: machine: {
     _class = machine.class;
     imports = [
-      checkedDeclaration
       {
         nixos = ../module/nixos.nix;
         darwin = ../module/darwin.nix;
@@ -106,7 +108,7 @@ let
 
   configurations =
     class:
-    lib.mapAttrs (
+    mapCheckedMachines (
       name: machine:
       systemFunctions.${class} {
         inherit specialArgs;
@@ -143,7 +145,7 @@ in
           assertions = failures;
         }
     );
-    externalModules = lib.mapAttrs machineModule (
+    externalModules = mapCheckedMachines machineModule (
       lib.filterAttrs (_: machine: machine.external) inventory.machines
     );
     checks = import ./checks.nix {
