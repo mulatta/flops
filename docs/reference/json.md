@@ -32,9 +32,9 @@ Every place that names a system uses this object:
 | Field | Type | Meaning |
 |---|---|---|
 | `ref` | string | The reference as given |
-| `rev` | null or string | The commit, when the reference is a git revision |
-| `dirty` | boolean | Whether the evaluated tree had uncommitted changes |
-| `drv` | string | The toplevel derivation |
+| `rev` | null or string | The commit of a git revision or the commit recorded by an observed system, when known |
+| `dirty` | boolean | Whether the tree had uncommitted changes |
+| `drv` | null or string | The toplevel derivation path. An observed system with a model file may have no known derivation. |
 | `out` | string | The toplevel output path |
 | `generation` | null or integer | The system profile generation, when read from the machine. For `current` and `booted`, the newest generation with the same path. |
 | `evidence` | `"computed"`, `"observed"`, or `"proven"` | How `out` was obtained |
@@ -174,8 +174,12 @@ Only the newest generation matching each system path has its mark set to
 comparison has `change` set to `added` or `removed`.
 
 For machines on both sides, `from` and `to` are [system references](#system-references).
-A `same` entry means the systems are equal modulo source. A `changed`
-entry has computed `reasons` and a computed `model` with these fields.
+A `same` entry means the systems have identical output paths or differ
+only in source or revision. When flops has an observed model but lacks
+the derivation locally, it [compares output paths](cli.md#references).
+Different paths give the reason `output-path`, even for a revision change
+alone. A `changed` entry has computed `reasons` and a computed `model`
+with these fields.
 
 | Field in `model.value` | Meaning |
 |---|---|
@@ -323,9 +327,10 @@ mode. It checks the bindings and predictions again.
 ```
 
 Before connecting over SSH, flops checks the working tree's inventory and
-any target inventory it can read locally. For `current`, `booted`, and
-`gen:N`, flops checks the inventory once it learns the revision or fetches
-the source. `plan` checks all selected targets before it copies a system
+any target inventory it can read locally. When flops resolves an observed
+path through its commit or source, it checks that inventory too.
+`diff` skips that evaluation for a path with an observed model.
+`plan` checks all selected targets before it copies a system
 to any machine or runs dry activation.
 
 When a system's source lacks `flops.data` or a declaration for the machine,

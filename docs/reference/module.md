@@ -47,8 +47,9 @@ Turn it on only when a machine must evaluate or rebuild itself without a
 checkout. The link puts the whole repository in the store of every machine,
 including the configuration of every other machine and the encrypted secrets
 of every machine, and any local user and any container that shares the store
-can read it. flops does not need the link: it reads the commit from
-[`flops.revision`](#flopsrevision) and evaluates it from the local checkout.
+can read it. The CLI can read the running system's model without the link.
+It can also resolve a clean commit from [`flops.revision`](#flopsrevision)
+when the local checkout has it.
 
 `system.systemBuilderCommands` is an internal option in both NixOS and
 nix-darwin. The flops test suite builds a system on each platform and checks
@@ -96,6 +97,8 @@ When `flops.flake` is set, the module writes `builtins.toJSON config.flops.model
 to [`$out/flops/model.json`](files.md#modeljson) on both platforms.
 The CLI can also evaluate `flops.model` without building the system.
 Every string in the model is free of store path context.
+[`diff` and `plan`](cli.md#reading-a-machine) read the current system's
+file over SSH.
 
 | Attribute | Type | Content |
 |---|---|---|

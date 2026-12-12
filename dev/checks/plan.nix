@@ -30,6 +30,9 @@ pkgs.testers.runNixOSTest {
   nodes.target =
     { extendModules, ... }:
     {
+      imports = [ ../../nix/module/nixos.nix ];
+      flops.flake.outPath = ../fixtures/a;
+
       services.openssh.enable = true;
       users.users.root.openssh.authorizedKeys.keys = [ keys.snakeOilPublicKey ];
       users.users.reader = {
@@ -84,12 +87,14 @@ pkgs.testers.runNixOSTest {
 
       start_all()
       target.wait_for_unit("hello.service")
-      target.wait_for_open_port(22)
+      deployer.wait_for_open_port(22, addr="target")
       deployer.succeed("install -Dm600 ${keys.snakeOilPrivateKey} /root/.ssh/id_ecdsa")
       deployer.succeed("printf 'StrictHostKeyChecking no\nUserKnownHostsFile /dev/null\n' > /root/.ssh/config")
       deployer.succeed("mkdir /root/inventory")
 
       before = target.succeed("readlink /run/current-system").strip()
+      current = json.loads(deployer.succeed("${flopsBin} --flake /root/inventory --json diff target --to current"))
+      assert current["machines"][0]["change"] == "same", current
       invocation = target.succeed("systemctl show -P InvocationID hello.service")
       target.fail("nix-store --check-validity ${changed}")
 

@@ -52,6 +52,8 @@ that CI builds from git.
 | `log HOST [-n N]` | Print the ledger, newest first | Read |
 
 `diff` without `--from` compares from the observed `current` system of each selected machine.
+It reads [`flops/model.json`](files.md#modeljson) over SSH when available.
+See [References](#references) for how flops compares the systems.
 With `--from`, use git revisions, `wt`, or local store paths for both references.
 This comparison uses no SSH. Two revisions can be compared even if an older
 inventory lacks `targetHost`.
@@ -105,8 +107,8 @@ read [`machines[].change`](json.md#diff) from `flops --json diff --all --to main
 
 The old `status --to` kept the other rows when one machine's comparison
 failed. `diff` stops at the first error and returns no partial results.
-It resolves the current system through its revision or source link even
-when the output paths match.
+For systems without `flops/model.json`, it resolves the current system
+through its revision or source link even when the output paths match.
 
 ## Reading a machine
 
@@ -129,6 +131,11 @@ ssh -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliv
 On both platforms, flops reads the current system, the system profile and its
 generations, and each system's `flops/source` and `flops/revision`.
 `status` reads the selected machines in parallel.
+
+`diff` and `plan` read the current system's `flops/model.json` in the same
+SSH session. `diff --to booted` also reads the booted system's model on
+NixOS when the paths differ. An unreadable or malformed model stops the
+command with `tool-failed`.
 
 On NixOS, flops also reads the booted system and compares its `kernel`,
 `initrd`, and `kernel-modules` links with the current system's links.
@@ -203,15 +210,24 @@ Changing `attrPath` alone does not remove the machine.
 A store path is a path in `NIX_STORE_DIR`, or in `/nix/store` when that
 variable is not set. flops never compares with `/run/next-system`.
 
-A path from a store path, `current`, `booted`, or `gen:N` has no derivation by
-itself. flops reads the `flake` link inside the path, copies that source,
-evaluates the machine from it, and accepts the result when the output path
-equals the path exactly. The derivation and the model are then computed. When
-the path has no `flake` link, or the evaluation gives another path, the model
-is unknown and the command reports the error `unresolved`. flops evaluates
-the machine at the `attrPath` that the source's inventory records. When the source
-has no `flops.data` or does not declare the machine, flops uses the `attrPath`
-of the working tree's inventory.
+When `diff` reads a model for an observed path, it skips evaluation of that
+system's revision. It asks `nix-store --query --deriver` on the machine for
+the derivation path. If the workstation has the derivation, `diff` can
+[ignore changes to the source link and revision](../design.md#two-systems-are-equal-when-they-differ-only-in-the-source-link).
+Otherwise it compares the output paths. A change to the revision alone can
+then produce a `changed` row with the reason `output paths differ`.
+Use `diff --from OLD --to NEW` to compare the derivations of two revisions.
+
+For a local store path or an observed path without a model file, flops
+evaluates the clean commit in `flops/revision` if the checkout has it.
+Otherwise it uses the source tree at `flops/source`. It reports `unresolved`
+if neither is available or the evaluated output path differs from the given
+path. It uses the source inventory's `attrPath`, or the working tree's
+`attrPath` if the source lacks `flops.data` or the machine.
+
+`plan` reads the current model when present. Its predictions still come
+from dry activation. It always resolves the explicit `--to` target and
+checks its inventory before copying or running it, even for `--to current`.
 
 ## Show table
 

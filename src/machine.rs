@@ -1,12 +1,15 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
 
 use serde::Serialize;
 
+use crate::compare::Model;
 use crate::inventory::{Class, Machine};
 use crate::listener::{self, Listener};
 use crate::output::Error;
+use crate::reference::Ref;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Link {
@@ -28,9 +31,16 @@ pub struct Nixos {
     pub boot_parts: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
+pub struct Built {
+    pub model: Arc<Model>,
+    pub drv: Option<String>,
+}
+
+#[derive(Debug)]
 pub struct Observation {
     pub current: Link,
+    pub models: BTreeMap<String, Built>,
     pub profile: Option<u32>,
     pub generations: Vec<Generation>,
     pub nixos: Option<Nixos>,
@@ -49,9 +59,10 @@ impl Observation {
 }
 
 const SCRIPT: &str = r#"s() { printf '@flops %s\n' "$1"; }
-s current; readlink /run/current-system
-s current-source; readlink /run/current-system/flops/source
-s current-revision; cat /run/current-system/flops/revision 2>/dev/null
+current=$(readlink /run/current-system)
+s current; echo "$current"
+s current-source; readlink "$current/flops/source"
+s current-revision; cat "$current/flops/revision" 2>/dev/null
 s profile; readlink /nix/var/nix/profiles/system
 s generations
 for l in /nix/var/nix/profiles/system-*-link; do
@@ -62,17 +73,30 @@ for l in /nix/var/nix/profiles/system-*-link; do
 done
 "#;
 
-const NIXOS: &str = r#"s booted; readlink /run/booted-system
-s booted-source; readlink /run/booted-system/flops/source
-s booted-revision; cat /run/booted-system/flops/revision 2>/dev/null
+const NIXOS: &str = r#"booted=$(readlink /run/booted-system)
+s booted; echo "$booted"
+s booted-source; readlink "$booted/flops/source"
+s booted-revision; cat "$booted/flops/revision" 2>/dev/null
 s boot-parts
 for p in kernel initrd kernel-modules; do
-  [ "$(readlink /run/booted-system/$p)" = "$(readlink /run/current-system/$p)" ] || echo "$p"
+  [ "$(readlink "$booted/$p")" = "$(readlink "$current/$p")" ] || echo "$p"
 done
 s failed; systemctl --failed --no-legend --plain || exit 1
 s uid; id -u || exit 1
 s listeners; ss -tulnpH || exit 1
 s interfaces; ip -o address show | awk '$3 == "inet" || $3 == "inet6" {print $2, $4}'
+"#;
+
+const MODEL: &str = r#"model() {
+  [ -f "$2/flops/model.json" ] || return 0
+  s "$1-model"
+  cat "$2/flops/model.json" || exit 1
+  echo
+  if [ "$3" = diff ]; then
+    s "$1-deriver"
+    nix-store --query --deriver "$2" 2>/dev/null || :
+  fi
+}
 "#;
 
 const DARWIN: &str = r#"s failed; launchctl list || exit 1
@@ -217,8 +241,28 @@ pub fn parse(class: Class, text: &str) -> Result<Observation, String> {
         ),
     };
     listener::name_interfaces(&mut listeners, section("interfaces").unwrap_or_default());
+    let mut models = BTreeMap::new();
+    for name in ["current", "booted"] {
+        if let Ok(json) = section(&format!("{name}-model")) {
+            let model =
+                serde_json::from_str(json).map_err(|e| format!("{name} flops/model.json: {e}"))?;
+            let drv = section(&format!("{name}-deriver"))
+                .ok()
+                .map(str::trim)
+                .filter(|path| path.ends_with(".drv") && crate::reference::in_store(path))
+                .map(String::from);
+            models.insert(
+                section(name)?.trim().into(),
+                Built {
+                    model: Arc::new(model),
+                    drv,
+                },
+            );
+        }
+    }
     Ok(Observation {
         current: link("current")?,
+        models,
         profile: profile(section("profile")?),
         generations: generations(section("generations")?)?,
         nixos,
@@ -238,12 +282,41 @@ const SSH_OPTIONS: [&str; 8] = [
     "ServerAliveCountMax=3",
 ];
 
-pub fn observe(name: &str, machine: &Machine, verbose: bool) -> Result<Observation, Error> {
+#[derive(Clone, Copy)]
+pub enum Query<'a> {
+    State,
+    Plan,
+    Diff(&'a Ref),
+}
+
+pub fn observe(
+    name: &str,
+    machine: &Machine,
+    query: Query,
+    verbose: bool,
+) -> Result<Observation, Error> {
     let script = match machine.config.class {
         Class::Nixos => NIXOS,
         Class::Darwin => DARWIN,
     };
-    let reply = session(name, machine, &[], &format!("{SCRIPT}{script}"), verbose)?;
+    let mut script = format!("{SCRIPT}{script}");
+    match query {
+        Query::State => {}
+        Query::Plan => {
+            script.push_str(MODEL);
+            script.push_str("model current \"$current\" plan\n");
+        }
+        Query::Diff(target) => {
+            script.push_str(MODEL);
+            script.push_str("model current \"$current\" diff\n");
+            if *target == Ref::Booted && machine.config.class == Class::Nixos {
+                script.push_str(
+                    "if [ \"$booted\" != \"$current\" ]; then model booted \"$booted\" diff; fi\n",
+                );
+            }
+        }
+    }
+    let reply = session(name, machine, &[], &script, verbose)?;
     parse(machine.config.class, &reply.stdout)
         .map_err(|e| Error::flops("tool-failed", format!("{name}: {e}")))
 }

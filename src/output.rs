@@ -173,7 +173,7 @@ impl From<&System> for Revision {
 pub struct SystemRef {
     #[serde(flatten)]
     pub revision: Revision,
-    pub drv: String,
+    pub drv: Option<String>,
     pub out: String,
     pub generation: Option<u32>,
     pub evidence: Evidence,
@@ -803,6 +803,7 @@ fn show_text(show: &ShowResult) -> Table {
 
 fn reason(condition: &Condition) -> &'static str {
     match condition {
+        Condition::OutputPath => "output paths differ",
         Condition::InputDerivations => "input derivations differ",
         Condition::SourceSwap => "the input sources differ by more than one source",
         Condition::OtherParts => "the name, builder, arguments, or outputs differ",
@@ -933,6 +934,7 @@ mod tests {
             rev,
         );
         Observation {
+            models: BTreeMap::new(),
             nixos: Some(Nixos {
                 booted: current.clone(),
                 boot_parts: Some(boot.iter().map(|p| p.to_string()).collect()),
@@ -981,6 +983,7 @@ mod tests {
             reason: "no-revision".into(),
         };
         let darwin = Observation {
+            models: BTreeMap::new(),
             current: link(&path('d', "darwin-system-26.11.abc"), Some(&old)),
             profile: None,
             generations: vec![],

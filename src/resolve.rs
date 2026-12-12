@@ -146,6 +146,7 @@ mod tests {
     #[test]
     fn current_is_the_newest_generation_with_its_path() {
         let observation = Observation {
+            models: Default::default(),
             current: Link {
                 out: A.into(),
                 source: None,
