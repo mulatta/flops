@@ -296,7 +296,8 @@ configuration is a cache hit for the deploy.
 
 The checkout may lack the commit that built the running system. A dirty
 tree may have changed since the build. The machine module writes the model
-to `flops/model.json` so `diff` can read it over SSH in either case.
+to `flops/model.json` so `diff` reads the running model over SSH instead of
+evaluating it. The verdict still needs the system's derivation.
 
 The model covers only part of the system. Two systems can have the same
 model even when their packages differ. A revision change alone also changes
@@ -308,6 +309,8 @@ If the model or local derivation is missing, `diff` resolves the system
 through its source. It still uses the model from the machine when present.
 `plan` always resolves an explicit target on the machine because it must
 check the target inventory before it runs the target's code.
+
+flops resolves a system through its source in this order:
 
 1. Read `flops/revision` inside the path on the machine. When it names a
    clean commit that the local checkout has, evaluate the machine's
