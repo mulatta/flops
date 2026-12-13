@@ -377,10 +377,12 @@ for example clan. flops then produces no configuration for the machine. Import
 `flops.externalModules.<machine>` into the configuration that the other tool
 builds.
 
-With clan, one line imports the module into every external machine:
+With clan, one binding imports the module into every external machine:
 
 ```nix
-clan.machines = lib.mapAttrs (_: module: { imports = [ module ]; }) inputs.self.flops.externalModules;
+clan.machines = lib.mapAttrs (_: module: {
+  imports = [ module ];
+}) inputs.self.flops.externalModules;
 ```
 
 In a flake-parts flake, `inputs.self` is the flake itself. The CLI evaluates
