@@ -321,13 +321,13 @@ in `ref` and the fetched commit in `rev`. For a store path or generation,
 | `binding-changed` | `apply` found a changed binding, or `current` changed while `plan` ran. The exit code is 3. |
 | `locked` | Another deploy holds the machine |
 | `deployment-failed` | The trial failed verification or the target did not confirm. Check the machine's `result` and `verification`. |
+| `protocol-mismatch` | The target worker did not report the protocol this CLI requires. Follow the [upgrade procedure](../../README.md#upgrading-flops). The exit code is 2. |
 | `deployment-unknown` | The deployment outcome is unknown even though verification passed. The exit code is 76. |
 
 ### Interrupted trials
 
 If the target finds an interrupted trial before `apply` or `rollback`, it
-runs recovery and skips the new deployment. The target sends flops an
-event with `reason` set to `"interrupted"`. In the CLI output,
+runs recovery and skips the new deployment. In the CLI output,
 `machines[].result` is `"failed"` and `error.code` is `"tool-failed"`
 even when recovery succeeds.
 `error.message` gives the recovery outcome and any errors. After successful
@@ -343,7 +343,7 @@ If the target cannot restore the original state, `machines[].result` is
   recovery first. After recovery succeeds, rerun the command to deploy.
 - Remove `/var/lib/flops/pending` on the target before you repair the
   machine by hand. After the repair, you can remove the GC roots under
-  `/nix/var/nix/gcroots/flops`.
+  `/var/lib/flops/roots`.
 
 ### Inventory assertions
 

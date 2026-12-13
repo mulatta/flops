@@ -334,26 +334,32 @@ on the machine. Give it only a ref you would deploy.
 machine has its own lock, timer and result. To deploy in a specific order,
 run `flops apply HOST` for each machine in turn.
 
-A transient systemd unit on each machine holds the deployment lock.
-It can revert a trial even if the CLI loses its SSH connection.
+The CLI opens `/run/current-system/flops/worker session` on each machine.
+The worker reports its protocol number and starts a transient systemd unit.
+The unit can revert a trial after the CLI loses its SSH connection.
 
-1. The unit takes the lock or refuses the deployment if the lock is busy.
-   If a trial is pending, the unit runs recovery and exits.
-2. While the unit holds the lock, the CLI observes the machine and copies
-   the target. In a separate SSH session, the CLI runs `nix-store --realise`
-   and `switch-to-configuration dry-activate` on the machine. It sends the
-   prediction and the target path to the unit.
-3. The unit records the running system, profile generation, and boot entry.
-   It runs `switch-to-configuration test` and starts the confirmation timer.
-4. The CLI verifies the trial over a fresh SSH connection. A connection
-   that survived activation cannot prove that the machine still accepts
-   logins. If verification passes, the CLI sends the trial token.
-5. On confirmation, the unit updates the profile and runs
-   `switch-to-configuration boot` unless the operator chose `--test`.
-   A rollback selects the previous generation without creating one.
-   If the timer expires, the unit starts recovery.
-6. The unit removes `pending` and the GC roots only if the result is
-   `confirmed` or `rolled-back`. It reports the result and releases the lock.
+1. The worker checks for an interrupted trial before preparing a deployment.
+   If it finds one, it runs recovery and exits. It refuses if another
+   deployment holds the lock.
+2. The CLI observes the machine and copies the target. In a separate SSH
+   session, it runs `nix-store --realise` and
+   `switch-to-configuration dry-activate`. It sends the prediction and target
+   path to the worker.
+3. The worker realises the target with an indirect GC root in its session
+   directory, takes the deployment lock and checks that the system paths
+   still match the prediction. It reports that it is ready. The CLI sends
+   the signal to start the trial.
+4. The worker writes the trial record and registers the persistent roots.
+   It activates the target with `switch-to-configuration test` and starts the
+   confirmation timer.
+5. The CLI opens a fresh SSH connection to the trial's worker. It checks
+   the SSH host key, reads the current token and verifies the running
+   system. If verification passes, it sends the token to `confirm`.
+6. On confirmation the worker updates the profile and runs
+   `switch-to-configuration boot` for a switch. A rollback selects an
+   existing generation. A test leaves the profile and boot entry alone.
+   On timeout the worker restores the saved system. It removes the trial
+   record and roots after a successful commit or recovery.
 
 Activating first and committing after confirmation matters when the machine
 hangs during the wait. A reboot then boots the previous generation, because
@@ -380,15 +386,16 @@ units. A reboot clears it with the rest of `/run`.
 Before you repair the machine by hand, remove `/var/lib/flops/pending`
 on the target. This cancels recovery at the next boot or deployment.
 After the repair, you can remove the GC roots under
-`/nix/var/nix/gcroots/flops`.
+`/var/lib/flops/roots`.
 
 The CLI compares the predicted unit changes with readings taken before
 and after trial activation. A restart must change the unit's `InvocationID`.
 The target sends the readings to the CLI over SSH. Only the recovery state
 needs to survive a reboot.
 
-The NixOS module installs the target script and its interpreter. No flops
-binary has to be built for the machine's platform or copied to it.
+The NixOS system closure contains the Rust worker. The worker that
+started the trial also handles confirmation, even after trial activation
+changes `/run/current-system`.
 
 deploy-rs implements a similar confirmation and had two failures that this
 design avoids:
@@ -400,10 +407,9 @@ design avoids:
   same closure confirmed early and then rolled back. Pull request 415 fixed
   it.
 
-Each flops deploy has its own token, so a file left by an earlier deploy
-cannot confirm a later one. A reply can arrive after the worker dies.
-Before releasing the deployment lock, recovery removes stale reply files
-named after trial tokens under `/run/flops`, even if recovery fails.
+Each trial has its own token. The session commits only when the confirmation
+file contains that token. Recovery removes the token and confirmation files
+under `/run/flops`, even when restoring the system fails.
 
 v0 deploys NixOS machines only. nix-darwin has no `switch-to-configuration`,
 no dry activation, and no systemd. `plan`, `apply`, and `rollback` refuse

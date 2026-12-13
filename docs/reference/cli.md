@@ -76,8 +76,9 @@ messages. The preview makes no profile or boot changes.
 ## Applying a revision
 
 Install the current [NixOS module](module.md) on the machine first. The
-running system must have `flops/deploy`. Its boot installer must have
-recorded the next boot entry in `/var/lib/flops/boot`.
+running system must have `flops/worker`. Its boot installer must have
+recorded the next boot entry in `/var/lib/flops/boot`. If the CLI reports
+`protocol-mismatch`, follow the [upgrade procedure](../../README.md#upgrading-flops).
 
 Fetch `origin/main` before deploying. For a switch, flops checks that the
 target commit is an ancestor of the local `origin/main` before it connects
@@ -93,11 +94,12 @@ Only test code you trust. Both `plan` and `apply` run target code as root.
 For a revision, both inventories must pass their assertions before
 flops connects. A machine reference requires an observation first.
 The operator needs root over SSH and the system must be available for
-[copy or realisation](#commands). The target holds a lock while flops
-observes the machine, copies the closure, and runs dry activation.
-After it takes the lock, the target waits up to 1800 seconds for the
-trial request. This limit includes the copy and dry activation.
-flops writes the prediction to standard error before it starts the trial.
+[copy or realisation](#commands). The worker waits up to 1800 seconds
+for the prepare request while flops observes the machine, copies the
+closure and runs dry activation. The worker roots the target, takes
+the deployment lock and checks the predicted system paths. It then
+waits for the signal to start the trial. flops writes the prediction
+to standard error before it sends that signal.
 
 The target runs `switch-to-configuration test`. A second SSH connection
 to the target revision's address must present the same host key and
@@ -400,7 +402,7 @@ gives you two options.
 - Remove `/var/lib/flops/pending` on the target before you repair the
   machine by hand. This cancels recovery at the next boot or deployment.
   After the repair, you can remove the GC roots under
-  `/nix/var/nix/gcroots/flops`.
+  `/var/lib/flops/roots`.
 
 When flops cannot write standard output, as with a closed pipe or a full
 disk, it prints the error `tool-failed` on standard error and exits 2,

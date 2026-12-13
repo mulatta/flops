@@ -64,6 +64,16 @@ Without flake-parts, use `flops.lib.inventory` as in
 [Inventory](docs/reference/inventory.md#entry-points). `nix flake check` warns that
 the output `flops` is unknown. The warning is harmless.
 
+## Upgrading flops
+
+Before 1.0, the worker protocol and trial record format may change without
+notice. The CLI requires the running worker to report the same protocol
+number. The worker refuses to read an unfamiliar trial record.
+
+Deploy the new system once with the flops version that built the running
+system. After that deployment succeeds, use the new CLI. If the old CLI
+is unavailable, use `nixos-rebuild switch --target-host`.
+
 ## Documentation
 
 - [Design](docs/design.md) explains why flops works the way it does.

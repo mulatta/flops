@@ -10,10 +10,14 @@ Monitoring and other tools can read these files. `inputs.json` has a
 | `/run/current-system/flops/inputs.json` | The machine module, at build time | `flake.lock` changes |
 | `/run/current-system/flops/model.json` | The machine module, at build time | `flops.model` changes |
 | `/var/lib/flops/boot` | The NixOS boot installer | It successfully writes a boot entry |
-| `/var/lib/flops/pending` | The deployment service | The service writes it before trial activation and before a profile change. It removes it after confirmation or successful recovery. |
-| `/run/flops/lock` | The deployment service | The service holds an exclusive lock on this file during deployment or recovery |
-| `/run/flops/token` | The deployment service | The worker publishes the trial token after activation. It removes the file on exit. Recovery removes it if the worker died. |
-| `/run/flops/<token>` | The verification SSH session | The session creates this reply file when it receives the current token. |
+| `/run/current-system/flops/worker` | The NixOS module | The system closure changes |
+| `/var/lib/flops/pending` | The worker | It records the trial before activation and before a profile change. It removes the record after confirmation or successful recovery. |
+| `/var/lib/flops/roots/` | The worker | It registers indirect GC roots before trial activation. |
+| `/run/flops/lock` | The worker | It holds the lock during trial activation, confirmation, commit and recovery. |
+| `/run/flops/token` | The worker | It publishes the trial token after activation and clears it after the trial. |
+| `/run/flops/confirmation` | `flops-worker confirm` | It writes the current token after receiving that token on standard input. |
+| `/run/flops/worker` | The worker | It points to the worker that started the active trial. |
+| `/run/flops/sessions/<id>/` | The worker | Each preparing session keeps its lock and indirect GC roots here. |
 
 On NixOS, `/run/booted-system/flops` holds the booted system's files.
 
@@ -89,12 +93,17 @@ on the source link or the presence of a revision.
 
 ## pending
 
-Before trial activation, the target saves the running system, the profile
-path and generation, and the next boot entry in `/var/lib/flops/pending`.
-It keeps the original paths and the target as GC roots under
-`/nix/var/nix/gcroots/flops`. Before it changes the profile, it marks
-the update in the same file. For `nix-env --set`,
-it also records the highest existing generation number.
+Before trial activation, the worker saves a format number, the target,
+the running and booted paths, the profile path and generation, and the
+next boot entry in `/var/lib/flops/pending`. The worker refuses an
+unfamiliar record format.
+
+The worker marks the record ready for recovery after it registers each
+path as an indirect GC root under `/var/lib/flops/roots`. An interruption
+during root registration leaves the machine as it was before activation.
+Recovery discards that incomplete record and its roots. Before the
+worker changes the profile, it records the highest existing generation
+number so it can remove generations created by a failed switch.
 
 After the worker exits, at boot, or before another deployment, the target
 checks for this file under the deployment lock. If the file exists,
@@ -114,11 +123,15 @@ succeeds, rerun the command to deploy.
 Before you repair the machine by hand, remove `/var/lib/flops/pending`
 on the target. This cancels recovery at the next boot or deployment.
 After the repair, you can remove the GC roots under
-`/nix/var/nix/gcroots/flops`.
+`/var/lib/flops/roots`.
 
 ## Trial replies
 
-A confirmation can arrive after the worker dies. Before releasing the
-deployment lock, the target removes reply files in `/run/flops` whose names
-consist of 64 lowercase hexadecimal digits. It removes these files even
-when recovery fails or `/run/flops/token` is already gone.
+The worker publishes a token and a link to its executable under
+`/run/flops` during a trial. The CLI opens a new SSH connection to that
+worker. On confirmation or recovery the worker clears the token, reply
+and executable link.
+
+Prepare roots belong to the session that created them. The session
+removes them on exit. A later session removes directories with an
+unheld session lock. Reboot clears the volatile session directories.

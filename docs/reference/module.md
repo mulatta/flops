@@ -19,11 +19,11 @@ You do not import the machine module yourself when you use the
 
 ## Deploying on NixOS
 
-When `flops.flake` is set, the module adds a deployment script and the
-Python interpreter to the system closure. It records the system path
-passed to the boot loader after the installer succeeds. This tracks
-NixOS boot updates. Manual edits to the boot menu and firmware overrides
-are outside that record.
+When `flops.flake` is set, the module includes the Rust deployment
+worker at `/run/current-system/flops/worker`. The boot installer records
+the system path after it installs the boot entry. The record tracks
+installer calls. Manual boot menu edits and firmware overrides can
+change what boots.
 
 The `flops-recover` service reads interrupted deployments at boot. Install
 the module with a normal NixOS switch before the first `flops apply`.
