@@ -8,7 +8,7 @@ let
     name: machine:
     let
       configuration = lib.attrByPath machine.attrPath null self;
-      platform = configuration.config.nixpkgs.hostPlatform.system;
+      platform = configuration.pkgs.stdenv.hostPlatform.system;
       found = configuration.config.flops.machine or null;
     in
     if configuration == null then

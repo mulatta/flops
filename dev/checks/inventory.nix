@@ -156,6 +156,31 @@ let
         }
       );
 
+  externalDarwin =
+    inventory
+      [
+        {
+          machines.mac = {
+            class = "darwin";
+            system = "aarch64-darwin";
+            external = true;
+          };
+        }
+      ]
+      (
+        self: _: {
+          darwinConfigurations.mac = nix-darwin.lib.darwinSystem {
+            modules = [
+              self.flops.externalModules.mac
+              {
+                nixpkgs.pkgs = nixpkgs.legacyPackages.aarch64-darwin;
+                system.stateVersion = 6;
+              }
+            ];
+          };
+        }
+      );
+
   broken =
     inventory
       [
@@ -531,6 +556,7 @@ in
     pass "inventory-recursion" [ recursive.flops.checks.${system}.flops-C ];
 
   inventory-checks = pkgs.runCommand "inventory-checks" { } ''
+    : ${externalDarwin.flops.checks.${system}.flops-mac}
     grep -F 'missing has no configuration at nixosConfigurations.missing' ${failure "missing"}/testBuildFailure.log
     grep -F 'noimport does not import flops.externalModules.noimport' ${failure "noimport"}/testBuildFailure.log
     grep -F 'wrongclass has class nixos, but the inventory declares darwin' ${failure "wrongclass"}/testBuildFailure.log
