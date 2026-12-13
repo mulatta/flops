@@ -141,6 +141,7 @@ The attribute name is the machine name. The CLI uses the same name.
 | `system` | string | required | The platform string, for example `x86_64-linux`. flops sets `nixpkgs.hostPlatform` to it with `lib.mkDefault`. |
 | `class` | `"nixos"` or `"darwin"` | `"darwin"` for `*-darwin` systems, `"nixos"` otherwise | An explicit class must match the class that flops derives from `system`. A mismatch fails inventory evaluation, even for external machines. |
 | `targetHost` | string | `root@<name>` | SSH destination for this machine, even when it runs the CLI. See [Reading a machine](cli.md#reading-a-machine). |
+| `buildHost` | string | `targetHost` | SSH destination for builds when the target cannot substitute the closure. |
 | `tags` | list of declared tags | `[ ]` | See [Tags](#tags) |
 | `modules` | list of modules | `[ ]` | The machine's own configuration. Ignored when `external = true`. |
 | `external` | boolean | `false` | The configuration is built outside flops. See [Configurations built elsewhere](#configurations-built-elsewhere). |
@@ -349,7 +350,7 @@ inventory, and the inventory does not depend on them.
 
 | Key | Content |
 |---|---|
-| `machines.<name>` | Only `class`, `system`, `tags`, `external`, `attrPath`, and `targetHost`. The list in `tags` excludes built-in tags. |
+| `machines.<name>` | Only `class`, `system`, `tags`, `external`, `attrPath`, `targetHost`, and `buildHost`. The list in `tags` excludes built-in tags. |
 | `tags.<name>` | Every declared and built-in tag, with its `description` and the sorted names of its `machines` |
 | `assertions` | The `name` and `message` of each failed [inventory assertion](#inventory-assertions) in list order. The list is empty when all assertions pass. |
 

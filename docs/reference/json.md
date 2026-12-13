@@ -55,7 +55,7 @@ When SSH cannot reach a machine, `status` reports each missing value as
 |---|---|
 | `help` | `format`, `usage`, `commands`, `effects`, `exitCodes`. See [help](#help). |
 | `version` | `version`: the version of flops |
-| `machines` | `machines` contains one object per declared machine with `name`, `class`, `system`, `tags`, and `targetHost`. The SSH destination `targetHost` is a string and defaults to `root@<name>`. |
+| `machines` | `machines` contains one object per declared machine with `name`, `class`, `system`, `tags`, `targetHost`, and `buildHost`. Both SSH destinations are strings. `targetHost` defaults to `root@<name>` and `buildHost` defaults to `targetHost`. |
 | `status` | `version`, `observedAt`, `ref`, and `machines`. See [status](#status). |
 | `show` | `current`, `booted`, `source`, `revision`, `profile`, `failedUnits`, `listeners`. See [show](#show). |
 | `generations` | `generations`: the observed system profile generations. See [generations](#generations). |
@@ -274,6 +274,7 @@ predicted units. The `ports` object contains its own
         "current": "/nix/store/…-nixos-system-web1-old",
         "profile": null
       },
+      "preparation": { "source": "build-host", "host": "root@builder.example", "derivations": 2 },
       "predict": {
         "value": { "stop": [], "restart": ["web.service"], "reload": [], "start": [], "other": [] },
         "evidence": "observed"
@@ -294,6 +295,7 @@ in `ref` and the fetched commit in `rev`. For a store path or generation,
 | `bound.hostKey` | The fingerprint of the host key or certificate that SSH verified during dry activation |
 | `bound.current` | The target of `/run/current-system` when flops planned |
 | `bound.profile` | The resolved system profile path, or null when the machine has no profile |
+| `preparation` | The source is `present`, `cache`, `target`, or `build-host`. Build sources include `derivations`. The `build-host` source includes `host`. |
 | `predict` | The observed dry activation. The four action lists name units. `other` holds the remaining output lines. |
 
 ## Errors
@@ -323,6 +325,7 @@ in `ref` and the fetched commit in `rev`. For a store path or generation,
 | `unsupported-platform` | The command does not support the machine's class |
 | `binding-changed` | `apply` found a changed binding, or `current` changed while `plan` ran. The exit code is 3. |
 | `locked` | Another deploy holds the machine |
+| `preparation-aborted` | This machine reached Ready, and another machine in the selection failed to prepare. The CLI ended the session before the trial. |
 | `deployment-failed` | The trial failed verification or the target did not confirm. Check the machine's `result` and `verification`. |
 | `protocol-mismatch` | The target worker did not report the protocol this CLI requires. Follow the [upgrade procedure](../../README.md#upgrading-flops). The exit code is 2. |
 | `deployment-unknown` | The deployment outcome is unknown even though verification passed. The exit code is 76. |

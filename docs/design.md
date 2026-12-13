@@ -331,7 +331,8 @@ on the machine. Give it only a ref you would deploy.
 ## Apply confirms before it commits
 
 `flops apply --all` starts all selected machines concurrently. Each
-machine has its own lock, timer and result. To deploy in a specific order,
+machine has its own lock, timer and result. The CLI waits for every worker
+to report Ready before it starts any trial. To deploy in a specific order,
 run `flops apply HOST` for each machine in turn.
 
 The CLI opens `/run/current-system/flops/worker session` on each machine.
@@ -341,15 +342,20 @@ The unit can revert a trial after the CLI loses its SSH connection.
 1. The worker checks for an interrupted trial before preparing a deployment.
    If it finds one, it runs recovery and exits. It refuses if another
    deployment holds the lock.
-2. The CLI observes the machine and copies the target. In a separate SSH
-   connection, `flops-worker plan` takes the machine lock, runs
-   `nix-store --realise` without a GC root, and runs
-   `switch-to-configuration dry-activate`. The CLI sends that prediction
-   and the target path to the session.
-3. The worker realises the target with an indirect GC root in its session
-   directory, takes the deployment lock and checks that the system paths
-   still match the prediction. It reports that it is ready. The CLI sends
-   the signal to start the trial.
+2. The session asks the target's Nix store which paths are missing.
+   The worker fetches available substitutes and roots the result. For a
+   cache miss, the CLI sends the derivation to the configured build host.
+   If the target is the build host, the worker builds and roots the result.
+   Otherwise the CLI builds against the remote store and relays the output
+   to the target. If the remote build and relay fail again on retry,
+   apply can ask a worker on the build host to hold a root during relay.
+   The target session roots the output before continuing.
+3. In a separate SSH connection, `flops-worker plan` takes the machine
+   lock and runs `switch-to-configuration dry-activate`. The CLI sends
+   the prediction and target path to the session. The session takes the
+   machine lock, checks the bound paths and reports Ready. If any worker
+   fails to prepare, the CLI closes every session and the workers drop
+   their prepare roots.
 4. The worker writes the trial record and registers the persistent roots.
    It activates the target with `switch-to-configuration test` and starts the
    confirmation timer.
@@ -396,10 +402,18 @@ The worker sends the verdict to the CLI. Only the recovery state needs to
 survive a reboot.
 
 Both NixOS and nix-darwin include the worker in the system closure. Only
-NixOS supports planning and deployment. The CLI runs worker subcommands
-and Nix store copies over SSH. The worker that
-started the trial also handles confirmation, even after trial activation
-changes `/run/current-system`.
+NixOS supports planning and deployment. Over SSH, the CLI calls
+`flops-worker observe`, `plan`, `session`, and `confirm`, and uses Nix's
+`ssh-ng` store for builds and copies. The worker that starts a trial also
+handles confirmation after activation changes `/run/current-system`.
+The target runs `flops-worker recover` locally after an interrupted trial.
+
+If the remote store build and relay fail twice, apply invokes
+`flops-worker build` over SSH on `buildHost`. It realises the derivation
+with a session GC root and keeps that root until the CLI finishes the relay and the worker connection
+closes. This fallback requires the flops NixOS module with a matching
+worker protocol on the build host. Without the worker, flops reports the
+remote attempt and the fallback error, and the fleet aborts preparation.
 
 deploy-rs implements a similar confirmation and had two failures that this
 design avoids:

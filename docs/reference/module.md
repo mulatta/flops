@@ -30,6 +30,16 @@ change what boots.
 The `flops-recover` service reads interrupted deployments at boot. Install
 the module with a normal NixOS switch before the first `flops apply`.
 
+### Build host worker
+
+The NixOS module installs `/run/current-system/flops/worker`. On
+`buildHost`, the `build` subcommand realises a derivation and holds a
+session GC root during relay. Apply uses it if the remote Nix store
+build and relay fail twice. Install the flops NixOS module on the build
+host to make this fallback available, with a worker that matches the
+CLI protocol. If SSH cannot start a compatible worker, apply reports
+the preparation failure.
+
 ## Options
 
 | Option | Type | Default | Effect |
@@ -168,6 +178,7 @@ imports `flops.externalModules.<machine>`, receives the module argument
 | `machines.<name>.external` | Whether another builder builds the configuration |
 | `machines.<name>.attrPath` | The path to the configuration in the flake, as a list of strings |
 | `machines.<name>.targetHost` | The SSH destination, which defaults to `root@<name>` |
+| `machines.<name>.buildHost` | The SSH destination for builds, which defaults to `targetHost` |
 
 `machines` lists all machines, including this one and all external machines.
 Each entry has the same fields as [`flops.data.machines`](inventory.md#flopsdata).

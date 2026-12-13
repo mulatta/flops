@@ -34,12 +34,12 @@ over it.
 |---|---|---|
 | `help` | This list. With `--json`, the format version, the commands with the tags of their effects, and the exit codes, as in [help](json.md#help) | None |
 | `version` | The version of flops. With `--json`, `{"version": "…"}`. | None |
-| `machines` | List each machine's name, class, system, tags, and targetHost. | None |
+| `machines` | List each machine's name, class, system, tags, targetHost, and buildHost. | None |
 | `status [HOST…] [--all]` | One row per machine with its state, name, source, reboot requirement, failed units, and the worker verdict when available. See [Status table](#status-table). | Read |
 | `show [HOST]` | The active system, profile, failed services, and listening ports. See [Show table](#show-table). | Read |
 | `generations [HOST]` | One row per generation. The newest generation with the current or booted path carries the corresponding mark. | Read |
 | `diff [HOST…] [--all] [--from REF] [--to REF]` | One row per system or model change. An unchanged machine has one `same` row. | Read without `--from` or with a generation on either side |
-| `plan [HOST…] [--all] [--to REF]` | Preview unit actions. The default target is `HEAD`. | Runs the target's dry activation as root and adds store paths |
+| `plan [HOST…] [--all] [--to REF]` | Preview closure preparation and unit actions. The default target is `HEAD`. | Runs the target's dry activation as root and adds store paths |
 | `apply HOST\|--all [--to REF] [--test] [--confirm-timeout SECONDS]` | Activate and verify the target | Root |
 | `rollback HOST [--confirm-timeout SECONDS]` | Switch back to the previous profile generation | Root |
 
@@ -94,13 +94,23 @@ Only test code you trust. Both `plan` and `apply` run target code as root.
 
 For a revision, both inventories must pass their assertions before
 flops connects. A machine reference requires an observation first.
-The operator needs root over SSH and the system must be available for
-[copy or realisation](#commands). The worker waits up to 1800 seconds
-for the prepare request while flops observes the machine, copies the
-closure and runs dry activation. The worker roots the target, takes
-the deployment lock and checks the predicted system paths. It then
-waits for the signal to start the trial. flops writes the prediction
-to standard error before it sends that signal.
+The operator needs root over SSH. The target checks for substitutes
+using its Nix configuration. If the closure needs a build, flops uses
+`buildHost` from the current inventory. When it differs from
+`targetHost`, the CLI connects to both stores and relays the result.
+If the remote store build and relay fail twice, apply calls
+`/run/current-system/flops/worker build` over SSH on `buildHost`.
+The worker keeps the closure rooted until the CLI finishes relaying it.
+The fallback requires the flops NixOS module and a worker that matches
+the CLI protocol on the build host. If the worker is absent or
+incompatible, apply reports the original Nix error and the fallback
+error, and aborts preparation.
+
+The worker roots the closure before dry activation. After dry activation,
+the session takes the deployment lock and checks the predicted paths.
+flops writes the prediction to standard error. For a multi-machine apply, the CLI
+starts trials only after every worker reports Ready. A preparation
+failure ends the sessions and drops their prepare roots.
 
 The target runs `switch-to-configuration test` and verifies the trial.
 A passing verdict publishes the confirmation token. A second SSH connection
@@ -212,7 +222,9 @@ listeners and bound, unconnected UDP sockets with `lsof`, and interface
 addresses with `ifconfig`. A failed service or socket query gives the error
 `tool-failed`.
 
-flops runs `ssh` and `nix` from `PATH`, so your SSH configuration applies.
+flops runs worker commands over SSH and uses Nix's `ssh-ng` store for
+remote builds and copies. Apply can also call the build host's worker as
+described under [Applying a revision](#applying-a-revision). Both tools use your SSH configuration.
 flops resolves a machine's `flops/source` link only when it points into the Nix store,
 `NIX_STORE_DIR` or `/nix/store`. When that source is missing from the local
 store, flops copies it with `nix copy --from ssh-ng://TARGETHOST -- SOURCE`
@@ -294,9 +306,12 @@ if neither is available or the evaluated output path differs from the given
 path. It uses the source inventory's `attrPath`, or the `attrPath` at
 `HEAD` if the source lacks `flops.data` or the machine.
 
-`plan` reads the current model when present. Its predictions still come
-from dry activation. It resolves the target and checks its inventory
-before copying or running it.
+`plan` reads the current model when present and predicts unit actions
+using dry activation. It reports whether the closure is already present,
+can come from a cache, or needs a build on the target or `buildHost`.
+When it reports a build, the derivation count comes from the target's
+Nix store query. Plan may fetch, build or copy store paths for dry
+activation. It leaves no GC roots behind.
 
 ## Show table
 
