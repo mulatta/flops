@@ -360,6 +360,11 @@ module worker {
       leadsTo (machine.sessions.get(id).prepareRoots == Set()))
   temporal progress = fairness implies (TrialsEnd and DeadRootsCleared)
 
+  action replayPlan = {
+    val id = "one"
+    any { planStart(id), planEnd(id) }
+  }
+
   action replayOverlap = {
     val live = Sessions.filter(id => machine.sessions.get(id).alive)
     val preparing = live.exists(id => machine.sessions.get(id).phase == Preparing)

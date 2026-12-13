@@ -1,17 +1,13 @@
-use std::io::{BufRead, BufReader, PipeReader, Write};
-use std::process::{Child, Command, Stdio};
-
-use flops_protocol::{Event, Failure, Mode, PROTOCOL, Readings, Request, ResultKind};
+use flops_protocol::{Event, Failure, Mode, Request, ResultKind, Verdict, Verification};
 use serde::Serialize;
 
 use crate::cli::{Action, Target};
 use crate::eval::{Flake, Iets, Source};
 use crate::inventory::{Class, Inventory, Machine};
-use crate::machine::{self, Query};
+use crate::machine::{self, Connection, refusal};
 use crate::output::{Error, Report};
 use crate::plan;
 use crate::reference::Ref;
-use crate::verify::{self, Verdict, Verification};
 use crate::{Stored, System, resolve};
 
 #[derive(Serialize)]
@@ -138,110 +134,12 @@ pub fn run(
     Ok(Report::Apply(Deployment { machines }))
 }
 
-const SESSION: &str = "/run/current-system/flops/worker session";
-const CONFIRM: &str = "/run/flops/worker confirm";
-
-fn refusal(error: Failure) -> Error {
-    let code = match error {
-        Failure::Locked => "locked",
-        Failure::BindingChanged | Failure::InvalidConfirmation => "binding-changed",
-        Failure::ProtocolMismatch => "protocol-mismatch",
-        _ => "tool-failed",
-    };
-    Error::flops(code, error.to_string())
-}
-
 fn failed(message: impl ToString) -> Error {
     Error::flops("tool-failed", message.to_string())
 }
 
-struct Connection {
-    child: Child,
-    output: BufReader<PipeReader>,
-    host_key: Option<String>,
-}
-
-impl Connection {
-    fn open(machine: &Machine, command: &str, verbose: bool) -> Result<Self, Error> {
-        let (reader, writer) = std::io::pipe().map_err(failed)?;
-        let mut ssh = Command::new("ssh");
-        ssh.args(["-v", "-o", "ControlPath=none"])
-            .args(machine::SSH_OPTIONS)
-            .args(["--", &machine.target_host, command]);
-        if verbose {
-            eprintln!("+ {ssh:?}");
-        }
-        let child = ssh
-            .stdin(Stdio::piped())
-            .stdout(writer.try_clone().map_err(failed)?)
-            .stderr(writer)
-            .spawn()
-            .map_err(failed)?;
-        Ok(Self {
-            child,
-            output: BufReader::new(reader),
-            host_key: None,
-        })
-    }
-
-    fn send(&mut self, request: Request) -> Result<(), Error> {
-        let message = serde_json::to_string(&request).map_err(failed)?;
-        writeln!(self.child.stdin.as_mut().unwrap(), "{message}").map_err(failed)
-    }
-
-    fn hello(&mut self) -> Result<(), Error> {
-        match self.event() {
-            Ok(Event::Hello { protocol: PROTOCOL }) => Ok(()),
-            Err(error) if error.code == "unreachable" => Err(error),
-            _ => Err(refusal(Failure::ProtocolMismatch)),
-        }
-    }
-
-    fn next(&mut self) -> Result<String, Error> {
-        let mut line = String::new();
-        loop {
-            line.clear();
-            if self.output.read_line(&mut line).map_err(failed)? == 0 {
-                let status = self.child.wait().map_err(failed)?;
-                return Err(if status.code() == Some(255) {
-                    Error::unreachable("SSH disconnected during deployment")
-                } else {
-                    failed(format!("deployment session ended early ({status})"))
-                });
-            }
-            if !line.starts_with("debug1: ") {
-                return Ok(line);
-            }
-            if let Some(key) = plan::host_key(&line) {
-                self.host_key = Some(key);
-            }
-        }
-    }
-
-    fn event(&mut self) -> Result<Event, Error> {
-        let mut messages = String::new();
-        loop {
-            let line = self.next().map_err(|mut e| {
-                if !messages.is_empty() {
-                    e.message.push_str(&format!(": {}", messages.trim_end()));
-                }
-                e
-            })?;
-            if line.starts_with('{') {
-                return serde_json::from_str(&line).map_err(failed);
-            }
-            messages.push_str(&line);
-        }
-    }
-}
-
-impl Drop for Connection {
-    fn drop(&mut self) {
-        self.child.stdin.take();
-        let _ = std::io::copy(&mut self.output, &mut std::io::sink());
-        let _ = self.child.wait();
-    }
-}
+const SESSION: &str = "/run/current-system/flops/worker session";
+const CONFIRM: &str = "/run/flops/worker confirm";
 
 impl Stored {
     fn deployment(
@@ -284,7 +182,7 @@ fn deploy(
 ) -> Result<(), Error> {
     let verbose = iets.verbose;
     let name = &row.name;
-    let mut worker = Connection::open(machine, SESSION, verbose)?;
+    let mut worker = Connection::open(machine, SESSION, true, verbose)?;
     worker.hello()?;
     match worker.event()? {
         Event::Available => {}
@@ -304,7 +202,7 @@ fn deploy(
         }
         _ => return Err(failed(format!("{name}: target was not ready"))),
     }
-    let state = machine::observe(name, machine, Query::Model, verbose)?;
+    let state = machine::observe(name, machine, verbose)?;
     let (system, target, test) = match requested {
         Destination::Revision {
             source,
@@ -367,23 +265,19 @@ fn deploy(
     let mut verification = Ok(());
     if let Event::Waiting {
         token,
-        before,
-        after,
+        verification: check,
     } = result
     {
-        verification =
-            confirm(&target, &reading, &token, &before, &after, verbose).and_then(|check| {
-                let passed = check.result == Verdict::Match;
-                row.verification = Some(check);
-                if passed {
-                    Ok(())
-                } else {
-                    Err(Error::flops(
-                        "deployment-failed",
-                        "trial verification failed",
-                    ))
-                }
-            });
+        if check.result != Verdict::Match {
+            return Err(failed(
+                "target requested confirmation before trial verification passed",
+            ));
+        }
+        row.verification = Some(check);
+        verification = confirm(&target, &reading.bindings, &token, verbose);
+        if verification.is_err() {
+            row.verification = None;
+        }
         result = match worker.event() {
             Err(error) if verification.is_ok() => {
                 row.result = "unknown".into();
@@ -404,6 +298,7 @@ fn deploy(
             generation,
             reboot_required,
             reason,
+            verification: verdict,
             errors,
         } => {
             if result == ResultKind::Confirmed
@@ -414,6 +309,9 @@ fn deploy(
             {
                 verification?;
                 return Err(failed("target confirmed before trial verification"));
+            }
+            if verification.is_ok() && verdict.is_some() {
+                row.verification = verdict;
             }
             row.deploy = Some(deploy);
             row.result = result.as_str().into();
@@ -461,20 +359,13 @@ fn with_recovery_errors(mut error: Error, result: ResultKind, errors: Vec<Failur
 
 fn confirm(
     target: &Machine,
-    reading: &plan::Reading,
+    bound: &flops_protocol::Bindings,
     token: &str,
-    before: &Readings,
-    after: &Readings,
     verbose: bool,
-) -> Result<Verification, Error> {
-    let bound = &reading.bindings;
-    let mut ssh = Connection::open(target, CONFIRM, verbose)?;
+) -> Result<(), Error> {
+    let mut ssh = Connection::open(target, CONFIRM, true, verbose)?;
     ssh.hello()?;
-    let Event::Challenge {
-        token: remote,
-        observation,
-    } = ssh.event()?
-    else {
+    let Event::Challenge { token: remote } = ssh.event()? else {
         return Err(refusal(Failure::InvalidConfirmation));
     };
     if ssh.host_key.as_ref() != Some(&bound.host_key) || remote != token {
@@ -483,17 +374,12 @@ fn confirm(
             "trial host key or token changed",
         ));
     }
-    let observed = machine::trial(observation).map_err(failed)?;
-    let check = verify::check(&observed, &bound.target, &reading.predict, before, after);
-    if check.result == Verdict::Match {
-        ssh.send(Request::Confirm {
-            token: token.into(),
-        })?;
-        match ssh.event() {
-            Ok(Event::Accepted) | Err(_) => {}
-            Ok(Event::Refused { error }) => return Err(refusal(error)),
-            Ok(_) => return Err(failed("unexpected confirmation acknowledgement")),
-        }
+    ssh.send(Request::Confirm {
+        token: token.into(),
+    })?;
+    match ssh.event() {
+        Ok(Event::Accepted) | Err(_) => Ok(()),
+        Ok(Event::Refused { error }) => Err(refusal(error)),
+        Ok(_) => Err(failed("unexpected confirmation acknowledgement")),
     }
-    Ok(check)
 }

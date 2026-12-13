@@ -227,6 +227,8 @@ pub struct MachineStatus {
     pub booted: Obtained<Link>,
     pub generations: Obtained<Vec<Generation>>,
     pub boot_parts: Obtained<Option<Vec<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification: Option<flops_protocol::Verification>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -255,6 +257,7 @@ impl MachineStatus {
         match observation {
             Ok(observation) => MachineStatus {
                 error: None,
+                verification: observation.verification.clone(),
                 booted: nixos(observation, |n| n.booted.clone()),
                 profile: Obtained::Known(observed(observation.profile)),
                 failed_units: Obtained::Known(observed(observation.failed_units.clone())),
@@ -272,6 +275,7 @@ impl MachineStatus {
             .with_state(),
             Err(error) => MachineStatus {
                 error: Some(error.clone()),
+                verification: None,
                 current: Obtained::unknown(&error.code),
                 booted: Obtained::unknown(&error.code),
                 profile: Obtained::unknown(&error.code),
@@ -332,7 +336,7 @@ pub struct ShowResult {
     pub failed_units: Evidenced<Vec<String>>,
     pub listeners: Evidenced<Vec<Listener>>,
     #[serde(skip)]
-    ports: crate::verify::PortCheck,
+    ports: Option<flops_protocol::PortCheck>,
 }
 
 impl ShowResult {
@@ -345,7 +349,7 @@ impl ShowResult {
             profile: observed(observation.profile),
             failed_units: observed(observation.failed_units.clone()),
             listeners: observed(observation.listeners.clone()),
-            ports: crate::verify::ports(observation),
+            ports: observation.verification.as_ref().map(|v| v.ports.clone()),
         }
     }
 }
@@ -618,8 +622,23 @@ fn label(path: &str) -> String {
     }
 }
 
+fn verdict_text(verification: Option<&flops_protocol::Verification>) -> &'static str {
+    match verification.map(|check| check.result) {
+        Some(flops_protocol::Verdict::Match) => "match",
+        Some(flops_protocol::Verdict::Mismatch) => "mismatch",
+        _ => "unknown",
+    }
+}
+
 fn source_cell(style: &Style, machine: &MachineStatus) -> (String, Tone) {
     if let Some(error) = &machine.error {
+        if error.code == "protocol-mismatch" {
+            let message = error
+                .message
+                .split_once(": ")
+                .map_or(error.message.as_str(), |(_, message)| message);
+            return (message.into(), Tone::Red);
+        }
         let reason = error.message.rsplit(": ").next().unwrap_or(&error.message);
         return (format!("unreachable: {reason}"), Tone::Red);
     }
@@ -673,6 +692,13 @@ fn status_text(status: &StatusResult, style: &Style) -> Table {
         ("boot", Some(Observed)),
         ("failed", Some(Observed)),
     ]);
+    let show_verification = status
+        .machines
+        .iter()
+        .any(|machine| machine.verification.is_some());
+    if show_verification {
+        table.rows[0].push(("~ verification".into(), Tone::Bold));
+    }
     for machine in &status.machines {
         let (mark, tone) = match machine.state {
             State::Ok => ("\u{25cf}", Tone::Green),
@@ -695,13 +721,20 @@ fn status_text(status: &StatusResult, style: &Style) -> Table {
             }
             _ => (String::new(), Tone::Plain),
         };
-        table.rows.push(vec![
+        let mut row = vec![
             (mark.to_string(), tone),
             (machine.name.clone(), Tone::Plain),
             source_cell(style, machine),
             boot,
             failed,
-        ]);
+        ];
+        if show_verification {
+            row.push((
+                verdict_text(machine.verification.as_ref()).into(),
+                Tone::Plain,
+            ));
+        }
+        table.rows.push(row);
     }
     table
 }
@@ -826,8 +859,10 @@ fn show_text(show: &ShowResult) -> Table {
         table.row([key.into(), unit.clone()]);
     }
     let mut ports = show_ports(&show.listeners.value);
-    if show.ports.result != crate::verify::Verdict::Unknown {
-        ports.push_str(&format!(", {}", show.ports.summary()));
+    if let Some(check) = &show.ports
+        && check.result != flops_protocol::Verdict::Unknown
+    {
+        ports.push_str(&format!(", {}", check.summary()));
     }
     table.row(["ports".into(), ports]);
     table
@@ -966,6 +1001,7 @@ mod tests {
         );
         Observation {
             model: None,
+            verification: None,
             nixos: Some(Nixos {
                 booted: current.clone(),
                 boot_parts: Some(boot.iter().map(|p| p.to_string()).collect()),
@@ -1015,6 +1051,7 @@ mod tests {
         };
         let darwin = Observation {
             model: None,
+            verification: None,
             current: link(&path('d', "darwin-system-26.11.abc"), Some(&old)),
             profile: None,
             generations: vec![],

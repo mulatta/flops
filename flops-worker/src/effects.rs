@@ -8,7 +8,8 @@ use std::{
 };
 
 use flops_protocol::{
-    Bindings, Event, Failure, Mode, Prediction, Readings, ResultKind, TrialObservation, Unit,
+    Bindings, Event, Failure, Generation, Link, Mode, Nixos, Observation, Prediction, Readings,
+    ResultKind, TrialStatus, Unit, Verdict,
 };
 use flops_worker::{
     Confirmation, Effect, Event as Input, Machine, Paths, RECORD_FORMAT, Refusal, RootOwner,
@@ -56,6 +57,10 @@ pub struct Driver {
     record: Option<Record>,
     request: Option<Deployment>,
     reboot_required: bool,
+    verification: Option<flops_protocol::Verification>,
+    prediction: Option<Prediction>,
+    expected_current: Option<String>,
+    plan_profile: Option<String>,
 }
 
 struct Deployment {
@@ -406,53 +411,204 @@ pub fn confirm(token: &str) -> Result<(), Failure> {
     atomic_write(REPLY, token.as_bytes())
 }
 
-fn verification_output(program: &str, args: &[&str]) -> Result<String, Failure> {
-    output(
-        "read trial verification data",
-        Command::new(program).args(args),
-        &[0],
-    )
-    .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+fn inspect(program: &str, args: &[&str]) -> Result<String, Failure> {
+    output(program, Command::new(program).args(args), &[0])
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-pub fn observation() -> Result<TrialObservation, Failure> {
-    let current = text(CURRENT)?;
-    let booted = text(BOOTED)?;
-    let mut boot_parts = Vec::new();
-    for part in ["kernel", "initrd", "kernel-modules"] {
-        if read_link(&format!("{current}/{part}"))? != read_link(&format!("{booted}/{part}"))? {
-            boot_parts.push(part.into());
+fn required_link(path: &str) -> Result<String, Failure> {
+    read_link(path)?.ok_or_else(|| io_error("read a system link", format!("{path} has no target")))
+}
+
+fn system_link(out: String) -> Result<Link, Failure> {
+    let source = read_link(&format!("{out}/flops/source"))?;
+    let revision = io(
+        "read the revision",
+        missing(fs::read_to_string(format!("{out}/flops/revision"))),
+    )?
+    .and_then(|text| {
+        let line = text.lines().next()?.trim();
+        let commit = line.strip_suffix("-dirty").unwrap_or(line);
+        (!commit.is_empty() && commit.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| line.to_owned())
+    });
+    Ok(Link {
+        out,
+        source,
+        revision,
+    })
+}
+
+fn darwin_listeners() -> Result<Vec<flops_protocol::Listener>, Failure> {
+    let mut listeners = Vec::new();
+    for args in [&["-iTCP", "-sTCP:LISTEN"][..], &["-iUDP"][..]] {
+        let out = output(
+            "list sockets",
+            Command::new("lsof").args(["-nP", "+c", "0"]).args(args),
+            &[0, 1],
+        )?;
+        if out.status.code() == Some(1) && !out.stderr.is_empty() {
+            return Err(io_error(
+                "list sockets",
+                String::from_utf8_lossy(&out.stderr).trim(),
+            ));
         }
+        listeners.extend(
+            crate::listener::lsof(&String::from_utf8_lossy(&out.stdout))
+                .map_err(|e| io_error("parse sockets", e))?,
+        );
     }
-    let failed_units = verification_output("systemctl", &["--failed", "--no-legend", "--plain"])?
-        .lines()
-        .filter_map(|line| line.split_whitespace().next().map(str::to_owned))
-        .collect();
-    let sockets = verification_output("ss", &["-tulnpH"])?;
-    let interfaces = verification_output("ip", &["-o", "address", "show"])?
+    let mut device = "";
+    let interfaces = inspect("ifconfig", &[])?;
+    let interfaces = interfaces
         .lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
-            let interface = fields.nth(1)?;
-            let family = fields.next()?;
-            let address = fields.next()?;
-            matches!(family, "inet" | "inet6").then(|| format!("{interface} {address}"))
+            let first = fields.next()?;
+            if !line.starts_with(char::is_whitespace) {
+                device = first.trim_end_matches(':');
+            }
+            matches!(first, "inet" | "inet6")
+                .then(|| format!("{device} {}", fields.next().unwrap_or_default()))
         })
         .collect::<Vec<_>>()
         .join("\n");
+    crate::listener::name_interfaces(&mut listeners, &interfaces);
+    Ok(listeners)
+}
+
+fn observation() -> Result<Observation, Failure> {
+    let current = system_link(required_link(CURRENT)?)?;
+    let profile = generation()?;
+    let mut history = Vec::new();
+    for number in generations()? {
+        let path = format!("{PROFILE}-{number}-link");
+        if let Some(out) = read_link(&path)? {
+            history.push(Generation {
+                number,
+                link: system_link(out)?,
+            });
+        }
+    }
+    history.sort_by_key(|g| g.number);
+    let (booted, failed_units, listeners, boot_entry, trial) = if cfg!(target_os = "linux") {
+        let booted = system_link(required_link(BOOTED)?)?;
+        let mut boot_parts = Vec::new();
+        for part in ["kernel", "initrd", "kernel-modules"] {
+            if read_link(&format!("{}/{part}", current.out))?
+                != read_link(&format!("{}/{part}", booted.out))?
+            {
+                boot_parts.push(part.into());
+            }
+        }
+        let failed = inspect("systemctl", &["--failed", "--no-legend", "--plain"])?
+            .lines()
+            .filter_map(|line| line.split_whitespace().next().map(str::to_owned))
+            .collect();
+        let uid = uid()?;
+        let sockets = inspect("ss", &["-tulnpH"])?;
+        let mut listeners =
+            crate::listener::ss(&sockets, uid).map_err(|e| io_error("parse sockets", e))?;
+        let interfaces = inspect("ip", &["-o", "address", "show"])?
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                let interface = fields.nth(1)?;
+                let family = fields.next()?;
+                let address = fields.next()?;
+                matches!(family, "inet" | "inet6").then(|| format!("{interface} {address}"))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        crate::listener::name_interfaces(&mut listeners, &interfaces);
+        let trial = match read_record() {
+            Ok(Some(_)) => TrialStatus::Pending,
+            Ok(None) => TrialStatus::Absent,
+            Err(Failure::UnknownRecordFormat) => TrialStatus::UnknownFormat,
+            Err(Failure::Io { .. }) if uid != 0 => TrialStatus::Unavailable,
+            Err(error) => return Err(error),
+        };
+        (
+            Some(Nixos {
+                booted,
+                boot_parts: Some(boot_parts),
+            }),
+            failed,
+            listeners,
+            if uid == 0 { read_link(BOOT)? } else { None },
+            trial,
+        )
+    } else {
+        let failed = inspect("launchctl", &["list"])?
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                let status: i32 = fields.nth(1)?.parse().ok()?;
+                let label = fields.next()?;
+                (status != 0 && label.starts_with("org.nixos.")).then(|| label.to_owned())
+            })
+            .collect();
+        (None, failed, darwin_listeners()?, None, TrialStatus::Absent)
+    };
     let model = io(
-        "read the firewall model",
-        missing(fs::read_to_string(format!("{current}/flops/model.json"))),
+        "read the model",
+        missing(fs::read_to_string(format!(
+            "{}/flops/model.json",
+            current.out
+        ))),
     )?;
-    Ok(TrialObservation {
+    let deriver = model
+        .as_ref()
+        .and_then(|_| inspect("nix-store", &["--query", "--deriver", &current.out]).ok())
+        .and_then(|drv| {
+            let drv = drv.trim();
+            (valid_store_path(drv) && drv.ends_with(".drv")).then(|| drv.to_owned())
+        });
+    Ok(Observation {
         current,
+        profile,
+        generations: history,
         booted,
-        boot_parts,
+        boot_entry,
+        trial,
         failed_units,
-        sockets,
-        interfaces,
+        listeners,
         model,
+        deriver,
+        verification: None,
     })
+}
+
+pub fn observe() -> Result<Event, Failure> {
+    let mut observation = observation()?;
+    if observation.model.is_some() {
+        let verdict = crate::verify::check(
+            &observation,
+            &observation.current.out,
+            &Prediction::default(),
+            &Readings::new(),
+            &Readings::new(),
+        )
+        .map_err(|e| io_error("parse flops/model.json", e))?;
+        observation.verification = Some(verdict);
+    }
+    Ok(Event::Observed {
+        observation: Box::new(observation),
+    })
+}
+
+fn uid() -> Result<u32, Failure> {
+    inspect("id", &["-u"])?
+        .trim()
+        .parse()
+        .map_err(|e| io_error("parse the user ID", e))
+}
+
+pub fn plan_current() -> Result<String, Failure> {
+    if uid()? != 0 {
+        return Err(Failure::NeedsRoot);
+    }
+    required_link(CURRENT)
 }
 
 fn readings(predict: &Prediction) -> Readings {
@@ -507,6 +663,10 @@ impl Driver {
             record: None,
             request: None,
             reboot_required: false,
+            verification: None,
+            prediction: None,
+            expected_current: None,
+            plan_profile: None,
         }
     }
 
@@ -521,6 +681,29 @@ impl Driver {
             file
         });
         Ok(())
+    }
+
+    pub fn plan(&mut self, target: String, current: String) -> Result<Event, Failure> {
+        if !valid_store_path(&target) {
+            return Err(Failure::InvalidRequest);
+        }
+        if plan_current()? != current {
+            return Err(Failure::BindingChanged);
+        }
+        initialize()?;
+        let id = SessionId::from(random()?);
+        self.expected_current = Some(current.clone());
+        self.machine = Some(Machine::new(
+            paths()?,
+            [(id.clone(), Session::new(target.into()))],
+        ));
+        self.advance(Input::PlanStart(id.clone()))?;
+        self.advance(Input::PlanEnd(id))?;
+        Ok(Event::Planned {
+            current,
+            profile: self.plan_profile.take(),
+            prediction: self.prediction.take().unwrap(),
+        })
     }
 
     pub fn preflight(&mut self) -> Result<Option<Event>, Failure> {
@@ -670,7 +853,40 @@ impl Driver {
             }
             Effect::DropRoots(owner) => remove_dir(roots(&owner)),
             Effect::ClearToken => clear_token(),
-            Effect::DryActivate(_) => Err(Failure::InvalidRequest),
+            Effect::DryActivate(target) => {
+                if required_link(CURRENT)? != *self.expected_current.as_ref().unwrap() {
+                    return Err(Failure::BindingChanged);
+                }
+                self.plan_profile = profile()?;
+                output(
+                    "realise the target",
+                    Command::new("nix-store").args(["--realise", target.as_str()]),
+                    &[0],
+                )?;
+                let (mut reader, writer) = io("open plan output", std::io::pipe())?;
+                let mut child = io(
+                    "run switch-to-configuration dry-activate",
+                    Command::new(format!("{}/bin/switch-to-configuration", target.as_str()))
+                        .arg("dry-activate")
+                        .stdin(Stdio::null())
+                        .stdout(io("duplicate plan output", writer.try_clone())?)
+                        .stderr(writer)
+                        .spawn(),
+                )?;
+                let mut bytes = Vec::new();
+                let read = reader.read_to_end(&mut bytes);
+                let status = io("wait for dry activation", child.wait())?;
+                io("read plan output", read)?;
+                let text = String::from_utf8_lossy(&bytes);
+                if !status.success() {
+                    return Err(Failure::Command {
+                        action: "run switch-to-configuration dry-activate".into(),
+                        detail: format!("{status}: {}", text.trim_end()),
+                    });
+                }
+                self.prediction = Some(crate::plan::predict(&text));
+                Ok(())
+            }
         }
     }
 
@@ -715,6 +931,7 @@ impl Driver {
                 generation: generation()?,
                 reboot_required: Some(self.reboot_required),
                 reason: None,
+                verification: self.verification.take(),
                 errors: Vec::new(),
             }),
             Err(reason) if self.record.is_some() => self.restore(reason),
@@ -743,10 +960,26 @@ impl Driver {
         })?;
         let deadline = Instant::now() + Duration::from_secs(timeout.into());
         let after = readings(predict);
+        let state = observation()?;
+        let target = self.record.as_ref().unwrap().trial.target.as_str();
+        let verification = crate::verify::check(&state, target, predict, &before, &after)
+            .map_err(|e| io_error("parse flops/model.json", e))?;
+        let passed = verification.result == Verdict::Match;
+        self.verification = Some(verification.clone());
+        self.advance(Input::VerifyTrial {
+            id: id.clone(),
+            verdict: if passed {
+                Verification::Passed
+            } else {
+                Verification::Failed
+            },
+        })?;
+        if !passed {
+            return Err(Failure::VerificationFailed);
+        }
         report(Event::Waiting {
             token: token.clone(),
-            before,
-            after,
+            verification,
         })?;
         loop {
             if Instant::now() >= deadline {
@@ -770,10 +1003,6 @@ impl Driver {
         {
             return Err(Failure::BindingChanged);
         }
-        self.advance(Input::VerifyTrial {
-            id: id.clone(),
-            verdict: Verification::Passed,
-        })?;
         self.advance(Input::Confirm {
             id: id.clone(),
             request: Confirmation { fresh: true, token },
@@ -829,6 +1058,7 @@ impl Driver {
             generation: generation()?,
             reboot_required: None,
             reason: Some(reason),
+            verification: self.verification.take(),
             errors,
         })
     }

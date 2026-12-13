@@ -12,7 +12,6 @@ mod plan;
 mod position;
 mod reference;
 mod resolve;
-mod verify;
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -62,16 +61,8 @@ fn main() -> ExitCode {
             .and_then(|flake| {
                 let inventory = iets.targets(&flake)?;
                 let host = target.one(&inventory)?;
-                let observation = machine::observe(
-                    &host,
-                    &inventory.machines[&host],
-                    if matches!(args.command, Command::Show { .. }) {
-                        Query::Model
-                    } else {
-                        Query::State
-                    },
-                    iets.verbose,
-                )?;
+                let observation =
+                    machine::observe(&host, &inventory.machines[&host], iets.verbose)?;
                 Ok(match args.command {
                     Command::Generations { .. } => {
                         Report::Generations(output::Generations::new(observation))
@@ -371,7 +362,7 @@ fn diff(
             let machine = &inventory.machines[&name];
             let observation = (matches!(start, Side::OnMachine(_))
                 || matches!(end, Side::OnMachine(_)))
-            .then(|| machine::observe(&name, machine, Query::Diff, iets.verbose))
+            .then(|| machine::observe(&name, machine, iets.verbose))
             .transpose()?;
             let to = end.system(
                 flake,
@@ -433,8 +424,7 @@ fn status(flake: &Flake, iets: &Iets, target: &Target) -> Result<Report, Error> 
             .iter()
             .map(|name| {
                 let machine = &inventory.machines[name];
-                let read =
-                    scope.spawn(move || machine::observe(name, machine, Query::State, verbose));
+                let read = scope.spawn(move || machine::observe(name, machine, verbose));
                 (name, machine, read)
             })
             .collect();
@@ -474,7 +464,7 @@ fn plan(flake: &Flake, iets: &Iets, target: &Target, to: &Ref) -> Result<Report,
     let mut targets = Vec::new();
     for name in names {
         let machine = &inventory.machines[&name];
-        let observation = machine::observe(&name, machine, Query::Model, iets.verbose)?;
+        let observation = machine::observe(&name, machine, iets.verbose)?;
         let out = side
             .system(
                 flake,

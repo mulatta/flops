@@ -366,6 +366,18 @@ fn replay_overlapping_sessions() -> impl Driver {
     Replay::new(None)
 }
 
+#[quint_run(
+    spec = "../docs/spec/worker.qnt",
+    main = "workerFixed",
+    step = "replayPlan",
+    seed = "38",
+    max_samples = 1,
+    max_steps = 4
+)]
+fn replay_plan() -> impl Driver {
+    Replay::new(Some("one"))
+}
+
 #[test]
 fn trial_effects_keep_paths_rooted_until_profile_update() -> Result {
     use flops_worker::RootOwner;

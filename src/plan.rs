@@ -1,37 +1,15 @@
 pub use flops_protocol::{Bindings, Prediction};
 
+use flops_protocol::{Event, Failure, Request};
+
 use crate::inventory::Machine;
-use crate::machine::{self, Sections};
+use crate::machine::{self, Connection, refusal};
 use crate::output::Error;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Reading {
     pub bindings: Bindings,
     pub predict: Prediction,
-}
-
-pub fn predict(text: &str) -> Prediction {
-    let mut prediction = Prediction::default();
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let units = |verb: &str| {
-            line.strip_prefix("would ")?
-                .strip_prefix(verb)?
-                .strip_prefix(" the following units: ")
-        };
-        let list = [
-            (units("stop"), &mut prediction.stop),
-            (units("restart"), &mut prediction.restart),
-            (units("reload"), &mut prediction.reload),
-            (units("start"), &mut prediction.start),
-        ]
-        .into_iter()
-        .find_map(|(units, list)| Some((units?, list)));
-        match list {
-            Some((units, list)) => list.extend(units.split(", ").map(String::from)),
-            None => prediction.other.push(line.to_string()),
-        }
-    }
-    prediction
 }
 
 pub fn host_key(stderr: &str) -> Option<String> {
@@ -46,70 +24,6 @@ pub fn host_key(stderr: &str) -> Option<String> {
         .map(|word| word.trim_end_matches(',').to_string())
 }
 
-pub fn parse(out: &str, host_key: String, text: &str) -> Result<Reading, String> {
-    let (head, dry_activate) = text
-        .split_once("\n@flops dry-activate\n")
-        .ok_or("the reply has no dry-activate section")?;
-    let sections = Sections::new(head);
-    let status = sections.get("dry-activate-status")?.trim();
-    if status != "0" {
-        return Err(format!(
-            "switch-to-configuration dry-activate exited with {status}: {}",
-            dry_activate.trim_end()
-        ));
-    }
-    Ok(Reading {
-        bindings: Bindings {
-            target: out.into(),
-            host_key,
-            current: machine::readlink(sections.get("current")?).ok_or("current has no target")?,
-            profile: machine::readlink(sections.get("profile")?),
-        },
-        predict: predict(dry_activate),
-    })
-}
-
-fn quote(word: &str) -> String {
-    format!("'{}'", word.replace('\'', r"'\''"))
-}
-
-const CHECK: &str = r#"s() { printf '@flops %s\n' "$1"; }
-[ "$(id -u)" = 0 ] || { echo "flops plan needs root on the machine" >&2; exit 1; }
-s current; current=$(readlink /run/current-system); echo "$current"
-"#;
-
-pub fn script(out: &str, current: &str) -> String {
-    let switch = quote(&format!("{out}/bin/switch-to-configuration"));
-    let (out, current) = (quote(out), quote(current));
-    format!(
-        r#"{CHECK}[ "$current" = {current} ] || exit 0
-s profile; readlink -e /nix/var/nix/profiles/system
-s realise; nix-store --realise {out} || exit 1
-output=$({switch} dry-activate 2>&1); status=$?
-s dry-activate-status; echo "$status"
-s dry-activate; printf '%s\n' "$output"
-"#
-    )
-}
-
-fn check_current(name: &str, current: &str, text: &str) -> Result<(), Error> {
-    let head = (text.split_once("\n@flops dry-activate\n")).map_or(text, |(head, _)| head);
-    let now = Sections::new(head)
-        .get("current")
-        .map(machine::readlink)
-        .map_err(|e| Error::flops("tool-failed", format!("{name}: {e}")))?;
-    if now.as_deref() != Some(current) {
-        return Err(Error::flops(
-            "binding-changed",
-            format!(
-                "{name}: current changed from {current} to {} while flops planned",
-                now.unwrap_or_default()
-            ),
-        ));
-    }
-    Ok(())
-}
-
 pub fn read(
     name: &str,
     machine: &Machine,
@@ -121,110 +35,56 @@ pub fn read(
     if !crate::reference::in_store(out) {
         return Err(failed(format!("the target {out} is not a store path")));
     }
-    let check = machine::session(name, machine, &[], CHECK, verbose)?;
-    check_current(name, current, &check.stdout)?;
+    let mut connection = Connection::open(
+        machine,
+        "/run/current-system/flops/worker plan",
+        true,
+        verbose,
+    )?;
+    connection.hello()?;
+    connection.send(Request::PlanProbe)?;
+    match connection.event()? {
+        Event::PlanCurrent { current: observed } if observed == current => {}
+        Event::PlanCurrent { .. } => return Err(refusal(Failure::BindingChanged)),
+        Event::Refused { error } => return Err(refusal(error)),
+        _ => return Err(failed("expected the current system path".into())),
+    }
     machine::send(machine, out, verbose)?;
-    let options = ["-v", "-o", "ControlPath=none"];
-    let reply = machine::session(name, machine, &options, &script(out, current), verbose)?;
-    check_current(name, current, &reply.stdout)?;
-    let host_key = host_key(&reply.stderr).ok_or_else(|| {
+    connection.send(Request::Plan {
+        target: out.into(),
+        current: current.into(),
+    })?;
+    let (current, profile, predict) = match connection.event()? {
+        Event::Planned {
+            current,
+            profile,
+            prediction,
+        } => (current, profile, prediction),
+        Event::Refused { error } => return Err(refusal(error)),
+        _ => return Err(failed("expected a plan".into())),
+    };
+    let host_key = connection.host_key.take().ok_or_else(|| {
         failed(format!(
             "ssh -v reported no host key fingerprint for {}",
             machine.target_host
         ))
     })?;
-    parse(out, host_key, &reply.stdout).map_err(failed)
+    Ok(Reading {
+        bindings: Bindings {
+            target: out.into(),
+            host_key,
+            current,
+            profile,
+        },
+        predict,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const OUT: &str = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-web1";
-    const CURRENT: &str = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-web1";
     const KEY: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-
-    fn reply(dry_activate: &str) -> String {
-        format!(
-            "@flops current\n{CURRENT}\n\
-             @flops profile\n{CURRENT}\n\
-             @flops realise\n{OUT}\n\
-             @flops dry-activate-status\n0\n\
-             @flops dry-activate\n{dry_activate}"
-        )
-    }
-
-    #[test]
-    fn the_parser_puts_lines_that_are_not_unit_lists_in_other() {
-        let text = "\
-would stop the following units: b.service
-would NOT stop the following changed units: c.service
-would activate the configuration...
-setting up /etc...
-would restart systemd
-would reload the following units: d.service
-would restart the following units: a.service, e.service
-would start the following units: f.service
-would stop the following user units: g.service
-
-";
-        assert_eq!(
-            predict(text),
-            Prediction {
-                stop: vec!["b.service".into()],
-                restart: vec!["a.service".into(), "e.service".into()],
-                reload: vec!["d.service".into()],
-                start: vec!["f.service".into()],
-                other: vec![
-                    "would NOT stop the following changed units: c.service".into(),
-                    "would activate the configuration...".into(),
-                    "setting up /etc...".into(),
-                    "would restart systemd".into(),
-                    "would stop the following user units: g.service".into(),
-                ],
-            }
-        );
-    }
-
-    #[test]
-    fn a_reading_binds_the_host_key_current_and_profile() {
-        let reading = parse(
-            OUT,
-            KEY.into(),
-            &reply("would restart the following units: a.service\n"),
-        )
-        .unwrap();
-        assert_eq!(
-            reading.bindings,
-            Bindings {
-                target: OUT.into(),
-                host_key: KEY.into(),
-                current: CURRENT.into(),
-                profile: Some(CURRENT.into()),
-            }
-        );
-        assert_eq!(reading.predict.restart, ["a.service"]);
-    }
-
-    #[test]
-    fn dry_activate_output_that_looks_like_a_section_stays_in_other() {
-        let text = reply("@flops profile\nsetting up /etc...\n");
-        let reading = parse(OUT, KEY.into(), &text).unwrap();
-        assert_eq!(
-            reading.predict.other,
-            ["@flops profile", "setting up /etc..."]
-        );
-        assert_eq!(reading.bindings.profile, Some(CURRENT.into()));
-    }
-
-    #[test]
-    fn a_machine_without_a_profile_binds_none() {
-        let text = reply("").replace(&format!("@flops profile\n{CURRENT}\n"), "@flops profile\n");
-        assert_eq!(
-            parse(OUT, KEY.into(), &text).unwrap().bindings.profile,
-            None
-        );
-    }
 
     #[test]
     fn the_host_key_is_the_one_ssh_verified() {
@@ -249,27 +109,5 @@ would stop the following user units: g.service
             )),
             Some(KEY.into())
         );
-    }
-
-    #[test]
-    fn a_failed_dry_activation_is_an_error_with_its_output() {
-        let text = reply("activation script failed\n")
-            .replace("dry-activate-status\n0\n", "dry-activate-status\n1\n");
-        let error = parse(OUT, KEY.into(), &text).unwrap_err();
-        assert!(error.contains("activation script failed"), "{error}");
-    }
-
-    #[test]
-    fn the_script_realises_the_target_without_a_gc_root_before_the_dry_activation() {
-        let script = script(OUT, CURRENT);
-        let realise = script.find(&format!("nix-store --realise '{OUT}'"));
-        let dry = script.find(&format!("'{OUT}/bin/switch-to-configuration' dry-activate"));
-        assert!(
-            matches!((realise, dry), (Some(r), Some(d)) if r < d),
-            "{script}"
-        );
-        for word in ["--add-root", "gcroots", "rm "] {
-            assert!(!script.contains(word), "{word}: {script}");
-        }
     }
 }

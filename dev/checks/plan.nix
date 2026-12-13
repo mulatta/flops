@@ -255,7 +255,14 @@ pkgs.testers.runNixOSTest {
 
       start_trial()
       locked = [json.loads(line) for line in target.succeed(worker + " session").splitlines()]
-      assert locked == [{"type": "hello", "protocol": 1}, {"type": "refused", "error": {"kind": "locked"}}], locked
+      assert locked == [{"type": "hello", "protocol": 2}, {"type": "refused", "error": {"kind": "locked"}}], locked
+      plan_probe = json.dumps({"type": "plan-probe"})
+      plan_request = json.dumps({"type": "plan", "target": "${changed}", "current": "${changed}"})
+      exit_code, reply = target.execute(
+          "printf '%s\\n' " + shlex.quote(plan_probe) + " " + shlex.quote(plan_request) + " | " + worker + " plan"
+      )
+      assert exit_code == 1, reply
+      assert json.loads(reply.splitlines()[-1]) == {"type": "refused", "error": {"kind": "locked"}}, reply
       roots = target.succeed("nix-store --gc --print-roots | grep /var/lib/flops/roots/")
       rooted = {line.split(" -> ", 1)[1] for line in roots.splitlines()}
       assert {"${changed}", before} <= rooted, roots
@@ -286,7 +293,7 @@ pkgs.testers.runNixOSTest {
           target.succeed("systemctl stop hold-switch")
           outcome = json.loads(target.succeed(worker + " recover").splitlines()[-1])
           assert outcome["result"] == "rolled-back", outcome
-          assert json.loads(target.succeed(worker + " recover")) == {"type": "hello", "protocol": 1}
+          assert json.loads(target.succeed(worker + " recover")) == {"type": "hello", "protocol": 2}
           check_recovery(original)
 
       with subtest("recovery waits for the switch lock after the worker dies"):

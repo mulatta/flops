@@ -11,6 +11,7 @@ use super::{A, Repo, flake, machine, nixos, sections, trial};
 #[derive(Deserialize)]
 struct Snapshot {
     mode: String,
+    route: Route,
     hosts: BTreeMap<String, Host>,
 }
 
@@ -43,8 +44,15 @@ impl From<Snapshot> for Observed {
         }
         Self {
             mode: snapshot.mode,
-            trial: host.trial.clone(),
-            confirmed: host.decisions[0].connection == "new",
+            trial: if host.trial == "pass" && snapshot.route.link != "up" {
+                "none".into()
+            } else {
+                host.trial.clone()
+            },
+            confirmed: host
+                .decisions
+                .first()
+                .is_some_and(|q| q.connection == "new"),
             result: host.result.clone(),
         }
     }
@@ -109,6 +117,13 @@ impl Apply {
                 json!({"type":"end","deploy":"test","result":result})
             ),
         )?;
+        if self.case == "mismatch" {
+            let mut event: Value = serde_json::from_str(&fs::read_to_string(
+                repo.root.join("replies/trial-mismatch"),
+            )?)?;
+            event["result"] = json!(result);
+            fs::write(repo.root.join("readings"), format!("{event}\n"))?;
+        }
         let (code, value) = repo.json(&args);
         let row = &value["machines"][0];
         let request: Value = serde_json::from_slice(&fs::read(repo.root.join("request"))?)?;
@@ -119,12 +134,13 @@ impl Apply {
         if self.kind == "rollback" {
             ensure!(request["generation"] == 1, "{request}");
         }
+        let reached_confirmation = repo.recorded("ssh").lines().any(|line| {
+            line.contains("ControlPath=none")
+                && line.ends_with(&format!("{address} /run/flops/worker confirm"))
+        });
         ensure!(
-            repo.recorded("ssh")
-                .lines()
-                .any(|line| line.contains("ControlPath=none")
-                    && line.ends_with(&format!("{address} /run/flops/worker confirm"))),
-            "expected a fresh connection to {address}: {}",
+            reached_confirmation == (self.case != "mismatch"),
+            "unexpected confirmation attempt for {address}: {}",
             repo.recorded("ssh")
         );
         let token = repo.root.join("confirmed");

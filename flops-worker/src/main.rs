@@ -1,4 +1,7 @@
 mod effects;
+mod listener;
+mod plan;
+mod verify;
 
 use std::{
     io::{self, BufRead, Write},
@@ -67,10 +70,7 @@ fn session() -> Result<(), Failure> {
 
 fn confirm() -> Result<(), Failure> {
     let token = read_token().ok_or(Failure::InvalidConfirmation)?;
-    emit(Event::Challenge {
-        token,
-        observation: effects::observation()?,
-    })?;
+    emit(Event::Challenge { token })?;
     let Some(line) = io::stdin().lock().lines().next() else {
         return Ok(());
     };
@@ -86,7 +86,7 @@ fn confirm() -> Result<(), Failure> {
 
 fn run() -> Result<(), Failure> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args == ["--session-child"] {
+    if cfg!(target_os = "linux") && args == ["--session-child"] {
         return match session() {
             Ok(()) => Ok(()),
             Err(error) => emit(Event::Refused { error }),
@@ -94,6 +94,27 @@ fn run() -> Result<(), Failure> {
     }
     emit(Event::Hello { protocol: PROTOCOL })?;
     match args.as_slice() {
+        [command] if command == "observe" => emit(effects::observe()?),
+        [_] if !cfg!(target_os = "linux") => Err(Failure::UnsupportedPlatform),
+        [command] if command == "plan" => {
+            let mut lines = io::stdin().lock().lines();
+            let request = |line: Option<io::Result<String>>| {
+                let line = line
+                    .ok_or(Failure::InvalidRequest)?
+                    .map_err(|e| effects::io_error("read a plan request", e))?;
+                serde_json::from_str(&line).map_err(|_| Failure::InvalidRequest)
+            };
+            if !matches!(request(lines.next())?, Request::PlanProbe) {
+                return Err(Failure::InvalidRequest);
+            }
+            emit(Event::PlanCurrent {
+                current: effects::plan_current()?,
+            })?;
+            let Request::Plan { target, current } = request(lines.next())? else {
+                return Err(Failure::InvalidRequest);
+            };
+            emit(Driver::new().plan(target, current)?)
+        }
         [command] if command == "session" => effects::launch(),
         [command] if command == "confirm" => confirm(),
         [command] if command == "recover" => {

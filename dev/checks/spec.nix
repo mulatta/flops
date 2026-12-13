@@ -37,7 +37,7 @@ in
 {
   spec-apply = check "apply" ''
     verify --main apply --invariant safety --temporal progress
-    witnesses apply NoBegin NoPrepare NoContention NoReboot NoTrialVerification \
+    witnesses apply NoBegin NoPrepare NoContention NoReboot NoTrialVerification NoFailedTrialRecovery \
       NoConfirmation NoTick NoActivation NoDecision NoPersistence NoDiscovery \
       NoRecovery NoBootVerification
   '';

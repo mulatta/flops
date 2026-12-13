@@ -346,7 +346,7 @@ pub fn step(state: &Machine, event: Event) -> Result<(Machine, Vec<Effect>), Ref
             require(*target_present, Refusal::TargetMissing)?;
             require(!token.is_empty(), Refusal::MissingActivationToken)?;
             next.paths.current = session.target.clone();
-            effects.extend([Switch(session.target.clone()), PublishToken(token.clone())]);
+            effects.push(Switch(session.target.clone()));
             updated.phase = Phase::Trial(Trial::Active {
                 token: token.clone(),
                 verification: None,
@@ -359,8 +359,14 @@ pub fn step(state: &Machine, event: Event) -> Result<(Machine, Vec<Effect>), Ref
             };
             match trial {
                 Trial::Inactive => return Err(Refusal::TrialNotActivated),
-                Trial::Active { verification, .. } if verification.is_none() => {
+                Trial::Active {
+                    token,
+                    verification,
+                } if verification.is_none() => {
                     *verification = Some(*verdict);
+                    if *verdict == Verification::Passed {
+                        effects.push(PublishToken(token.clone()));
+                    }
                 }
                 _ => return Err(Refusal::AlreadyVerified),
             }

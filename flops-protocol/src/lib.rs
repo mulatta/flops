@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,16 +31,116 @@ pub struct Unit {
     pub start: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Link {
+    pub out: String,
+    pub source: Option<String>,
+    pub revision: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Generation {
+    pub number: u32,
+    #[serde(flatten)]
+    pub link: Link,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Nixos {
+    pub booted: Link,
+    pub boot_parts: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    Tcp,
+    Udp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Owner {
+    pub name: String,
+    pub pid: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Listener {
+    pub protocol: Protocol,
+    pub address: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    pub port: u16,
+    pub owners: Option<Vec<Owner>>,
+}
+
+#[derive(Debug, Copy, PartialEq, Eq, PartialOrd, Ord, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Verdict {
+    Match,
+    Unknown,
+    Mismatch,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PortCheck {
+    pub result: Verdict,
+    pub ok: usize,
+    pub missing: Vec<String>,
+    pub unexpected: Vec<String>,
+}
+
+impl PortCheck {
+    pub fn summary(&self) -> String {
+        if self.result == Verdict::Unknown {
+            return "unknown".into();
+        }
+        let n = self
+            .missing
+            .iter()
+            .chain(&self.unexpected)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        let suffix = if n == 1 { "" } else { "s" };
+        format!("{} ok, {n} problem{suffix}", self.ok)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Verification {
+    pub current: String,
+    pub reboot_required: bool,
+    pub failed_units: Vec<String>,
+    pub ports: PortCheck,
+    pub restarts: BTreeMap<String, Verdict>,
+    pub reloads: BTreeMap<String, Verdict>,
+    pub result: Verdict,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TrialObservation {
-    pub current: String,
-    pub booted: String,
-    pub boot_parts: Vec<String>,
+pub struct Observation {
+    pub current: Link,
+    pub booted: Option<Nixos>,
+    pub profile: Option<u32>,
+    pub generations: Vec<Generation>,
+    pub boot_entry: Option<String>,
+    pub trial: TrialStatus,
     pub failed_units: Vec<String>,
-    pub sockets: String,
-    pub interfaces: String,
+    pub listeners: Vec<Listener>,
     pub model: Option<String>,
+    pub deriver: Option<String>,
+    pub verification: Option<Verification>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrialStatus {
+    Absent,
+    Pending,
+    UnknownFormat,
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -53,6 +153,11 @@ pub enum Mode {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Request {
+    PlanProbe,
+    Plan {
+        target: String,
+        current: String,
+    },
     Prepare {
         bound: Bindings,
         mode: Mode,
@@ -76,16 +181,25 @@ pub enum Event {
     Hello {
         protocol: u32,
     },
+    Observed {
+        observation: Box<Observation>,
+    },
+    PlanCurrent {
+        current: String,
+    },
+    Planned {
+        current: String,
+        profile: Option<String>,
+        prediction: Prediction,
+    },
     Available,
     Ready,
     Waiting {
         token: String,
-        before: Readings,
-        after: Readings,
+        verification: Verification,
     },
     Challenge {
         token: String,
-        observation: TrialObservation,
     },
     Accepted,
     End {
@@ -94,6 +208,8 @@ pub enum Event {
         generation: Option<u32>,
         reboot_required: Option<bool>,
         reason: Option<Failure>,
+        #[serde(default)]
+        verification: Option<Verification>,
         #[serde(default)]
         errors: Vec<Failure>,
     },
@@ -124,6 +240,9 @@ impl ResultKind {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Failure {
     Locked,
+    NeedsRoot,
+    UnsupportedPlatform,
+    VerificationFailed,
     BindingChanged,
     InvalidRequest,
     InvalidConfirmation,
@@ -140,6 +259,9 @@ pub enum Failure {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NeedsRoot => f.write_str("flops plan needs root on the machine"),
+            Self::UnsupportedPlatform => f.write_str("This worker command requires NixOS."),
+            Self::VerificationFailed => f.write_str("trial verification failed"),
             Self::Locked => f.write_str("Another deployment holds the machine lock."),
             Self::BindingChanged => f.write_str("The system paths changed after prediction."),
             Self::InvalidRequest => f.write_str("The worker received an invalid request."),
@@ -216,3 +338,37 @@ impl fmt::Display for Refusal {
 }
 
 impl std::error::Error for Refusal {}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Firewall {
+    #[serde(default)]
+    pub enable: bool,
+    #[serde(flatten)]
+    pub ports: Ports,
+    #[serde(default)]
+    pub interfaces: BTreeMap<String, Ports>,
+    #[serde(default)]
+    pub trusted_interfaces: Vec<String>,
+    #[serde(default)]
+    pub unmodeled: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ports {
+    #[serde(default)]
+    pub tcp: Vec<u16>,
+    #[serde(default)]
+    pub udp: Vec<u16>,
+    #[serde(default)]
+    pub tcp_ranges: Vec<Range>,
+    #[serde(default)]
+    pub udp_ranges: Vec<Range>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Range {
+    pub from: u16,
+    pub to: u16,
+}

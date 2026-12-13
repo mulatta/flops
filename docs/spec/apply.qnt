@@ -116,22 +116,26 @@ module apply {
 
   action verifyTrial(m, h) = all {
     h.phase == "waiting", h.decisions == [], h.trial == "none",
-    Requests.exists(q => accept(q)),
     {
       nondet status = Set("pass", "fail").oneOf()
-      update(m, { ...h, trial: status })
+      if (status == "pass") update(m, { ...h, trial: status })
+      else update(m, { ...h, trial: status, left: 0, phase: "recover" })
     },
   }
 
+  pure def trialToken(h: Host): str =
+    if (h.phase == "waiting" and h.trial == "pass") "current" else ""
+
   action confirm(m, h, q) = all {
     h.phase == "waiting", h.decisions == [],
-    h.trial == "pass",
+    q.token == trialToken(h),
     accept(q),
     update(m, { ...h, decisions: h.decisions.append(q) }),
   }
 
   action tick(m, h) = all {
-    h.phase.in(Set("waiting", "interrupted")), h.decisions == [], h.left > 0,
+    h.phase == "interrupted" or (h.phase == "waiting" and h.trial == "pass"),
+    h.decisions == [], h.left > 0,
     update(m, {
       ...h, left: h.left - 1,
       decisions: if (h.left == 1) h.decisions.append(Expired) else h.decisions
@@ -201,7 +205,7 @@ module apply {
     all {
       m.in(machines),
       any {
-        check(m, h), activate(m, h), tick(m, h), decide(m, h),
+        check(m, h), activate(m, h), verifyTrial(m, h), tick(m, h), decide(m, h),
         persist(m, h), discover(m, h), recover(m, h),
       },
     }
@@ -213,7 +217,7 @@ module apply {
       nondet m = machines.oneOf()
       val h = hosts.get(m)
       any {
-        begin(m), drive(m), contend(m, h), reboot(m, h), verifyTrial(m, h),
+        begin(m), drive(m), contend(m, h), reboot(m, h),
         {
           nondet q = Requests.oneOf()
           confirm(m, h, q)
@@ -237,7 +241,7 @@ module apply {
     val h = hosts.get(m)
     any {
       begin(m), prepare(m, h), activate(m, h), verifyTrial(m, h), confirm(m, h, Fresh),
-      all { route.link != "up" or h.trial == "fail", tick(m, h) },
+      all { route.link != "up", tick(m, h) },
       decide(m, h), persist(m, h), recover(m, h),
     }
   }
@@ -250,6 +254,7 @@ module apply {
   val NoContention = noHost(h => "other".in(h.owners))
   val NoReboot = noHost(h => h.rebooted or h.phase == "interrupted")
   val NoTrialVerification = noHost(h => h.trial != "none")
+  val NoFailedTrialRecovery = noHost(h => h.trial == "fail" and h.phase == "recover")
   val NoConfirmation = noHost(h => h.decisions == [Fresh])
   val NoTick = noHost(h => h.left == ConfirmTimeout - 1)
   val NoActivation = noHost(h => h.phase == "waiting")
@@ -304,6 +309,14 @@ module apply {
     h.decisions == [Fresh] implies h.trial == "pass"
   })
 
+  val FailedTrialRecovery = machines.forall(m => {
+    val h = hosts.get(m)
+    h.trial == "fail" implies (
+      h.phase.in(Set("recover", "interrupted", "done")) and
+      trialToken(h) == "" and h.decisions == [] and h.left == 0
+    )
+  })
+
   val FromBootEntry = machines.forall(m => {
     val h = hosts.get(m)
     (h.phase == "interrupted" or h.rebooted) implies h.paths.current == h.paths.boot
@@ -330,7 +343,7 @@ module apply {
   })
 
   val safety = and {
-    Independent, Exclusive, ModeChanges, OneDecision, VerifiedTrial,
+    Independent, Exclusive, ModeChanges, OneDecision, VerifiedTrial, FailedTrialRecovery,
     FromBootEntry, ReportedPaths, BootVerification,
   }
 

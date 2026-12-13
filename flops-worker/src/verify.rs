@@ -1,45 +1,34 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use flops_protocol::{
+    Firewall, Listener, Observation, PortCheck, Prediction, Protocol, Readings, Verdict,
+    Verification,
+};
+use serde::Deserialize;
 
-use flops_protocol::Readings;
+use crate::listener::is_loopback;
 
-use crate::listener::{Listener, Protocol};
-use crate::machine::Observation;
-use crate::output::boot_required;
-use crate::plan::Prediction;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Verdict {
-    Match,
-    Unknown,
-    Mismatch,
-}
-
-#[derive(Debug, Serialize)]
-pub struct PortCheck {
-    pub result: Verdict,
-    pub ok: usize,
-    pub missing: Vec<String>,
-    pub unexpected: Vec<String>,
+#[derive(Deserialize)]
+struct Model {
+    #[serde(default)]
+    firewall: Firewall,
 }
 
 fn wildcard(listener: &Listener) -> bool {
     matches!(listener.address.as_str(), "*" | "0.0.0.0" | "[::]" | "::")
 }
 
-pub fn ports(observation: &Observation) -> PortCheck {
+fn ports(model: Option<&Model>, listeners: &[Listener]) -> PortCheck {
     let mut check = PortCheck {
         result: Verdict::Unknown,
         ok: 0,
         missing: vec![],
         unexpected: vec![],
     };
-    let Some(model) = &observation.model else {
+    let Some(model) = model else {
         return check;
     };
-    let fw = &model.model.firewall;
+    let fw = &model.firewall;
     if !fw.unmodeled.is_empty() {
         return check;
     }
@@ -65,7 +54,7 @@ pub fn ports(observation: &Observation) -> PortCheck {
         }
     }
     let mut open = BTreeMap::<_, Vec<&Listener>>::new();
-    for socket in observation.listeners.iter().filter(|l| !l.is_loopback()) {
+    for socket in listeners.iter().filter(|l| !is_loopback(l)) {
         open.entry((socket.protocol, socket.port))
             .or_default()
             .push(socket);
@@ -121,42 +110,19 @@ pub fn ports(observation: &Observation) -> PortCheck {
     check
 }
 
-impl PortCheck {
-    pub fn summary(&self) -> String {
-        if self.result == Verdict::Unknown {
-            return "unknown".into();
-        }
-        let n = self
-            .missing
-            .iter()
-            .chain(&self.unexpected)
-            .collect::<BTreeSet<_>>()
-            .len();
-        let suffix = if n == 1 { "" } else { "s" };
-        format!("{} ok, {n} problem{suffix}", self.ok)
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Verification {
-    pub current: String,
-    pub reboot_required: bool,
-    pub failed_units: Vec<String>,
-    pub ports: PortCheck,
-    pub restarts: BTreeMap<String, Verdict>,
-    pub reloads: BTreeMap<String, Verdict>,
-    pub result: Verdict,
-}
-
 pub fn check(
     state: &Observation,
     target: &str,
     predict: &Prediction,
     before: &Readings,
     after: &Readings,
-) -> Verification {
-    let ports = ports(state);
+) -> Result<Verification, serde_json::Error> {
+    let model = state
+        .model
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?;
+    let ports = ports(model.as_ref(), &state.listeners);
     let mut result = ports.result;
     if !state.failed_units.is_empty() || state.current.out != target {
         result = Verdict::Mismatch;
@@ -192,13 +158,17 @@ pub fn check(
         reloads.insert(unit.clone(), verdict);
         result = result.max(verdict);
     }
-    Verification {
+    Ok(Verification {
         current: state.current.out.clone(),
-        reboot_required: boot_required(state, state.nixos.as_ref().expect("NixOS verification")),
+        reboot_required: state.booted.as_ref().is_some_and(|boot| {
+            boot.boot_parts
+                .as_ref()
+                .is_some_and(|parts| !parts.is_empty())
+        }),
         failed_units: state.failed_units.clone(),
         ports,
         restarts,
         reloads,
         result,
-    }
+    })
 }

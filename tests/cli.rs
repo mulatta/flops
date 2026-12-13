@@ -6,6 +6,18 @@ use serde_json::{Value, json};
 #[path = "cli/apply.rs"]
 mod apply;
 
+#[path = "../flops-worker/src/listener.rs"]
+mod listener;
+#[path = "../flops-worker/src/plan.rs"]
+mod plan;
+#[path = "../flops-worker/src/verify.rs"]
+mod verify;
+
+use flops_protocol::{
+    Event, Failure, Generation, Link, Nixos, Observation, Prediction, Readings, ResultKind,
+    TrialStatus, Verdict,
+};
+
 struct Repo {
     root: PathBuf,
     dir: PathBuf,
@@ -33,7 +45,7 @@ case " $* " in
 esac
 case "$*" in
 *"/flops/worker session")
-  echo '{"type":"hello","protocol":1}'
+  echo '{"type":"hello","protocol":2}'
   [ -e "$root/case" ] || exit 255
   if [ "$(cat "$root/case")" = parallel ]; then
     case "$*" in
@@ -57,10 +69,15 @@ case "$*" in
   if [ "$(cat "$root/case")" != premature ]; then
     rm -f "$root/verified" "$root/confirmed"
     if [ -f "$root/readings" ]; then
-      cat "$root/readings"
+      reply="$root/readings"
     else
-      printf '{"type":"waiting","token":"%s","before":{},"after":{}}\n' "$issued"
+      case "$(cat "$root/case")" in
+        mismatch|unknown) reply="$root/replies/trial-$(cat "$root/case")" ;;
+        *) reply="$root/replies/trial" ;;
+      esac
     fi
+    cat "$reply"
+    case "$(cat "$reply")" in *'"type":"end"'*) exit 0 ;; esac
     wait_for_file "$root/verified"
     if [ -f "$root/end" ]; then
       cat "$root/end"
@@ -83,10 +100,10 @@ case "$*" in
     lost) exit 255 ;;
     key) echo "debug1: Server host key: ssh-ed25519 SHA256:OTHER" >&2 ;;
   esac
-  echo '{"type":"hello","protocol":1}'
+  echo '{"type":"hello","protocol":2}'
   case "$(cat "$root/case")" in
-    token|mismatch|unknown) cat "$root/replies/trial-$(cat "$root/case")" ;;
-    *) cat "$root/replies/trial" ;;
+    token) echo '{"type":"challenge","token":"stale"}' ;;
+    *) echo '{"type":"challenge","token":"fresh"}' ;;
   esac
   if IFS= read -r request && [ "$request" = "{\"type\":\"confirm\",\"token\":\"$issued\"}" ]; then
     echo "$issued" > "$root/confirmed"
@@ -94,18 +111,31 @@ case "$*" in
     echo '{"type":"accepted"}'
   fi
   exit 0 ;;
+*"/flops/worker observe")
+  while [ "$1" != "--" ]; do shift; done
+  reply="$root/replies/$2"
+  [ -f "$reply" ] || { echo "ssh: Could not resolve hostname $2" >&2; exit 255; }
+  if [ -e "$reply.mismatch" ]; then
+    echo '{"type":"hello","protocol":1}'
+  else
+    echo '{"type":"hello","protocol":2}'
+    cat "$reply"
+  fi
+  exit 0 ;;
+*"/flops/worker plan")
+  while [ "$1" != "--" ]; do shift; done
+  reply="$root/replies/$2.plan"
+  [ -f "$reply" ] || exit 255
+  echo '{"type":"hello","protocol":2}'
+  IFS= read -r request || exit 1
+  [ "$request" = '{"type":"plan-probe"}' ] || exit 1
+  sed -n '1p' "$reply"
+  IFS= read -r request || exit 0
+  printf '%s\n' "$request" > "$root/plan.request"
+  sed -n '2p' "$reply"
+  exit 0 ;;
 esac
-while [ "$1" != "--" ]; do shift; done
-script="$(cat)"
-reply="$root/replies/$2"
-case "$script" in
-*"flops plan needs root"*) reply="$reply.plan" ;;
-esac
-case "$script" in
-*dry-activate*) printf '%s\n' "$script" > "$root/plan.script" ;;
-esac
-[ -f "$reply" ] || { echo "ssh: Could not resolve hostname $2" >&2; exit 255; }
-cat "$reply"
+exit 1
 "#;
 
 impl Repo {
@@ -218,11 +248,21 @@ impl Repo {
     }
 
     fn reply(&self, host: &str, sections: &[(&str, &str)]) {
-        let text: String = sections
-            .iter()
-            .map(|(name, body)| format!("@flops {name}\n{body}"))
-            .collect();
-        std::fs::write(self.root.join("replies").join(host), text).unwrap();
+        let event = match observation(sections) {
+            Ok(observation) => Event::Observed {
+                observation: Box::new(observation),
+            },
+            Err(error) => Event::Refused { error },
+        };
+        self.worker_reply(host, &event);
+    }
+
+    fn worker_reply(&self, host: &str, event: &Event) {
+        std::fs::write(
+            self.root.join("replies").join(host),
+            format!("{}\n", serde_json::to_string(event).unwrap()),
+        )
+        .unwrap();
     }
 
     fn json(&self, args: &[&str]) -> (i32, Value) {
@@ -519,7 +559,7 @@ fn passing_assertions_leave_machine_errors_to_iets() {
     assert_eq!(code, 2, "{value}");
     assert_eq!(value["error"]["source"], "iets");
     assert_eq!(value["error"]["code"], "throw");
-    assert!(!repo.root.join("plan.script").exists());
+    assert!(!repo.root.join("plan.request").exists());
 }
 
 #[test]
@@ -579,7 +619,7 @@ fn plan_checks_all_observed_assertions_before_copy_or_dry_activation() {
     assert_inventory_error(repo.json(&["plan", "--all", "--to", "gen:2"]));
     assert_eq!(repo.recorded("ssh").lines().count(), 2);
     assert_eq!(repo.recorded("nix"), "");
-    assert!(!repo.root.join("plan.script").exists());
+    assert!(!repo.root.join("plan.request").exists());
 }
 
 #[test]
@@ -600,7 +640,7 @@ fn an_error_inside_a_historical_inventory_keeps_the_iets_code() {
         assert!(value["error"].get("failures").is_none());
     }
     assert_eq!(repo.recorded("nix"), "");
-    assert!(!repo.root.join("plan.script").exists());
+    assert!(!repo.root.join("plan.request").exists());
 }
 
 fn broken(name: &str) -> String {
@@ -987,6 +1027,104 @@ fn nixos(current: &str, source: &str, booted: &str, failed: &str) -> Vec<(&'stat
             "tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n".into(),
         ),
     ]
+}
+
+fn observation(sections: &[(&str, &str)]) -> Result<Observation, Failure> {
+    let get = |key| {
+        sections
+            .iter()
+            .rev()
+            .find(|(name, _)| *name == key)
+            .map_or("", |(_, value)| *value)
+    };
+    let optional = |value: &str| {
+        (!value.trim().is_empty() && value.trim() != "-").then(|| value.trim().to_owned())
+    };
+    let link = |out, source, revision| Link {
+        out: get(out).trim().into(),
+        source: optional(get(source)),
+        revision: optional(get(revision)),
+    };
+    let current = link("current", "current-source", "current-revision");
+    let booted = (!get("booted").trim().is_empty()).then(|| Nixos {
+        booted: link("booted", "booted-source", "booted-revision"),
+        boot_parts: sections
+            .iter()
+            .find(|(key, _)| *key == "boot-parts")
+            .map(|(_, text)| text.lines().map(str::to_owned).collect()),
+    });
+    let failed_units = get("failed")
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            if booted.is_some() {
+                fields.next().map(str::to_owned)
+            } else {
+                let code = fields.nth(1)?.parse::<i32>().ok()?;
+                let job = fields.next()?;
+                (code != 0 && job.starts_with("org.nixos.")).then(|| job.to_owned())
+            }
+        })
+        .collect();
+    let mut listeners = if booted.is_some() {
+        listener::ss(get("listeners"), get("uid").trim().parse().unwrap())
+    } else {
+        listener::lsof(get("listeners"))
+    }
+    .map_err(|detail| Failure::Io {
+        action: "parse sockets".into(),
+        detail,
+    })?;
+    listener::name_interfaces(&mut listeners, get("interfaces"));
+    let profile = get("profile")
+        .trim()
+        .strip_prefix("system-")
+        .and_then(|name| name.strip_suffix("-link"))
+        .and_then(|n| n.parse().ok());
+    let mut generations = get("generations")
+        .lines()
+        .map(|line| {
+            let mut fields = line.split_whitespace();
+            Generation {
+                number: fields.next().unwrap().parse().unwrap(),
+                link: Link {
+                    out: fields.next().unwrap().into(),
+                    source: fields.next().and_then(optional),
+                    revision: fields.next().and_then(optional),
+                },
+            }
+        })
+        .collect::<Vec<_>>();
+    generations.sort_by_key(|generation| generation.number);
+    let mut state = Observation {
+        current,
+        booted,
+        profile,
+        generations,
+        failed_units,
+        listeners,
+        boot_entry: None,
+        trial: TrialStatus::Absent,
+        model: optional(get("current-model")),
+        deriver: optional(get("current-deriver")),
+        verification: None,
+    };
+    if state.model.is_some() {
+        state.verification = Some(
+            verify::check(
+                &state,
+                &state.current.out,
+                &Prediction::default(),
+                &Readings::new(),
+                &Readings::new(),
+            )
+            .map_err(|error| Failure::Io {
+                action: "parse flops/model.json".into(),
+                detail: error.to_string(),
+            })?,
+        );
+    }
+    Ok(state)
 }
 
 fn sections<'a>(list: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
@@ -1532,7 +1670,7 @@ fn diff_from_a_machine_resolves_its_source() {
     let ssh = repo.recorded("ssh");
     assert!(
         ssh.lines().all(|line| line
-            == "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s"),
+            == "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test /run/current-system/flops/worker observe"),
         "{ssh}"
     );
     assert_eq!(repo.recorded("nix"), "");
@@ -1629,16 +1767,21 @@ worker 2 user 5u IPv4 0x0 0t0 UDP 127.0.0.1:43->127.0.0.1:44
 fn nixos_over_ssh(name: &str) -> Repo {
     let repo = Repo::new(name);
     repo.commit(&[("flake.nix", &flake(&[host("here", "nixos")]))]);
-    repo.stub("ssh", "#!/bin/sh\nexec sh -s\n");
-    repo.stub("readlink", &format!("#!/bin/sh\necho {A}\n"));
     repo
 }
 
 #[test]
 fn show_reports_a_failed_socket_query_as_an_error() {
     let repo = nixos_over_ssh("show-socket-error");
-    repo.stub("systemctl", "#!/bin/sh\nexit 0\n");
-    repo.stub("ss", "#!/bin/sh\necho 'permission denied' >&2\nexit 1\n");
+    repo.worker_reply(
+        "root@here.test",
+        &Event::Refused {
+            error: Failure::Command {
+                action: "ss".into(),
+                detail: "permission denied".into(),
+            },
+        },
+    );
     let output = repo.flops(&["show", "here"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
@@ -1651,8 +1794,15 @@ fn show_reports_a_failed_socket_query_as_an_error() {
 #[test]
 fn a_failing_systemctl_is_an_error_not_an_empty_list() {
     let repo = nixos_over_ssh("systemctl");
-    repo.stub("systemctl", "#!/bin/sh\nexit 1\n");
-    repo.stub("ss", "#!/bin/sh\n");
+    repo.worker_reply(
+        "root@here.test",
+        &Event::Refused {
+            error: Failure::Command {
+                action: "systemctl".into(),
+                detail: "exit status 1".into(),
+            },
+        },
+    );
     let (code, value) = repo.json(&["status", "--all"]);
     assert_eq!(code, 2, "{value}");
     let machine = &value["machines"][0];
@@ -1732,11 +1882,40 @@ fn planned(current: &str, out: &str, dry_activate: &str) -> Vec<(&'static str, S
 
 impl Repo {
     fn reply_plan(&self, host: &str, sections: &[(&'static str, String)]) {
-        let text: String = sections
-            .iter()
-            .map(|(name, body)| format!("@flops {name}\n{body}"))
-            .collect();
-        std::fs::write(self.root.join("replies").join(format!("{host}.plan")), text).unwrap();
+        let get = |name| {
+            sections
+                .iter()
+                .find(|(key, _)| *key == name)
+                .unwrap()
+                .1
+                .trim()
+        };
+        let probe = Event::PlanCurrent {
+            current: get("current").into(),
+        };
+        let outcome = if get("dry-activate-status") == "0" {
+            Event::Planned {
+                current: get("current").into(),
+                profile: Some(get("profile").into()),
+                prediction: plan::predict(get("dry-activate")),
+            }
+        } else {
+            Event::Refused {
+                error: Failure::Command {
+                    action: "dry-activate".into(),
+                    detail: get("dry-activate").into(),
+                },
+            }
+        };
+        std::fs::write(
+            self.root.join("replies").join(format!("{host}.plan")),
+            format!(
+                "{}\n{}\n",
+                serde_json::to_string(&probe).unwrap(),
+                serde_json::to_string(&outcome).unwrap()
+            ),
+        )
+        .unwrap();
     }
 
     fn out(&self, rev: &str) -> String {
@@ -1797,24 +1976,19 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
             "evidence": "observed"
         })
     );
-    let script = std::fs::read_to_string(repo.root.join("plan.script")).unwrap();
-    let (realise, dry) = (
-        script.find(&format!("nix-store --realise '{out}'")),
-        script.find(&format!("'{out}/bin/switch-to-configuration' dry-activate")),
+    let request: Value =
+        serde_json::from_str(&std::fs::read_to_string(repo.root.join("plan.request")).unwrap())
+            .unwrap();
+    assert_eq!(
+        request,
+        json!({"type": "plan", "target": out, "current": current})
     );
-    assert!(
-        matches!((realise, dry), (Some(r), Some(d)) if r < d),
-        "{script}"
-    );
-    assert!(!script.contains("gcroots"), "{script}");
-    assert!(!script.contains("--add-root"), "{script}");
     let ssh = repo.recorded("ssh");
     assert_eq!(
         ssh.lines().collect::<Vec<_>>(),
         [
-            "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s",
-            "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s",
-            "-v -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test sh -s",
+            "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test /run/current-system/flops/worker observe",
+            "-v -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test /run/current-system/flops/worker plan",
         ],
         "{ssh}"
     );
@@ -1848,7 +2022,7 @@ fn plan_reads_the_current_model_before_dry_activation() {
     let (code, result) = repo.json(&["plan", "web1"]);
     assert_eq!(code, 2, "{result}");
     assert_eq!(result["error"]["code"], "tool-failed");
-    assert!(!repo.root.join("plan.script").exists());
+    assert!(!repo.root.join("plan.request").exists());
 
     reply.pop();
     reply.push(("current-model", "{}\n".into()));
@@ -1899,7 +2073,7 @@ fn plan_copies_a_target_that_the_local_store_has() {
     let (code, value) = repo.json(&["plan", "web1", "--to", &rev]);
     assert_eq!((code, &value["error"]["code"]), (2, &json!("tool-failed")));
     assert!(
-        !repo.root.join("plan.script").exists(),
+        !repo.root.join("plan.request").exists(),
         "planned after a failed copy"
     );
     assert_eq!(
@@ -1940,7 +2114,7 @@ fn a_current_system_that_changes_while_planning_refuses_the_plan() {
         "{value}"
     );
     assert!(repo.recorded("nix").is_empty());
-    assert!(!repo.root.join("plan.script").exists());
+    assert!(!repo.root.join("plan.request").exists());
 }
 
 #[test]
@@ -2104,7 +2278,7 @@ fn an_ssh_failure_on_the_current_host_never_falls_back_to_local_execution() {
     assert!(
         calls
             .lines()
-            .all(|line| line.ends_with("-- root@web1 sh -s")),
+            .all(|line| line.ends_with("-- root@web1 /run/current-system/flops/worker observe")),
         "{calls}"
     );
 }
@@ -2196,7 +2370,7 @@ fn plan_resolves_the_target_generation_before_running_its_code() {
     let (code, error) = repo.json(&["plan", "web1", "--to", "gen:2"]);
     assert_eq!(code, 2, "{error}");
     assert_eq!(error["error"]["code"], "unresolved");
-    assert!(!repo.root.join("plan.script").exists());
+    assert!(!repo.root.join("plan.request").exists());
 }
 
 #[test]
@@ -2422,43 +2596,46 @@ fn trial(repo: &Repo, rev: &str) -> String {
     out
 }
 
-fn trial_reply(repo: &Repo, reply: &[(&str, String)]) {
-    let field = |name| {
-        reply
-            .iter()
-            .rfind(|(key, _)| *key == name)
-            .map(|(_, value)| value.as_str())
-            .unwrap_or_default()
-    };
-    let model = field("current-model");
-    for (suffix, token, model) in [
-        ("", "fresh", model.to_owned()),
-        ("-token", "stale", model.to_owned()),
-        ("-mismatch", "fresh", model.replace("[22]", "[443]")),
+fn trial_reply(repo: &Repo, reply: &[(&'static str, String)]) {
+    let mut state = observation(&sections(reply)).unwrap();
+    let model = state.model.clone().unwrap_or_default();
+    for (suffix, model) in [
+        ("", model.clone()),
+        ("-mismatch", model.replace("[22]", "[443]")),
         (
             "-unknown",
-            "fresh",
             model.replace(r#""enable":true"#, r#""unmodeled":["custom"]"#),
         ),
     ] {
-        let event = json!({
-            "type": "challenge",
-            "token": token,
-            "observation": {
-                "current": field("current").trim(),
-                "booted": field("booted").trim(),
-                "bootParts": field("boot-parts").lines().collect::<Vec<_>>(),
-                "failedUnits": field("failed").split_whitespace().collect::<Vec<_>>(),
-                "sockets": field("listeners"),
-                "interfaces": field("interfaces"),
-                "model": (!model.is_empty()).then_some(model)
-            }
-        });
-        std::fs::write(
-            repo.root.join(format!("replies/trial{suffix}")),
-            format!("{event}\n"),
+        state.model = (!model.is_empty()).then_some(model);
+        let verdict = verify::check(
+            &state,
+            &state.current.out,
+            &Prediction::default(),
+            &Readings::new(),
+            &Readings::new(),
         )
         .unwrap();
+        repo.worker_reply(&format!("trial{suffix}"), &trial_event(verdict));
+    }
+}
+
+fn trial_event(verification: flops_protocol::Verification) -> Event {
+    if verification.result == Verdict::Match {
+        Event::Waiting {
+            token: "fresh".into(),
+            verification,
+        }
+    } else {
+        Event::End {
+            deploy: "test".into(),
+            result: ResultKind::RolledBack,
+            generation: None,
+            reboot_required: None,
+            reason: Some(Failure::VerificationFailed),
+            errors: Vec::new(),
+            verification: Some(verification),
+        }
     }
 }
 
@@ -2488,7 +2665,7 @@ fn apply_reports_recovery_before_starting_another_trial() {
         });
         repo.stub(
             "ssh",
-            &format!("#!/bin/sh\necho '{{\"type\":\"hello\",\"protocol\":1}}'\necho '{event}'\n"),
+            &format!("#!/bin/sh\necho '{{\"type\":\"hello\",\"protocol\":2}}'\necho '{event}'\n"),
         );
         let (code, value) = repo.json(&["apply", "web1"]);
         assert_eq!(code, 2, "{value}");
@@ -2585,7 +2762,7 @@ fn only_a_fresh_connection_to_the_same_trial_can_confirm() {
             .lines()
             .filter(|l| l.contains("ControlPath=none") && l.ends_with("/run/flops/worker confirm"))
             .count(),
-        7
+        5
     );
 }
 
@@ -2608,6 +2785,9 @@ fn show_judges_open_ports() {
     repo.reply("root@web1.test", &sections(&state));
     let show = String::from_utf8(repo.flops(&["show", "web1"]).stdout).unwrap();
     assert!(show.contains("2 open, 1 local, 1 ok, 2 problems"), "{show}");
+    let (code, status) = repo.json(&["status", "web1"]);
+    assert_eq!(code, 0, "{status}");
+    assert_eq!(status["machines"][0]["verification"]["result"], "mismatch");
 }
 
 #[test]
@@ -2624,13 +2804,20 @@ fn a_trial_requires_evidence_for_each_restart_and_reload() {
         ("second", "success", "old", "unknown"),
         ("second", "success", "new", "match"),
     ] {
-        let readings = json!({
-            "type": "waiting",
-            "token": "fresh",
-            "before": {"a.service": {"invocation": "first"}, "b.service": {"start": "old"}},
-            "after": {"a.service": {"invocation": invocation}, "b.service": {"reload": reload, "start": start}},
-        });
-        std::fs::write(repo.root.join("readings"), format!("{readings}\n")).unwrap();
+        let before = serde_json::from_value(
+            json!({"a.service": {"invocation": "first"}, "b.service": {"start": "old"}}),
+        )
+        .unwrap();
+        let after = serde_json::from_value(json!({"a.service": {"invocation": invocation}, "b.service": {"reload": reload, "start": start}})).unwrap();
+        let mut state = nixos(A, "", A, "");
+        state.push((
+            "current-model",
+            r#"{"firewall":{"enable":true,"tcp":[22]}}"#.into(),
+        ));
+        let state = observation(&sections(&state)).unwrap();
+        let verdict = verify::check(&state, A, &plan::predict(changes), &before, &after).unwrap();
+        let event = serde_json::to_string(&trial_event(verdict)).unwrap();
+        std::fs::write(repo.root.join("readings"), format!("{event}\n")).unwrap();
         let (code, value) = repo.json(&["apply", "web1", "--test"]);
         assert_eq!(code, i32::from(result != "match"), "{value}");
         assert_eq!(
@@ -2732,4 +2919,39 @@ fn apply_refuses_missing_or_incompatible_worker_hello() {
             "{message}"
         );
     }
+}
+
+#[test]
+fn status_reports_a_protocol_mismatch_and_reads_other_machines() {
+    let repo = Repo::new("observe-protocol");
+    repo.commit(&[(
+        "flake.nix",
+        &flake(&[host("old", "nixos"), host("new", "nixos")]),
+    )]);
+    for name in ["old", "new"] {
+        repo.reply(
+            &format!("root@{name}.test"),
+            &sections(&nixos(A, "", A, "")),
+        );
+    }
+    std::fs::write(repo.root.join("replies/root@old.test.mismatch"), "").unwrap();
+    let (code, report) = repo.json(&["status", "--all"]);
+    assert_eq!(code, 2, "{report}");
+    assert_eq!(report["machines"][0]["current"]["value"]["out"], A);
+    let old = &report["machines"][1];
+    assert_eq!(old["error"]["code"], "protocol-mismatch");
+    assert!(
+        old["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("flops that built the running system")
+    );
+    let text = String::from_utf8(repo.flops(&["status", "--all"]).stdout).unwrap();
+    assert_eq!(
+        text.lines()
+            .filter(|line| line.contains("nixos-rebuild switch --target-host"))
+            .count(),
+        1,
+        "{text}"
+    );
 }

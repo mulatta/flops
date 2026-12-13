@@ -156,39 +156,7 @@ pub struct Model {
     pub state_dirs: Vec<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Firewall {
-    #[serde(default)]
-    pub enable: bool,
-    #[serde(flatten)]
-    pub ports: Ports,
-    #[serde(default)]
-    pub interfaces: BTreeMap<String, Ports>,
-    #[serde(default)]
-    pub trusted_interfaces: Vec<String>,
-    #[serde(default)]
-    pub unmodeled: Vec<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Ports {
-    #[serde(default)]
-    pub tcp: Vec<u16>,
-    #[serde(default)]
-    pub udp: Vec<u16>,
-    #[serde(default)]
-    pub tcp_ranges: Vec<Range>,
-    #[serde(default)]
-    pub udp_ranges: Vec<Range>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct Range {
-    pub from: u16,
-    pub to: u16,
-}
+use flops_protocol::Firewall;
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Changes {
