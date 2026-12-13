@@ -205,6 +205,10 @@ dependencies = [
 [[package]]
 name = "flops-worker"
 version = "0.1.0"
+dependencies = [
+ "quint-connect",
+ "serde",
+]
 
 [[package]]
 name = "futures-core"

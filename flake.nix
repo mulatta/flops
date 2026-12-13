@@ -32,6 +32,7 @@
         default = pkgsFor.${system}.callPackage ./nix/package.nix {
           iets = self.inputs.iets.packages.${system}.default;
         };
+        flops-worker = pkgsFor.${system}.callPackage ./nix/worker.nix { };
       });
 
       formatter = eachSystem (system: pkgsFor.${system}.treefmt.withConfig ./nix/treefmt.nix);
@@ -58,6 +59,7 @@
         system:
         {
           package = packages.${system}.default;
+          inherit (packages.${system}) flops-worker;
           devshell-default = devShells.${system}.default;
           formatting = formatter.${system}.check self;
         }

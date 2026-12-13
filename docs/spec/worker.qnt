@@ -48,13 +48,12 @@ module worker {
     not(s.alive) and s.prepareRoots != Set()
   })
 
-  action init = any {
-    machine' = Initial,
-    machine' = {
-      ...Initial, record: { ...NoRecord, format: 2, target: target("one") },
-      trialRoots: Set(target("one"), Original.current),
-    },
+  action unsupportedInit = machine' = {
+    ...Initial, record: { ...NoRecord, format: 2, target: target("one") },
+    trialRoots: Set(target("one"), Original.current),
   }
+
+  action init = any { replayInit, unsupportedInit }
 
   action observe = machine' = machine
 
@@ -360,6 +359,37 @@ module worker {
     (not(machine.sessions.get(id).alive) and machine.sessions.get(id).prepareRoots != Set())
       leadsTo (machine.sessions.get(id).prepareRoots == Set()))
   temporal progress = fairness implies (TrialsEnd and DeadRootsCleared)
+
+  action replayOverlap = {
+    val live = Sessions.filter(id => machine.sessions.get(id).alive)
+    val preparing = live.exists(id => machine.sessions.get(id).phase == Preparing)
+    val trial = live.exists(id => machine.sessions.get(id).phase == Trial)
+    val unrooted = machine.store.exclude(gcRoots)
+    any {
+      all { trial or machine.recovery == Stuck, reboot },
+      recover, recoverFailed,
+      {
+        nondet path = unrooted.oneOf()
+        all { trial or (preparing and unrooted.size() > 1), gc(path) }
+      },
+      {
+        nondet id = Sessions.oneOf()
+        val phase = machine.sessions.get(id).phase
+        any {
+          sessionStart(id),
+          all { live == Sessions or hasRecord, realise(id) },
+          prepared(id), go(id), activate(id),
+          all { phase.in(Set(Preparing, Ready, Trial)), crash(id) },
+          {
+            nondet verdict = Set(Passed, Failed).oneOf()
+            verifyTrial(id, verdict)
+          },
+          confirm(id, { fresh: true, token: "current" }), commit(id),
+          all { machine.verdict == Failed, timeout(id) },
+        }
+      },
+    }
+  }
 }
 
 module fleet {
