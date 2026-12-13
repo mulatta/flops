@@ -11,6 +11,7 @@ in
 pkgs.runCommand "build-${machine.config.nixpkgs.hostPlatform.system}"
   { nativeBuildInputs = [ pkgs.jq ]; }
   ''
+    test -x ${toplevel}/flops/worker
     test "$(readlink ${toplevel}/flops/source)" = ${source}
     cmp ${model} ${toplevel}/flops/model.json
     diff -u <(jq -S . ${expected}) <(jq -S . ${toplevel}/flops/inputs.json)
