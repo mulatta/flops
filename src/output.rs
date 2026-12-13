@@ -427,6 +427,8 @@ pub struct PlanResult {
 #[derive(Serialize)]
 pub struct NamedMachine {
     pub name: String,
+    #[serde(rename = "buildHost")]
+    pub build_host: String,
     #[serde(flatten)]
     pub machine: Machine,
 }
@@ -476,7 +478,7 @@ impl Report {
             Report::Version => return format!("flops {}\n", env!("CARGO_PKG_VERSION")),
             Report::Machines(list) => {
                 let mut table = Table::new(
-                    &["name", "class", "system", "tags", "targetHost"]
+                    &["name", "class", "system", "tags", "targetHost", "buildHost"]
                         .map(|name| (name, Some(Computed))),
                 );
                 for entry in &list.machines {
@@ -491,6 +493,7 @@ impl Report {
                         machine.config.system.clone().unwrap_or_default(),
                         machine.config.tags.join(", "),
                         machine.target_host.clone(),
+                        entry.build_host.clone(),
                     ]);
                 }
                 table
@@ -1033,6 +1036,7 @@ mod tests {
                 class,
             },
             target_host: "root@web1".into(),
+            build_host: None,
         }
     }
 

@@ -86,6 +86,13 @@ in
                 example = "root@web1.example";
                 description = "SSH destination for this machine, even when it runs the CLI.";
               };
+              buildHost = mkOption {
+                type = types.str;
+                default = config.targetHost;
+                defaultText = lib.literalExpression "config.targetHost";
+                example = "root@builder.example";
+                description = "SSH destination on which to build derivations the target cannot substitute.";
+              };
               tags = mkOption {
                 type = types.listOf types.str;
                 default = [ ];

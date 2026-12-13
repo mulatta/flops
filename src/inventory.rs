@@ -19,6 +19,14 @@ pub struct Machine {
     pub config: Configuration,
     #[serde(deserialize_with = "target_host")]
     pub target_host: String,
+    #[serde(default, skip_serializing)]
+    pub build_host: Option<String>,
+}
+
+impl Machine {
+    pub fn build_host(&self) -> &str {
+        self.build_host.as_deref().unwrap_or(&self.target_host)
+    }
 }
 
 fn target_host<'de, D: serde::Deserializer<'de>>(data: D) -> Result<String, D::Error> {

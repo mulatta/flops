@@ -7,7 +7,8 @@
       "external": true,
       "system": "x86_64-linux",
       "tags": ["server"],
-      "targetHost": "root@ext.example"
+      "targetHost": "root@ext.example",
+      "buildHost": "root@ext.example"
     },
     "laptop": {
       "attrPath": ["darwinConfigurations", "laptop"],
@@ -15,7 +16,8 @@
       "external": false,
       "system": "aarch64-darwin",
       "tags": [],
-      "targetHost": "root@laptop"
+      "targetHost": "root@laptop",
+      "buildHost": "root@laptop"
     },
     "web1": {
       "attrPath": ["nixosConfigurations", "web1"],
@@ -23,7 +25,8 @@
       "external": false,
       "system": "x86_64-linux",
       "tags": ["server"],
-      "targetHost": "root@web1.example"
+      "targetHost": "root@web1.example",
+      "buildHost": "root@web1.example"
     }
   },
   "tags": {

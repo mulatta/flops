@@ -548,6 +548,7 @@ in
     assert custom.flops.data.assertions == [ ];
     assert machines.web1 == fixture.flops.data.machines.web1;
     assert machines.laptop.targetHost == "root@laptop.test";
+    assert machines.laptop.buildHost == "root@laptop.test";
     assert
       machines.broken == linux
       // {
@@ -558,6 +559,7 @@ in
         external = false;
         tags = [ ];
         targetHost = "root@broken.test";
+        buildHost = "root@broken.test";
       };
     assert seen.machine == "web1";
     assert seen.machines == machines;

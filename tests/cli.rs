@@ -2205,7 +2205,7 @@ fn machines_lists_the_inventory_without_contacting_hosts() {
     assert_eq!(code, 0, "{value}");
     assert_eq!(
         value,
-        json!({"machines": [{"name":"web1", "class":"nixos", "system":"x86_64-linux", "tags":["server"], "targetHost":"root@web1.test"}]})
+        json!({"machines": [{"name":"web1", "class":"nixos", "system":"x86_64-linux", "tags":["server"], "targetHost":"root@web1.test", "buildHost":"root@web1.test"}]})
     );
     let text = String::from_utf8(repo.flops(&["machines"]).stdout).unwrap();
     assert!(
@@ -2214,7 +2214,7 @@ fn machines_lists_the_inventory_without_contacting_hosts() {
     );
     assert_eq!(
         cells(text.lines().nth(1).unwrap()),
-        ["name", "class", "system", "tags", "targetHost"]
+        ["name", "class", "system", "tags", "targetHost", "buildHost"]
     );
     assert_eq!(text.lines().count(), 5);
     assert!(text.lines().nth(3).unwrap().contains("root@web1.test"));

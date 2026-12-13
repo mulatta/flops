@@ -50,7 +50,11 @@ fn main() -> ExitCode {
                 machines: inventory
                     .machines
                     .into_iter()
-                    .map(|(name, machine)| output::NamedMachine { name, machine })
+                    .map(|(name, machine)| output::NamedMachine {
+                        name,
+                        build_host: machine.build_host().into(),
+                        machine,
+                    })
                     .collect(),
             }))
         }),

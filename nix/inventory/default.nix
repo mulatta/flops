@@ -42,6 +42,7 @@ let
       external
       attrPath
       targetHost
+      buildHost
       ;
   }) inventory.machines;
 
