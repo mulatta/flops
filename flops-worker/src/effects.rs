@@ -1,0 +1,947 @@
+use std::{
+    fs::{self, DirBuilder, File, OpenOptions, TryLockError},
+    io::{self, Read, Write},
+    os::unix::fs::{DirBuilderExt, symlink},
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    time::{Duration, Instant},
+};
+
+use flops_protocol::{
+    Bindings, Event, Failure, Mode, Prediction, Readings, ResultKind, TrialObservation, Unit,
+};
+use flops_worker::{
+    Confirmation, Effect, Event as Input, Machine, Paths, RECORD_FORMAT, Refusal, RootOwner,
+    Session, SessionId, StorePath, TrialRecord, Verification, step,
+};
+use serde::{Deserialize, Serialize};
+
+const STATE: &str = "/var/lib/flops";
+const RUN: &str = "/run/flops";
+const PENDING: &str = "/var/lib/flops/pending";
+const TRIAL_ROOTS: &str = "/var/lib/flops/roots";
+const SESSIONS: &str = "/run/flops/sessions";
+const LOCK: &str = "/run/flops/lock";
+const PROFILE: &str = "/nix/var/nix/profiles/system";
+const BOOT: &str = "/var/lib/flops/boot";
+const CURRENT: &str = "/run/current-system";
+const BOOTED: &str = "/run/booted-system";
+const TOKEN: &str = "/run/flops/token";
+const REPLY: &str = "/run/flops/confirmation";
+const CONFIRM_LOCK: &str = "/run/flops/confirm.lock";
+const WORKER_LINK: &str = "/run/flops/worker";
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct Record {
+    trial: TrialRecord,
+    id: String,
+    generation: Option<u32>,
+    boot: String,
+    phase: RecordPhase,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "phase", rename_all = "kebab-case")]
+enum RecordPhase {
+    PreparingRoots,
+    Trial,
+    Installing { newest: u32 },
+}
+
+pub struct Driver {
+    machine_lock: Option<File>,
+    session_lock: Option<File>,
+    id: Option<SessionId>,
+    machine: Option<Machine>,
+    record: Option<Record>,
+    request: Option<Deployment>,
+    reboot_required: bool,
+}
+
+struct Deployment {
+    bound: Bindings,
+    mode: Mode,
+    generation: Option<u32>,
+}
+
+pub fn io_error(action: &str, error: impl ToString) -> Failure {
+    Failure::Io {
+        action: action.into(),
+        detail: error.to_string(),
+    }
+}
+
+fn io<T>(action: &str, result: io::Result<T>) -> Result<T, Failure> {
+    result.map_err(|e| io_error(action, e))
+}
+
+fn missing<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn remove(path: impl AsRef<Path>) -> Result<(), Failure> {
+    io("remove a state file", missing(fs::remove_file(path))).map(drop)
+}
+
+fn remove_dir(path: impl AsRef<Path>) -> Result<(), Failure> {
+    io("remove a root directory", missing(fs::remove_dir_all(path))).map(drop)
+}
+
+fn text(path: impl AsRef<Path>) -> Result<String, Failure> {
+    io("resolve a system path", fs::canonicalize(path)).map(|p| p.to_string_lossy().into_owned())
+}
+
+fn read_link(path: &str) -> Result<Option<String>, Failure> {
+    io("read a system link", missing(fs::read_link(path)))
+        .map(|link| link.map(|p| p.to_string_lossy().into_owned()))
+}
+
+fn lock_file(path: impl AsRef<Path>) -> Result<File, Failure> {
+    io(
+        "open a lock",
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path),
+    )
+}
+
+fn try_lock(file: &File) -> Result<bool, Failure> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(e)) => Err(io_error("lock a file", e)),
+    }
+}
+
+fn lock(path: impl AsRef<Path>) -> Result<File, Failure> {
+    let file = lock_file(path)?;
+    io("lock a file", file.lock())?;
+    Ok(file)
+}
+
+fn random() -> Result<String, Failure> {
+    let mut bytes = [0; 32];
+    io(
+        "generate a trial identifier",
+        File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)),
+    )?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn atomic_write(path: &str, bytes: &[u8]) -> Result<(), Failure> {
+    let temporary = format!("{path}.new");
+    let mut file = io("create a state file", File::create(&temporary))?;
+    io("write a state file", file.write_all(bytes))?;
+    io("sync a state file", file.sync_all())?;
+    io("publish a state file", fs::rename(temporary, path))?;
+    sync_dir(Path::new(path).parent().unwrap())
+}
+
+fn sync_dir(path: &Path) -> Result<(), Failure> {
+    io(
+        "sync a state directory",
+        File::open(path).and_then(|file| file.sync_all()),
+    )
+}
+
+fn save(record: &Record) -> Result<(), Failure> {
+    let bytes = serde_json::to_vec(record).map_err(|e| io_error("encode the trial record", e))?;
+    atomic_write(PENDING, &bytes)
+}
+
+fn read_record() -> Result<Option<Record>, Failure> {
+    #[derive(Deserialize)]
+    struct Envelope {
+        trial: Format,
+    }
+    #[derive(Deserialize)]
+    struct Format {
+        format: u32,
+    }
+
+    let Some(bytes) = io("read the trial record", missing(fs::read(PENDING)))? else {
+        return Ok(None);
+    };
+    let envelope: Envelope =
+        serde_json::from_slice(&bytes).map_err(|_| Failure::UnknownRecordFormat)?;
+    if envelope.trial.format != RECORD_FORMAT {
+        return Err(Failure::UnknownRecordFormat);
+    }
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|e| io_error("decode the trial record", e))
+}
+
+fn output(action: &str, command: &mut Command, success: &[i32]) -> Result<Output, Failure> {
+    let result = io(action, command.stdin(Stdio::null()).output())?;
+    if result
+        .status
+        .code()
+        .is_some_and(|code| success.contains(&code))
+    {
+        return Ok(result);
+    }
+    let err = String::from_utf8_lossy(&result.stderr);
+    let out = String::from_utf8_lossy(&result.stdout);
+    let detail = [err.trim(), out.trim()]
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    Err(Failure::Command {
+        action: action.into(),
+        detail: format!("{}: {}", result.status, detail.trim()),
+    })
+}
+
+fn switch(path: &StorePath, mode: &str) -> Result<bool, Failure> {
+    output(
+        if mode == "boot" {
+            "install the boot entry"
+        } else {
+            "activate the system"
+        },
+        Command::new(format!("{}/bin/switch-to-configuration", path.as_str())).arg(mode),
+        &[0, 100],
+    )
+    .map(|out| out.status.code() == Some(100))
+}
+
+fn nix_env(args: &[&str]) -> Result<(), Failure> {
+    output(
+        "update the system profile",
+        Command::new("nix-env").args(["-p", PROFILE]).args(args),
+        &[0],
+    )
+    .map(drop)
+}
+
+fn parse_generation(link: &str) -> Option<u32> {
+    Path::new(link)
+        .file_name()?
+        .to_str()?
+        .strip_prefix("system-")?
+        .strip_suffix("-link")?
+        .parse()
+        .ok()
+}
+
+fn generation() -> Result<Option<u32>, Failure> {
+    Ok(read_link(PROFILE)?.as_deref().and_then(parse_generation))
+}
+
+fn generations() -> Result<Vec<u32>, Failure> {
+    let mut numbers = Vec::new();
+    for entry in io(
+        "list system generations",
+        fs::read_dir(Path::new(PROFILE).parent().unwrap()),
+    )? {
+        let entry = io("list a system generation", entry)?;
+        if let Some(number) = parse_generation(&entry.file_name().to_string_lossy())
+            && io("inspect a system generation", entry.file_type())?.is_symlink()
+        {
+            numbers.push(number);
+        }
+    }
+    Ok(numbers)
+}
+
+fn profile() -> Result<Option<String>, Failure> {
+    io(
+        "resolve the system profile",
+        missing(fs::canonicalize(PROFILE)),
+    )
+    .map(|p| p.map(|p| p.to_string_lossy().into_owned()))
+}
+
+fn paths() -> Result<Paths, Failure> {
+    let current = text(CURRENT)?;
+    Ok(Paths {
+        booted: text(BOOTED)?.into(),
+        profile: profile()?.unwrap_or_else(|| current.clone()).into(),
+        current: current.into(),
+    })
+}
+
+fn boot() -> Result<String, Failure> {
+    read_link(BOOT)?.ok_or_else(|| io_error("read the boot entry", "the boot record is missing"))
+}
+
+fn roots(owner: &RootOwner) -> PathBuf {
+    match owner {
+        RootOwner::Prepare(id) => Path::new(SESSIONS).join(id.as_str()).join("roots"),
+        RootOwner::Trial => TRIAL_ROOTS.into(),
+    }
+}
+
+fn realise(path: &StorePath, root: &Path) -> Result<(), Failure> {
+    output(
+        "realise and root the system",
+        Command::new("nix-store")
+            .arg("--realise")
+            .arg(path.as_str())
+            .arg("--add-root")
+            .arg(root)
+            .arg("--indirect"),
+        &[0],
+    )
+    .map(drop)
+}
+
+fn initialize() -> Result<(), Failure> {
+    for path in [STATE, RUN, SESSIONS] {
+        io(
+            "create a state directory",
+            DirBuilder::new().recursive(true).mode(0o700).create(path),
+        )?;
+    }
+    Ok(())
+}
+
+fn register(id: &SessionId) -> Result<File, Failure> {
+    let _registry = lock(Path::new(RUN).join("sessions.lock"))?;
+    for entry in io("list worker sessions", fs::read_dir(SESSIONS))? {
+        let entry = io("read a session entry", entry)?;
+        let session = lock_file(entry.path().join("lock"))?;
+        if try_lock(&session)? {
+            remove_dir(entry.path())?;
+        }
+    }
+    let directory = Path::new(SESSIONS).join(id.as_str());
+    io("create the worker session", fs::create_dir(&directory))?;
+    lock(directory.join("lock"))
+}
+
+fn valid_store_path(path: &str) -> bool {
+    let Some(name) = path.strip_prefix("/nix/store/") else {
+        return false;
+    };
+    let Some((hash, name)) = name.split_once('-') else {
+        return false;
+    };
+    hash.len() == 32
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+-._?=".contains(&b))
+}
+
+fn executable() -> Result<PathBuf, Failure> {
+    io("locate the running worker", std::env::current_exe())
+}
+
+pub fn launch() -> Result<(), Failure> {
+    let id = random()?;
+    let status = io(
+        "run the transient deployment unit",
+        Command::new("systemd-run")
+            .args([
+                "--quiet",
+                "--collect",
+                "--pipe",
+                "--wait",
+                "--service-type=exec",
+                "--setenv=PATH=/run/current-system/sw/bin",
+            ])
+            .arg(format!("--unit=flops-session-{id}"))
+            .arg(executable()?)
+            .arg("--session-child")
+            .status(),
+    )?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Failure::Command {
+            action: "run the transient deployment unit".into(),
+            detail: status.to_string(),
+        })
+    }
+}
+
+fn start_recovery(id: &SessionId) -> Result<(), Failure> {
+    output(
+        "start recovery",
+        Command::new("systemd-run")
+            .args([
+                "--quiet",
+                "--collect",
+                "--service-type=exec",
+                "--setenv=PATH=/run/current-system/sw/bin",
+            ])
+            .arg(format!("--unit=flops-recover-{}", id.as_str()))
+            .arg(executable()?)
+            .arg("recover"),
+        &[0],
+    )
+    .map(drop)
+}
+
+fn clear_token() -> Result<(), Failure> {
+    let _guard = lock(CONFIRM_LOCK)?;
+    remove(TOKEN)?;
+    remove(REPLY)?;
+    remove(WORKER_LINK)
+}
+
+pub fn read_token() -> Option<String> {
+    fs::read_to_string(TOKEN)
+        .ok()
+        .map(|token| token.trim_end().to_owned())
+}
+
+pub fn confirm(token: &str) -> Result<(), Failure> {
+    let _guard = lock(CONFIRM_LOCK)?;
+    if read_token().as_deref() != Some(token) {
+        return Err(Failure::InvalidConfirmation);
+    }
+    atomic_write(REPLY, token.as_bytes())
+}
+
+fn verification_output(program: &str, args: &[&str]) -> Result<String, Failure> {
+    output(
+        "read trial verification data",
+        Command::new(program).args(args),
+        &[0],
+    )
+    .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub fn observation() -> Result<TrialObservation, Failure> {
+    let current = text(CURRENT)?;
+    let booted = text(BOOTED)?;
+    let mut boot_parts = Vec::new();
+    for part in ["kernel", "initrd", "kernel-modules"] {
+        if read_link(&format!("{current}/{part}"))? != read_link(&format!("{booted}/{part}"))? {
+            boot_parts.push(part.into());
+        }
+    }
+    let failed_units = verification_output("systemctl", &["--failed", "--no-legend", "--plain"])?
+        .lines()
+        .filter_map(|line| line.split_whitespace().next().map(str::to_owned))
+        .collect();
+    let sockets = verification_output("ss", &["-tulnpH"])?;
+    let interfaces = verification_output("ip", &["-o", "address", "show"])?
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let interface = fields.nth(1)?;
+            let family = fields.next()?;
+            let address = fields.next()?;
+            matches!(family, "inet" | "inet6").then(|| format!("{interface} {address}"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let model = io(
+        "read the firewall model",
+        missing(fs::read_to_string(format!("{current}/flops/model.json"))),
+    )?;
+    Ok(TrialObservation {
+        current,
+        booted,
+        boot_parts,
+        failed_units,
+        sockets,
+        interfaces,
+        model,
+    })
+}
+
+fn readings(predict: &Prediction) -> Readings {
+    predict
+        .restart
+        .iter()
+        .chain(&predict.reload)
+        .filter_map(|unit| {
+            let result = output(
+                "read a unit",
+                Command::new("systemctl").args([
+                    "show",
+                    "--full",
+                    "-p",
+                    "InvocationID,ReloadResult,ExecReload",
+                    "--",
+                    unit,
+                ]),
+                &[0],
+            )
+            .ok()?;
+            let text = String::from_utf8_lossy(&result.stdout);
+            let field = |name: &str| {
+                text.lines()
+                    .filter_map(|line| line.split_once('='))
+                    .find_map(|(key, value)| (key == name && !value.is_empty()).then_some(value))
+            };
+            Some((
+                unit.clone(),
+                Unit {
+                    invocation: field("InvocationID").map(str::to_owned),
+                    reload: field("ReloadResult").map(str::to_owned),
+                    start: field("ExecReload")
+                        .and_then(|field| field.split_once("start_time=["))
+                        .and_then(|(_, end)| end.split_once(']'))
+                        .and_then(|(stamp, _)| {
+                            (!stamp.is_empty() && stamp != "n/a").then(|| stamp.to_owned())
+                        }),
+                },
+            ))
+        })
+        .collect()
+}
+
+impl Driver {
+    pub fn new() -> Self {
+        Self {
+            machine_lock: None,
+            session_lock: None,
+            id: None,
+            machine: None,
+            record: None,
+            request: None,
+            reboot_required: false,
+        }
+    }
+
+    fn acquire(&mut self, wait: bool) -> Result<(), Failure> {
+        self.machine_lock = Some(if wait {
+            lock(LOCK)?
+        } else {
+            let file = lock_file(LOCK)?;
+            if !try_lock(&file)? {
+                return Err(Failure::Locked);
+            }
+            file
+        });
+        Ok(())
+    }
+
+    pub fn preflight(&mut self) -> Result<Option<Event>, Failure> {
+        initialize()?;
+        self.acquire(false)?;
+        let event = self.recover_locked()?;
+        self.machine_lock.take();
+        Ok(event)
+    }
+
+    pub fn recover(&mut self) -> Result<Option<Event>, Failure> {
+        initialize()?;
+        self.acquire(true)?;
+        self.recover_locked()
+    }
+
+    fn recover_locked(&mut self) -> Result<Option<Event>, Failure> {
+        clear_token()?;
+        self.record = read_record()?;
+        if self.record.is_none() {
+            remove_dir(TRIAL_ROOTS)?;
+            return Ok(None);
+        }
+        self.restore(Failure::Interrupted).map(Some)
+    }
+
+    pub fn prepare(
+        &mut self,
+        bound: Bindings,
+        mode: Mode,
+        generation: Option<u32>,
+    ) -> Result<(), Failure> {
+        if !valid_store_path(&bound.target) {
+            return Err(Failure::InvalidRequest);
+        }
+        let id = SessionId::from(random()?);
+        self.session_lock = Some(register(&id)?);
+        self.id = Some(id.clone());
+        let target = StorePath::from(bound.target.clone());
+        self.request = Some(Deployment {
+            bound,
+            mode,
+            generation,
+        });
+        self.machine = Some(Machine::new(paths()?, [(id.clone(), Session::new(target))]));
+        self.advance(Input::SessionStart(id.clone()))?;
+        self.advance(Input::Realise(id.clone()))?;
+        self.advance(Input::Prepared(id))?;
+        self.check_bindings()
+    }
+
+    fn check_bindings(&mut self) -> Result<(), Failure> {
+        let request = self.request.as_ref().unwrap();
+        let current = paths()?;
+        if current.current.as_str() != request.bound.current || profile()? != request.bound.profile
+        {
+            return Err(Failure::BindingChanged);
+        }
+        self.machine.as_mut().unwrap().paths = current;
+        if let Some(number) = request.generation {
+            let link = format!("{PROFILE}-{number}-link");
+            if text(link)? != request.bound.target {
+                return Err(Failure::BindingChanged);
+            }
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, input: Input) -> Result<(), Failure> {
+        let (next, effects) = step(self.machine.as_ref().unwrap(), input).map_err(transition)?;
+        for effect in effects {
+            self.perform(effect, next.recovery == flops_worker::Recovery::Recovering)?;
+        }
+        self.machine = Some(next);
+        Ok(())
+    }
+
+    fn perform(&mut self, effect: Effect, keep_lock: bool) -> Result<(), Failure> {
+        match effect {
+            Effect::AcquireLock(_) => {
+                self.acquire(false)?;
+                if read_record()?.is_some() {
+                    return Err(transition(Refusal::TrialPending));
+                }
+                Ok(())
+            }
+            Effect::ReleaseLock => {
+                if !keep_lock {
+                    self.machine_lock.take();
+                }
+                Ok(())
+            }
+            Effect::ReportReady(_) => Ok(()),
+            Effect::RealiseRooted { id, target } => {
+                let dir = roots(&RootOwner::Prepare(id));
+                io("create a prepare root directory", fs::create_dir(&dir))?;
+                realise(&target, &dir.join("system"))
+            }
+            Effect::TakeRoots { owner, mut paths } => {
+                let directory = roots(&owner);
+                remove_dir(&directory)?;
+                io(
+                    "create the trial root directory",
+                    fs::create_dir(&directory),
+                )?;
+                let record = self.record.as_mut().unwrap();
+                paths.insert(record.boot.clone().into());
+                for (index, path) in paths.iter().enumerate() {
+                    realise(path, &directory.join(index.to_string()))?;
+                }
+                sync_dir(&directory)?;
+                record.phase = RecordPhase::Trial;
+                save(record)
+            }
+            Effect::WriteRecord(trial) => {
+                let record = Record {
+                    trial,
+                    id: self.id.as_ref().unwrap().as_str().to_owned(),
+                    generation: generation()?,
+                    boot: boot()?,
+                    phase: RecordPhase::PreparingRoots,
+                };
+                save(&record)?;
+                self.record = Some(record);
+                Ok(())
+            }
+            Effect::Switch(target) => {
+                self.reboot_required |= switch(&target, "test")?;
+                Ok(())
+            }
+            Effect::PublishToken(token) => {
+                let _guard = lock(CONFIRM_LOCK)?;
+                remove(REPLY)?;
+                remove(WORKER_LINK)?;
+                io(
+                    "publish the trial worker",
+                    symlink(executable()?, WORKER_LINK),
+                )?;
+                atomic_write(TOKEN, format!("{token}\n").as_bytes())
+            }
+            Effect::SetProfile(target) => self.commit(&target),
+            Effect::RemoveRecord => {
+                remove(PENDING)?;
+                sync_dir(Path::new(STATE))?;
+                self.record.take();
+                Ok(())
+            }
+            Effect::DropRoots(owner) => remove_dir(roots(&owner)),
+            Effect::ClearToken => clear_token(),
+            Effect::DryActivate(_) => Err(Failure::InvalidRequest),
+        }
+    }
+
+    fn commit(&mut self, target: &StorePath) -> Result<(), Failure> {
+        let deployment = self.request.as_ref().unwrap();
+        if deployment.mode == Mode::Test {
+            return Ok(());
+        }
+        let record = self.record.as_mut().unwrap();
+        let newest = generations()?.into_iter().max().unwrap_or(0);
+        record.phase = RecordPhase::Installing { newest };
+        save(record)?;
+        if let Some(number) = deployment.generation {
+            nix_env(&["--switch-generation", &number.to_string()])?;
+        } else {
+            nix_env(&["--set", target.as_str()])?;
+        }
+        self.reboot_required |= switch(target, "boot")?;
+        if profile()?.as_deref() != Some(target.as_str())
+            || boot()? != target.as_str()
+            || text(CURRENT)? != target.as_str()
+        {
+            return Err(Failure::BindingChanged);
+        }
+        Ok(())
+    }
+
+    pub fn trial(
+        &mut self,
+        timeout: u32,
+        predict: &Prediction,
+        report: impl FnOnce(Event) -> Result<(), Failure>,
+    ) -> Result<Event, Failure> {
+        self.check_bindings()?;
+        let id = self.id.clone().unwrap();
+        start_recovery(&id)?;
+        let result = self.run_trial(&id, timeout, predict, report);
+        match result {
+            Ok(()) => Ok(Event::End {
+                deploy: id.as_str().to_owned(),
+                result: ResultKind::Confirmed,
+                generation: generation()?,
+                reboot_required: Some(self.reboot_required),
+                reason: None,
+                errors: Vec::new(),
+            }),
+            Err(reason) if self.record.is_some() => self.restore(reason),
+            Err(reason) => Err(reason),
+        }
+    }
+
+    fn run_trial(
+        &mut self,
+        id: &SessionId,
+        timeout: u32,
+        predict: &Prediction,
+        report: impl FnOnce(Event) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        self.advance(Input::Go(id.clone()))?;
+        let before = readings(predict);
+        let token = random()?;
+        let target_present = self
+            .record
+            .as_ref()
+            .is_some_and(|record| Path::new(record.trial.target.as_str()).exists());
+        self.advance(Input::Activate {
+            id: id.clone(),
+            token: token.clone(),
+            target_present,
+        })?;
+        let deadline = Instant::now() + Duration::from_secs(timeout.into());
+        let after = readings(predict);
+        report(Event::Waiting {
+            token: token.clone(),
+            before,
+            after,
+        })?;
+        loop {
+            if Instant::now() >= deadline {
+                self.advance(Input::Timeout(id.clone()))?;
+                return Err(Failure::Timeout);
+            }
+            if fs::read_to_string(REPLY).as_deref().ok() == Some(&token) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let record = self.record.as_ref().unwrap();
+        let expected_profile = record
+            .generation
+            .map(|_| record.trial.previous.profile.as_str());
+        if text(CURRENT)? != record.trial.target.as_str()
+            || profile()?.as_deref() != expected_profile
+            || boot()? != record.boot
+            || generation()? != record.generation
+            || text(BOOTED)? != record.trial.previous.booted.as_str()
+        {
+            return Err(Failure::BindingChanged);
+        }
+        self.advance(Input::VerifyTrial {
+            id: id.clone(),
+            verdict: Verification::Passed,
+        })?;
+        self.advance(Input::Confirm {
+            id: id.clone(),
+            request: Confirmation { fresh: true, token },
+        })?;
+        self.advance(Input::Commit(id.clone()))
+    }
+
+    fn restore(&mut self, reason: Failure) -> Result<Event, Failure> {
+        let record = self.record.clone().unwrap();
+        let mut model = Machine::new(record.trial.previous.clone(), []);
+        model.record = Some(record.trial.clone());
+        let (_, effects) = step(&model, Input::Recover).map_err(transition)?;
+        let mut errors = Vec::new();
+        let restored = match record.phase {
+            RecordPhase::PreparingRoots => Ok(()),
+            _ => wait_for_switch().and_then(|()| {
+                errors.extend(
+                    [
+                        restore_profile(&record, &effects),
+                        restore_boot(&record),
+                        restore_current(&effects),
+                    ]
+                    .into_iter()
+                    .filter_map(Result::err),
+                );
+                check_restored(&record)
+            }),
+        };
+        let cleared = clear_token();
+        let restored = restored.and(cleared);
+        let mut complete = restored.is_ok();
+        errors.extend(restored.err());
+        if complete {
+            for effect in effects {
+                if matches!(effect, Effect::RemoveRecord | Effect::DropRoots(_))
+                    && let Err(error) = self.perform(effect, true)
+                {
+                    errors.push(error);
+                    complete = false;
+                    break;
+                }
+            }
+        }
+        let result = if complete {
+            ResultKind::RolledBack
+        } else {
+            step(&model, Input::RecoverFailed).map_err(transition)?;
+            ResultKind::Failed
+        };
+        Ok(Event::End {
+            deploy: record.id,
+            result,
+            generation: generation()?,
+            reboot_required: None,
+            reason: Some(reason),
+            errors,
+        })
+    }
+}
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        if let Some(id) = &self.id
+            && let Ok(_registry) = lock(Path::new(RUN).join("sessions.lock"))
+        {
+            let _ = remove_dir(Path::new(SESSIONS).join(id.as_str()));
+        }
+    }
+}
+
+fn restore_profile(record: &Record, effects: &[Effect]) -> Result<(), Failure> {
+    let target = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::SetProfile(target) => Some(target.as_str()),
+            _ => None,
+        })
+        .unwrap();
+    if generation()? != record.generation {
+        if let Some(number) = record.generation {
+            nix_env(&["--switch-generation", &number.to_string()])?;
+        } else {
+            remove(PROFILE)?;
+        }
+    }
+    if profile()?.as_deref() != record.generation.map(|_| target) {
+        return Err(Failure::RecoveryIncomplete);
+    }
+    if let RecordPhase::Installing { newest } = record.phase {
+        let newer: Vec<_> = generations()?
+            .into_iter()
+            .filter(|n| *n > newest)
+            .map(|n| n.to_string())
+            .collect();
+        if !newer.is_empty() {
+            let args: Vec<_> = std::iter::once("--delete-generations")
+                .chain(newer.iter().map(String::as_str))
+                .collect();
+            nix_env(&args)?;
+        }
+    }
+    Ok(())
+}
+
+fn restore_boot(record: &Record) -> Result<(), Failure> {
+    if boot()? != record.boot || matches!(record.phase, RecordPhase::Installing { .. }) {
+        switch(&record.boot.clone().into(), "boot")?;
+    }
+    Ok(())
+}
+
+fn restore_current(effects: &[Effect]) -> Result<(), Failure> {
+    let target = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Switch(target) => Some(target),
+            _ => None,
+        })
+        .unwrap();
+    if text(CURRENT)? != target.as_str() {
+        switch(target, "test")?;
+    }
+    Ok(())
+}
+
+fn check_restored(record: &Record) -> Result<(), Failure> {
+    if text(CURRENT)? != record.trial.previous.current.as_str()
+        || boot()? != record.boot
+        || generation()? != record.generation
+        || profile()?.as_deref()
+            != record
+                .generation
+                .map(|_| record.trial.previous.profile.as_str())
+    {
+        return Err(Failure::RecoveryIncomplete);
+    }
+    if let RecordPhase::Installing { newest } = record.phase
+        && generations()?.into_iter().max().unwrap_or(0) != newest
+    {
+        return Err(Failure::RecoveryIncomplete);
+    }
+    Ok(())
+}
+
+fn wait_for_switch() -> Result<(), Failure> {
+    let path = "/run/nixos/switch-to-configuration.lock";
+    let Some(file) = io(
+        "open the NixOS switch lock",
+        missing(OpenOptions::new().write(true).open(path)),
+    )?
+    else {
+        return Ok(());
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if try_lock(&file)? {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(Failure::Command {
+                action: "wait for the NixOS switch lock".into(),
+                detail: "timed out after 10 seconds".into(),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn transition(error: Refusal) -> Failure {
+    Failure::Transition { error }
+}

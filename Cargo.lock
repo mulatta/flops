@@ -213,8 +213,10 @@ dependencies = [
 name = "flops-worker"
 version = "0.1.0"
 dependencies = [
+ "flops-protocol",
  "quint-connect",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

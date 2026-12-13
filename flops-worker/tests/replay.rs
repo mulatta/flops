@@ -384,6 +384,11 @@ fn trial_effects_keep_paths_rooted_until_profile_update() -> Result {
     assert_eq!(
         effects,
         [
+            Effect::WriteRecord(TrialRecord {
+                format: 1,
+                target: target.clone(),
+                previous: original()
+            }),
             Effect::TakeRoots {
                 owner: RootOwner::Trial,
                 paths: [
@@ -394,11 +399,6 @@ fn trial_effects_keep_paths_rooted_until_profile_update() -> Result {
                 ]
                 .into()
             },
-            Effect::WriteRecord(TrialRecord {
-                format: 1,
-                target: target.clone(),
-                previous: original()
-            }),
             Effect::DropRoots(RootOwner::Prepare(id.clone())),
         ]
     );

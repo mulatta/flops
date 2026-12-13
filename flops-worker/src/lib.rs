@@ -1,9 +1,6 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    error::Error,
-    fmt,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
+pub use flops_protocol::Refusal;
 use serde::{Deserialize, Serialize};
 
 pub const RECORD_FORMAT: u32 = 1;
@@ -26,6 +23,12 @@ impl SessionId {
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
 pub struct StorePath(String);
+
+impl StorePath {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 impl From<String> for StorePath {
     fn from(value: String) -> Self {
@@ -321,11 +324,11 @@ pub fn step(state: &Machine, event: Event) -> Result<(Machine, Vec<Effect>), Ref
             next.record = Some(record.clone());
             updated.phase = Phase::Trial(Trial::Inactive);
             effects.extend([
+                WriteRecord(record),
                 TakeRoots {
                     owner: RootOwner::Trial,
                     paths: next.trial_roots.clone(),
                 },
-                WriteRecord(record),
                 DropRoots(RootOwner::Prepare(id.clone())),
             ]);
         }
@@ -462,60 +465,3 @@ pub enum Verification {
     Passed,
     Failed,
 }
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Refusal {
-    UnknownSession,
-    SessionAlive,
-    SessionDead,
-    WrongPhase,
-    LockHeld,
-    LockNotOwned,
-    TrialPending,
-    AlreadyStaged,
-    TargetNotStaged,
-    TargetMissing,
-    MissingActivationToken,
-    AlreadyActivated,
-    TrialNotActivated,
-    AlreadyVerified,
-    TrialNotVerified,
-    AlreadyConfirmed,
-    InvalidConfirmation,
-    ConfirmationMissing,
-    NoRecoveryNeeded,
-    RecoveryStuck,
-    UnknownRecordFormat,
-}
-
-impl fmt::Display for Refusal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::UnknownSession => "The session does not exist.",
-            Self::SessionAlive => "The session is already running.",
-            Self::SessionDead => "The session is no longer running.",
-            Self::WrongPhase => "The session is in the wrong phase for this action.",
-            Self::LockHeld => "Another operation holds the machine lock.",
-            Self::LockNotOwned => "The session does not hold the machine lock.",
-            Self::TrialPending => "A pending trial record blocks this action.",
-            Self::AlreadyStaged => "The session has already staged its target.",
-            Self::TargetNotStaged => "The session has not staged its target.",
-            Self::TargetMissing => "The trial target is missing from the store.",
-            Self::MissingActivationToken => "Activation requires a nonempty token.",
-            Self::AlreadyActivated => "The session has already activated its trial.",
-            Self::TrialNotActivated => "The session has not activated its trial.",
-            Self::AlreadyVerified => "The session has already checked its trial.",
-            Self::TrialNotVerified => "The trial has not passed verification.",
-            Self::AlreadyConfirmed => "The trial has already been confirmed.",
-            Self::InvalidConfirmation => {
-                "Confirmation requires a fresh connection and the current token."
-            }
-            Self::ConfirmationMissing => "The trial has not been confirmed.",
-            Self::NoRecoveryNeeded => "There is no trial record to recover.",
-            Self::RecoveryStuck => "Recovery is blocked by an earlier failure.",
-            Self::UnknownRecordFormat => "The worker does not recognize the trial record format.",
-        })
-    }
-}
-
-impl Error for Refusal {}
