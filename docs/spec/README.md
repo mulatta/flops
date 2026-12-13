@@ -91,3 +91,40 @@ without a reboot or lock contention. The test runs one command per trace
 and compares the requested mode, verification verdict, confirmation token,
 and final result. It uses a fake SSH target. The `plan` VM test checks
 the actual profile generations and boot menu.
+
+## Target worker
+
+Run `nix build -L .#checks.x86_64-linux.spec-worker` to check
+[`worker.qnt`](worker.qnt). Two sessions can prepare different paths before
+taking the machine lock. `realise` puts the target in the store and registers
+its indirect root in the same step. `prepared` acquires the lock and reports
+`Ready`. A plan holds the same lock for its dry activation.
+
+`go` writes the trial record and transfers the roots before `activate`
+changes the current path. The worker checks the trial before it accepts a
+confirmation. A fresh connection must send the current token. Confirmation
+and timeout compete for the same decision. A commit changes the profile and
+drops the trial roots. Reboot clears the sessions, lock, and token, then
+boots the profile. Recovery keeps the record and trial roots if rollback
+fails or the record has an unknown format.
+
+TLC can collect an unrooted path, crash either live session, or reboot between
+worker steps. `Rooted` checks that the store retains the current path, each
+live staged target, and the target and previous paths in any trial record.
+A later session or plan start removes dead sessions' prepare
+roots. TLC assumes weak fairness for the trial decision, recovery, and a
+session start that cleans dead roots. Confirmation is optional. If no
+confirmation arrives, timeout remains enabled.
+
+The `fleet` module checks the CLI decision for two `--all` sessions.
+It sends `go` only when both sessions are ready and aborts both if either
+fails before that decision. The check disables each of the five mechanisms in
+turn. The prepare-root counterexample takes three transitions. A session
+starts, realises its target, then loses the target to GC. The session lock,
+record format, Ready barrier, and fresh token counterexamples take two, one,
+two, and eight transitions respectively.
+
+Run `quint run docs/spec/worker.qnt --main workerFixed --mbt --out-itf trace.itf.json`
+to sample a trace with action metadata. Add `--init replayInit --step replay`
+to run one session through activation and confirmation or rollback. The
+replay session ID is `one`.
