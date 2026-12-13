@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use effects::{Driver, read_token};
+use effects::{Driver, inspect_closure, read_token};
 use flops_protocol::{Event, Failure, PROTOCOL, Request};
 
 fn emit(event: Event) -> Result<(), Failure> {
@@ -46,25 +46,33 @@ fn session() -> Result<(), Failure> {
     }
     emit(Event::Available)?;
     let input = requests();
-    let Ok(request) = input.recv_timeout(Duration::from_secs(1800)) else {
-        return Ok(());
+    let (timeout, predict) = loop {
+        let Ok(request) = input.recv_timeout(Duration::from_secs(1800)) else {
+            return driver.abort();
+        };
+        match request? {
+            Request::InspectClosure(closure) => emit(Event::ClosureStatus {
+                status: driver.inspect(&closure)?,
+            })?,
+            Request::Stage(closure) => emit(driver.stage(closure)?)?,
+            Request::Prepare {
+                bound,
+                mode,
+                generation,
+                timeout,
+                predict,
+            } => {
+                driver.prepare(bound, mode, generation)?;
+                break (timeout, predict);
+            }
+            _ => return Err(Failure::InvalidRequest),
+        }
     };
-    let Request::Prepare {
-        bound,
-        mode,
-        generation,
-        timeout,
-        predict,
-    } = request?
-    else {
-        return Err(Failure::InvalidRequest);
-    };
-    driver.prepare(bound, mode, generation)?;
     emit(Event::Ready)?;
     match input.recv_timeout(Duration::from_secs(1800)) {
         Ok(Ok(Request::Go)) => emit(driver.trial(timeout, &predict, emit)?),
         Ok(_) => Err(Failure::InvalidRequest),
-        Err(_) => Ok(()),
+        Err(_) => driver.abort(),
     }
 }
 
@@ -110,12 +118,35 @@ fn run() -> Result<(), Failure> {
             emit(Event::PlanCurrent {
                 current: effects::plan_current()?,
             })?;
-            let Request::Plan { target, current } = request(lines.next())? else {
-                return Err(Failure::InvalidRequest);
-            };
-            emit(Driver::new().plan(target, current)?)
+            loop {
+                let Some(line) = lines.next() else {
+                    return Ok(());
+                };
+                match request(Some(line))? {
+                    Request::InspectClosure(closure) => emit(Event::ClosureStatus {
+                        status: inspect_closure(&closure)?,
+                    })?,
+                    Request::Plan { closure, current } => {
+                        return emit(Driver::new().plan(closure, current)?);
+                    }
+                    _ => return Err(Failure::InvalidRequest),
+                }
+            }
         }
         [command] if command == "session" => effects::launch(),
+        [command] if command == "build" => {
+            let input = requests();
+            let Ok(request) = input.recv_timeout(Duration::from_secs(1800)) else {
+                return Ok(());
+            };
+            let Request::Stage(closure) = request? else {
+                return Err(Failure::InvalidRequest);
+            };
+            let mut driver = Driver::new();
+            emit(driver.build(closure)?)?;
+            let _ = input.recv_timeout(Duration::from_secs(1800));
+            Ok(())
+        }
         [command] if command == "confirm" => confirm(),
         [command] if command == "recover" => {
             if let Some(event) = Driver::new().recover()? {

@@ -234,7 +234,8 @@ fn deploy(
             stored.deployment(iets, name, machine, test)?
         }
     };
-    let reading = plan::read(name, machine, &system.out, &state.current.out, verbose)?;
+    plan::stage(&mut worker, machine, &system, iets)?;
+    let reading = plan::read(name, machine, &system, false, &state.current.out, iets)?;
     if worker.host_key.as_ref() != Some(&reading.bindings.host_key) {
         return Err(Error::flops(
             "binding-changed",

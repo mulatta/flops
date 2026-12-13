@@ -414,6 +414,7 @@ pub struct PlanTarget {
 
 #[derive(Serialize)]
 pub struct MachinePlan {
+    pub preparation: crate::plan::Preparation,
     pub bound: Bindings,
     pub predict: Evidenced<Prediction>,
 }
@@ -961,8 +962,15 @@ fn plan_text(plan: &PlanResult) -> Table {
         ("machine", None),
         ("would", Some(Observed)),
         ("unit", Some(Observed)),
+        ("preparation", None),
     ]);
     for (name, machine) in &plan.machines {
+        table.row([
+            name.clone(),
+            String::new(),
+            String::new(),
+            machine.preparation.text(),
+        ]);
         let prediction = &machine.predict.value;
         for (action, units) in [
             ("stop", &prediction.stop),
@@ -971,7 +979,7 @@ fn plan_text(plan: &PlanResult) -> Table {
             ("start", &prediction.start),
         ] {
             for unit in units {
-                table.row([name.clone(), action.into(), unit.clone()]);
+                table.row([name.clone(), action.into(), unit.clone(), String::new()]);
             }
         }
     }

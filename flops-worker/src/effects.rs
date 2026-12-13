@@ -8,8 +8,8 @@ use std::{
 };
 
 use flops_protocol::{
-    Bindings, Event, Failure, Generation, Link, Mode, Nixos, Observation, Prediction, Readings,
-    ResultKind, TrialStatus, Unit, Verdict,
+    Bindings, Closure, ClosureStatus, Event, Failure, Generation, Link, Mode, Nixos, Observation,
+    Prediction, Readings, ResultKind, TrialStatus, Unit, Verdict,
 };
 use flops_worker::{
     Confirmation, Effect, Event as Input, Machine, Paths, RECORD_FORMAT, Refusal, RootOwner,
@@ -61,6 +61,7 @@ pub struct Driver {
     prediction: Option<Prediction>,
     expected_current: Option<String>,
     plan_profile: Option<String>,
+    closure: Option<Closure>,
 }
 
 struct Deployment {
@@ -297,6 +298,77 @@ fn realise(path: &StorePath, root: &Path) -> Result<(), Failure> {
         &[0],
     )
     .map(drop)
+}
+
+fn realise_output(target: &str, drv: &str, root: &Path) -> Result<(), Failure> {
+    realise(&format!("{drv}!out").into(), root)?;
+    if text(root)? == target {
+        Ok(())
+    } else {
+        Err(Failure::InvalidRequest)
+    }
+}
+
+fn validate_closure(closure: &Closure) -> Result<(), Failure> {
+    if valid_store_path(&closure.target)
+        && !closure.target.ends_with(".drv")
+        && closure
+            .derivation
+            .as_ref()
+            .is_none_or(|path| valid_store_path(path) && path.ends_with(".drv"))
+    {
+        Ok(())
+    } else {
+        Err(Failure::InvalidRequest)
+    }
+}
+
+pub fn inspect_closure(closure: &Closure) -> Result<ClosureStatus, Failure> {
+    validate_closure(closure)?;
+    let drv = closure
+        .derivation
+        .as_ref()
+        .map(|path| format!("{path}!out"));
+    let candidate = drv.as_deref().unwrap_or(&closure.target);
+    let result = output(
+        "query missing store paths",
+        Command::new("nix-store")
+            .args([
+                "--realise",
+                "--dry-run",
+                "--log-format",
+                "raw",
+                "--option",
+                "print-missing",
+                "true",
+                candidate,
+            ])
+            .env("LC_ALL", "C"),
+        &[0],
+    )?;
+    Ok(closure_status(&String::from_utf8_lossy(&result.stderr)))
+}
+
+fn closure_status(stderr: &str) -> ClosureStatus {
+    if stderr
+        .lines()
+        .any(|line| line.starts_with("don't know how to build these paths"))
+    {
+        return ClosureStatus::Missing;
+    }
+    let mut lines = stderr.lines();
+    while let Some(line) = lines.next() {
+        if line.ends_with("will be built:") {
+            let derivations = lines
+                .take_while(|line| line.starts_with("  /nix/store/"))
+                .count();
+            return ClosureStatus::Build { derivations };
+        }
+        if line.contains("will be fetched (") {
+            return ClosureStatus::Substitute;
+        }
+    }
+    ClosureStatus::Present
 }
 
 fn initialize() -> Result<(), Failure> {
@@ -667,6 +739,7 @@ impl Driver {
             prediction: None,
             expected_current: None,
             plan_profile: None,
+            closure: None,
         }
     }
 
@@ -683,10 +756,8 @@ impl Driver {
         Ok(())
     }
 
-    pub fn plan(&mut self, target: String, current: String) -> Result<Event, Failure> {
-        if !valid_store_path(&target) {
-            return Err(Failure::InvalidRequest);
-        }
+    pub fn plan(&mut self, closure: Closure, current: String) -> Result<Event, Failure> {
+        validate_closure(&closure)?;
         if plan_current()? != current {
             return Err(Failure::BindingChanged);
         }
@@ -695,8 +766,9 @@ impl Driver {
         self.expected_current = Some(current.clone());
         self.machine = Some(Machine::new(
             paths()?,
-            [(id.clone(), Session::new(target.into()))],
+            [(id.clone(), Session::new(closure.target.clone().into()))],
         ));
+        self.closure = Some(closure);
         self.advance(Input::PlanStart(id.clone()))?;
         self.advance(Input::PlanEnd(id))?;
         Ok(Event::Planned {
@@ -736,23 +808,98 @@ impl Driver {
         mode: Mode,
         generation: Option<u32>,
     ) -> Result<(), Failure> {
-        if !valid_store_path(&bound.target) {
-            return Err(Failure::InvalidRequest);
+        let target = bound.target.clone();
+        let id = self.start_prepare(&target)?;
+        if self.machine.as_ref().unwrap().sessions[&id].phase
+            == (flops_worker::Phase::Preparing { staged: false })
+        {
+            if !matches!(
+                self.stage(Closure {
+                    target,
+                    derivation: None
+                })?,
+                Event::Staged
+            ) {
+                return Err(transition(Refusal::TargetNotStaged));
+            }
         }
-        let id = SessionId::from(random()?);
-        self.session_lock = Some(register(&id)?);
-        self.id = Some(id.clone());
-        let target = StorePath::from(bound.target.clone());
         self.request = Some(Deployment {
             bound,
             mode,
             generation,
         });
-        self.machine = Some(Machine::new(paths()?, [(id.clone(), Session::new(target))]));
-        self.advance(Input::SessionStart(id.clone()))?;
-        self.advance(Input::Realise(id.clone()))?;
         self.advance(Input::Prepared(id))?;
         self.check_bindings()
+    }
+
+    fn start_prepare(&mut self, target: &str) -> Result<SessionId, Failure> {
+        if !valid_store_path(target) || target.ends_with(".drv") {
+            return Err(Failure::InvalidRequest);
+        }
+        if let Some(id) = &self.id {
+            if self.machine.as_ref().unwrap().sessions[id].target.as_str() != target {
+                return Err(Failure::InvalidRequest);
+            }
+            return Ok(id.clone());
+        }
+        let id = SessionId::from(random()?);
+        self.session_lock = Some(register(&id)?);
+        self.id = Some(id.clone());
+        self.machine = Some(Machine::new(
+            paths()?,
+            [(id.clone(), Session::new(target.to_owned().into()))],
+        ));
+        self.advance(Input::SessionStart(id.clone()))?;
+        Ok(id)
+    }
+
+    pub fn build(&mut self, closure: Closure) -> Result<Event, Failure> {
+        validate_closure(&closure)?;
+        let drv = closure.derivation.ok_or(Failure::InvalidRequest)?;
+        initialize()?;
+        let id = SessionId::from(random()?);
+        self.session_lock = Some(register(&id)?);
+        let dir = roots(&RootOwner::Prepare(id.clone()));
+        self.id = Some(id);
+        io("create a build root directory", fs::create_dir(&dir))?;
+        realise_output(&closure.target, &drv, &dir.join("system"))?;
+        Ok(Event::Staged)
+    }
+
+    pub fn inspect(&mut self, closure: &Closure) -> Result<ClosureStatus, Failure> {
+        self.start_prepare(&closure.target)?;
+        inspect_closure(closure)
+    }
+
+    pub fn stage(&mut self, closure: Closure) -> Result<Event, Failure> {
+        validate_closure(&closure)?;
+        let id = self.start_prepare(&closure.target)?;
+        if self.machine.as_ref().unwrap().sessions[&id].phase
+            != (flops_worker::Phase::Preparing { staged: false })
+        {
+            return Err(transition(Refusal::AlreadyStaged));
+        }
+        self.closure = Some(closure);
+        match self.advance(Input::Realise(id.clone())) {
+            Ok(()) => Ok(Event::Staged),
+            Err(error) => {
+                let closure = self.closure.as_ref().unwrap();
+                if inspect_closure(closure)? == ClosureStatus::Missing {
+                    remove_dir(roots(&RootOwner::Prepare(id)))?;
+                    return Ok(Event::ClosureStatus {
+                        status: ClosureStatus::Missing,
+                    });
+                }
+                Err(error)
+            }
+        }
+    }
+
+    pub fn abort(&mut self) -> Result<(), Failure> {
+        if let Some(id) = self.id.clone() {
+            self.advance(Input::Abort(id))?;
+        }
+        Ok(())
     }
 
     fn check_bindings(&mut self) -> Result<(), Failure> {
@@ -800,7 +947,13 @@ impl Driver {
             Effect::RealiseRooted { id, target } => {
                 let dir = roots(&RootOwner::Prepare(id));
                 io("create a prepare root directory", fs::create_dir(&dir))?;
-                realise(&target, &dir.join("system"))
+                let root = dir.join("system");
+                let derivation = self.closure.as_ref().and_then(|c| c.derivation.as_deref());
+                if let Some(drv) = derivation {
+                    realise_output(target.as_str(), drv, &root)
+                } else {
+                    realise(&target, &root)
+                }
             }
             Effect::TakeRoots { owner, mut paths } => {
                 let directory = roots(&owner);
@@ -858,9 +1011,17 @@ impl Driver {
                     return Err(Failure::BindingChanged);
                 }
                 self.plan_profile = profile()?;
+                let installable = self
+                    .closure
+                    .as_ref()
+                    .and_then(|c| c.derivation.as_ref())
+                    .map(|drv| format!("{drv}!out"));
                 output(
                     "realise the target",
-                    Command::new("nix-store").args(["--realise", target.as_str()]),
+                    Command::new("nix-store").args([
+                        "--realise",
+                        installable.as_deref().unwrap_or(target.as_str()),
+                    ]),
                     &[0],
                 )?;
                 let (mut reader, writer) = io("open plan output", std::io::pipe())?;
@@ -1174,4 +1335,26 @@ fn wait_for_switch() -> Result<(), Failure> {
 
 fn transition(error: Refusal) -> Failure {
     Failure::Transition { error }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ClosureStatus, closure_status};
+
+    #[test]
+    fn classifies_nix_dry_run_output() {
+        let fetch = "this path will be fetched (1 KiB download, 2 KiB unpacked):";
+        assert_eq!(closure_status(""), ClosureStatus::Present);
+        assert_eq!(closure_status(fetch), ClosureStatus::Substitute);
+        assert_eq!(
+            closure_status(&format!("{fetch}\ndon't know how to build these paths:")),
+            ClosureStatus::Missing
+        );
+        assert_eq!(
+            closure_status(
+                "these 2 derivations will be built:\n  /nix/store/a.drv\n  /nix/store/b.drv"
+            ),
+            ClosureStatus::Build { derivations: 2 }
+        );
+    }
 }

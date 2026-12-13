@@ -15,6 +15,24 @@ let
     class = "nixos";
     targetHost = "${user}@target";
   };
+  probe = pkgs.writeText "prepare-probe.nix" ''
+    { name, bashPath, coreutilsPath }:
+    let
+      bash = builtins.storePath bashPath;
+      coreutils = builtins.storePath coreutilsPath;
+    in
+    derivation {
+      name = "flops-prepare-" + name;
+      system = "${pkgs.stdenv.hostPlatform.system}";
+      builder = bash + "/bin/bash";
+      args = [
+        "-c"
+        ("${"$"}{coreutils}/bin/mkdir -p \"$out/bin\"; "
+          + "printf '#!%s\nexit 0\n' ${"$"}{bash}/bin/bash > \"$out/bin/switch-to-configuration\"; "
+          + "${"$"}{coreutils}/bin/chmod +x \"$out/bin/switch-to-configuration\"")
+      ];
+    }
+  '';
   inventory = pkgs.writeText "inventory.json" (
     builtins.toJSON {
       machines = {
@@ -42,9 +60,14 @@ pkgs.testers.runNixOSTest {
         isNormalUser = true;
         openssh.authorizedKeys.keys = [ keys.snakeOilPublicKey ];
       };
+      environment.systemPackages = [
+        pkgs.bash
+        pkgs.coreutils
+      ];
       system.switch.enable = true;
       boot.loader.grub.devices = lib.mkForce [ "nodev" ];
-      nix.settings.substituters = lib.mkForce [ ];
+      nix.settings.substituters = lib.mkForce [ "http://deployer:8080?trusted=true" ];
+      nix.settings.narinfo-cache-negative-ttl = 0;
 
       systemd.services.hello = {
         wantedBy = [ "multi-user.target" ];
@@ -90,17 +113,40 @@ pkgs.testers.runNixOSTest {
     { nodes, ... }:
     let
       changed = nodes.target.system.build.changed;
+      prepareProbe = pkgs.writeShellScriptBin "prepare-probe" ''
+        exec nix-instantiate ${probe} --argstr name "$1" \
+          --argstr bashPath ${pkgs.bash} --argstr coreutilsPath ${pkgs.coreutils}
+      '';
       iets = pkgs.writeShellScriptBin "iets" ''
+        probe=target
+        if [ -e /root/relay-probe ]; then
+          probe=relay
+        fi
         case "$*" in
         *git+file*"rev=$(cat /root/pr)"*"#.flops.data")
           if [ -e /root/disconnect ]; then
-            sed 's/root@target/root@127.0.0.1/g' ${inventory}
+            sed 's/root@target/root@flops-disconnected/g' ${inventory}
           else
             cat ${inventory}
           fi ;;
-        *"#.flops.data") cat ${inventory} ;;
+        *"#.flops.data")
+          if [ -e /root/relay-probe ]; then
+            ${pkgs.jq}/bin/jq '.machines.target.buildHost = "root@deployer"' ${inventory}
+          else
+            cat ${inventory}
+          fi ;;
+        *".toplevel.drvPath")
+          drv=$(${lib.getExe prepareProbe} "$probe") || exit
+          printf '"%s"\n' "$drv" ;;
         *"path:/nix/store/"*".toplevel.outPath") echo '"${nodes.target.system.build.toplevel}"' ;;
-        *".toplevel.outPath") echo '"${changed}"' ;;
+        *".toplevel.outPath")
+          if [ -e /root/relay-probe ] || [ -e /root/target-probe ]; then
+            drv=$(${lib.getExe prepareProbe} "$probe") || exit
+            out=$(nix-store --query --outputs "$drv") || exit
+            printf '"%s"\n' "$out"
+          else
+            echo '"${changed}"'
+          fi ;;
         *git+file*"rev="*".config.flops.model") cat ${changed}/flops/model.json ;;
         diff*git+file*"rev="*) cat ${../../tests/fixtures/diff/input-drv.json} ;;
         diff*) cat ${../../tests/fixtures/diff/equal.json} ;;
@@ -111,13 +157,26 @@ pkgs.testers.runNixOSTest {
     {
       environment.systemPackages = [
         iets
+        prepareProbe
         pkgs.git
+        pkgs.bash
+        pkgs.coreutils
       ];
       system.extraDependencies = [
         changed
         nodes.target.system.build.previous
       ];
       nix.settings.substituters = lib.mkForce [ ];
+      networking.firewall.allowedTCPPorts = [ 8080 ];
+      services.openssh.enable = true;
+      users.users.root.openssh.authorizedKeys.keys = [ keys.snakeOilPublicKey ];
+      systemd.services.test-cache = {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig = {
+          ExecStart = "${pkgs.python3}/bin/python -m http.server 8080 --directory /var/cache/flops";
+          CacheDirectory = "flops";
+        };
+      };
     };
 
   testScript =
@@ -139,8 +198,12 @@ pkgs.testers.runNixOSTest {
       deployer.start()
       target.wait_for_unit("hello.service")
       deployer.wait_for_open_port(22, addr="target")
+      deployer.wait_for_open_port(22)
+      deployer.wait_for_open_port(8080)
+      deployer.succeed("nix --extra-experimental-features nix-command copy --to 'file:///var/cache/flops?compression=zstd' ${changed}")
       deployer.succeed("install -Dm600 ${keys.snakeOilPrivateKey} /root/.ssh/id_ecdsa")
       deployer.succeed("printf 'StrictHostKeyChecking no\nUserKnownHostsFile /dev/null\n' > /root/.ssh/config")
+      deployer.succeed("printf 'Host flops-disconnected\n  HostName 127.0.0.1\n  Port 1\n' >> /root/.ssh/config")
       deployer.succeed("git init /root/inventory")
       git = "git -C /root/inventory -c user.name=test -c user.email=test@example.invalid "
       deployer.succeed(git + "commit --allow-empty -m first")
@@ -175,6 +238,7 @@ pkgs.testers.runNixOSTest {
       assert status == 2 and error["code"] == "tool-failed", (status, error)
       assert "Could not acquire lock" in error["message"], error
       target.succeed("systemctl stop hold-switch")
+      target.succeed("nix-store --delete ${changed}")
 
       started = time.monotonic()
       reply = deployer.succeed(cli + "plan target")
@@ -196,7 +260,8 @@ pkgs.testers.runNixOSTest {
           "current": before,
           "profile": None,
       }, entry["bound"]
-      assert set(entry) == {"bound", "predict"}, entry
+      assert set(entry) == {"bound", "predict", "preparation"}, entry
+      assert entry["preparation"] == {"source": "cache"}, entry
 
       assert target.succeed("readlink /run/current-system").strip() == before
       assert target.succeed("systemctl show -P InvocationID hello.service") == invocation
@@ -205,10 +270,27 @@ pkgs.testers.runNixOSTest {
       target.succeed("nix-store --delete ${changed}")
       again = json.loads(deployer.succeed(cli + "plan target"))
       assert again["machines"]["target"]["bound"] == entry["bound"], again
+      with subtest("the target builds locally or imports a build from buildHost"):
+          for mode in ["target", "relay"]:
+              output = deployer.succeed(f"nix-store --query --outputs $(prepare-probe {mode})").strip()
+              marker = "/root/" + mode + "-probe"
+              deployer.succeed("touch " + marker)
+              target.fail("nix-store --check-validity " + output)
+              deployer.fail("nix-store --check-validity " + output)
+              result = json.loads(deployer.succeed(cli + "plan target"))
+              expected = {"source": "target", "derivations": 1}
+              if mode == "relay":
+                  expected = {"source": "build-host", "host": "root@deployer", "derivations": 1}
+                  deployer.succeed("nix-store --check-validity " + output)
+              assert result["machines"]["target"]["preparation"] == expected, result
+              target.succeed("nix-store --check-validity " + output)
+              deployer.succeed("rm " + marker)
+
       target.wait_until_fails("test -d /run/user/$(id -u reader)", timeout=30)
       target.succeed("nix-env -p /nix/var/nix/profiles/system --set " + before)
       target.succeed(before + "/bin/switch-to-configuration boot")
       target.succeed("test $(readlink /var/lib/flops/boot) = " + before)
+
       current = json.loads(deployer.succeed(cli + "diff target --to gen:1"))
       assert current["machines"][0]["change"] == "same", current
       worker = "/run/current-system/flops/worker"
@@ -227,6 +309,24 @@ pkgs.testers.runNixOSTest {
           links = target.succeed(f"ls -d {profile}-*-link").split()
           menu = target.succeed("grep -oE 'Configuration [0-9]+' /boot/grub/grub.cfg")
           return links, menu
+
+      with subtest("prepare roots survive GC and a later session cleans up after a dead worker"):
+          stage = json.dumps({"type": "stage", "target": "${changed}"})
+          target.succeed("mkfifo /run/prepare-input")
+          reader = "exec 3<>/run/prepare-input; exec " + worker + " session <&3 >/run/prepare-output"
+          target.succeed("systemd-run --quiet --unit prepare-driver sh -c " + shlex.quote(reader))
+          target.succeed("printf '%s\n' " + shlex.quote(stage) + " > /run/prepare-input")
+          target.wait_until_succeeds("grep -q staged /run/prepare-output")
+          old_root = target.succeed("ls -d /run/flops/sessions/*/roots/system").strip()
+          target.succeed("nix-store --gc")
+          target.succeed("nix-store --check-validity ${changed}")
+          unit = target.succeed("systemctl list-units --plain --no-legend 'flops-session-*.service' | awk '{print $1}'").strip()
+          target.succeed("systemctl kill --signal=SIGKILL " + unit)
+          target.wait_until_fails("systemctl is-active " + unit)
+          target.succeed("test -L " + old_root)
+          target.succeed("printf '%s\n' " + shlex.quote(stage) + " | " + worker + " session")
+          target.fail("test -L " + old_root)
+          target.succeed("test -z \"$(ls -A /run/flops/sessions)\"")
 
       paths = {"current": before, "profile": before, "hostKey": key}
       request = json.dumps({
@@ -255,7 +355,7 @@ pkgs.testers.runNixOSTest {
 
       start_trial()
       locked = [json.loads(line) for line in target.succeed(worker + " session").splitlines()]
-      assert locked == [{"type": "hello", "protocol": 2}, {"type": "refused", "error": {"kind": "locked"}}], locked
+      assert locked == [{"type": "hello", "protocol": 3}, {"type": "refused", "error": {"kind": "locked"}}], locked
       plan_probe = json.dumps({"type": "plan-probe"})
       plan_request = json.dumps({"type": "plan", "target": "${changed}", "current": "${changed}"})
       exit_code, reply = target.execute(
@@ -293,7 +393,7 @@ pkgs.testers.runNixOSTest {
           target.succeed("systemctl stop hold-switch")
           outcome = json.loads(target.succeed(worker + " recover").splitlines()[-1])
           assert outcome["result"] == "rolled-back", outcome
-          assert json.loads(target.succeed(worker + " recover")) == {"type": "hello", "protocol": 2}
+          assert json.loads(target.succeed(worker + " recover")) == {"type": "hello", "protocol": 3}
           check_recovery(original)
 
       with subtest("recovery waits for the switch lock after the worker dies"):

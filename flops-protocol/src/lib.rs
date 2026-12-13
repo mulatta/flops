@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,12 +150,31 @@ pub enum Mode {
     Switch,
 }
 
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum ClosureStatus {
+    Present,
+    Substitute,
+    Missing,
+    Build { derivations: usize },
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Closure {
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derivation: Option<String>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Request {
     PlanProbe,
+    InspectClosure(Closure),
+    Stage(Closure),
     Plan {
-        target: String,
+        #[serde(flatten)]
+        closure: Closure,
         current: String,
     },
     Prepare {
@@ -193,6 +212,10 @@ pub enum Event {
         prediction: Prediction,
     },
     Available,
+    ClosureStatus {
+        status: ClosureStatus,
+    },
+    Staged,
     Ready,
     Waiting {
         token: String,

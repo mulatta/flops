@@ -45,7 +45,7 @@ case " $* " in
 esac
 case "$*" in
 *"/flops/worker session")
-  echo '{"type":"hello","protocol":2}'
+  echo '{"type":"hello","protocol":3}'
   [ -e "$root/case" ] || exit 255
   if [ "$(cat "$root/case")" = parallel ]; then
     case "$*" in
@@ -61,7 +61,19 @@ case "$*" in
     fi
   fi
   echo '{"type":"available"}'
-  read -r request || exit 1
+  while IFS= read -r request; do
+    case "$request" in
+      *'"inspect-closure"'*) echo '{"type":"closure-status","status":{"kind":"present"}}' ;;
+      *'"stage"'*)
+        if [ "$(cat "$root/case")" = prepare-gc ] && [ ! -e "$root/collected" ]; then
+          touch "$root/collected"
+          echo '{"type":"closure-status","status":{"kind":"missing"}}'
+        else
+          echo '{"type":"staged"}'
+        fi ;;
+      *) break ;;
+    esac
+  done
   echo "$request" > "$root/request"
   echo '{"type":"ready"}'
   read -r go || exit 1
@@ -100,7 +112,7 @@ case "$*" in
     lost) exit 255 ;;
     key) echo "debug1: Server host key: ssh-ed25519 SHA256:OTHER" >&2 ;;
   esac
-  echo '{"type":"hello","protocol":2}'
+  echo '{"type":"hello","protocol":3}'
   case "$(cat "$root/case")" in
     token) echo '{"type":"challenge","token":"stale"}' ;;
     *) echo '{"type":"challenge","token":"fresh"}' ;;
@@ -118,7 +130,7 @@ case "$*" in
   if [ -e "$reply.mismatch" ]; then
     echo '{"type":"hello","protocol":1}'
   else
-    echo '{"type":"hello","protocol":2}'
+    echo '{"type":"hello","protocol":3}'
     cat "$reply"
   fi
   exit 0 ;;
@@ -126,11 +138,17 @@ case "$*" in
   while [ "$1" != "--" ]; do shift; done
   reply="$root/replies/$2.plan"
   [ -f "$reply" ] || exit 255
-  echo '{"type":"hello","protocol":2}'
+  echo '{"type":"hello","protocol":3}'
   IFS= read -r request || exit 1
   [ "$request" = '{"type":"plan-probe"}' ] || exit 1
   sed -n '1p' "$reply"
-  IFS= read -r request || exit 0
+  while IFS= read -r request; do
+    case "$request" in
+      *'"inspect-closure"'*) echo '{"type":"closure-status","status":{"kind":"present"}}' ;;
+      *) break ;;
+    esac
+  done
+  [ -n "$request" ] || exit 0
   printf '%s\n' "$request" > "$root/plan.request"
   sed -n '2p' "$reply"
   exit 0 ;;
@@ -1958,7 +1976,7 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
     assert_eq!(keys(plan), ["machines", "to"]);
     assert_eq!(plan["to"], json!({ "ref": next, "rev": next }));
     let machine = &plan["machines"]["web1"];
-    assert_eq!(keys(machine), ["bound", "predict"]);
+    assert_eq!(keys(machine), ["bound", "predict", "preparation"]);
     assert_eq!(
         machine["bound"],
         json!({ "hostKey": KEY, "current": current, "profile": current, "target": out })
@@ -1997,15 +2015,16 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
     let output = repo.flops(&["plan", "web1", "--to", &next]);
     let text = String::from_utf8(output.stdout).unwrap();
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(cells(lines[1]), ["machine", "would", "unit"]);
-    assert_eq!(lines.len(), 5, "{text}");
-    assert!(lines[0].starts_with('╭') && lines[4].ends_with('╯'));
-    let cells: Vec<_> = lines[3]
+    assert_eq!(cells(lines[1]), ["machine", "would", "unit", "preparation"]);
+    assert!(lines[3].contains("already on target"), "{text}");
+    assert_eq!(lines.len(), 6, "{text}");
+    assert!(lines[0].starts_with('╭') && lines[5].ends_with('╯'));
+    let cells: Vec<_> = lines[4]
         .trim_matches('│')
         .split('│')
         .map(str::trim)
         .collect();
-    assert_eq!(cells, ["web1", "restart", "a.service"]);
+    assert_eq!(cells, ["web1", "restart", "a.service", ""]);
 }
 
 #[test]
@@ -2046,7 +2065,10 @@ fn plan_without_a_source_link_still_predicts() {
     let (code, value) = repo.json(&["plan", "web1", "--to", &rev]);
     assert_eq!(code, 0, "{value}");
     let plan = &value;
-    assert_eq!(keys(&plan["machines"]["web1"]), ["bound", "predict"]);
+    assert_eq!(
+        keys(&plan["machines"]["web1"]),
+        ["bound", "predict", "preparation"]
+    );
     assert_eq!(plan["machines"]["web1"]["bound"]["current"], B);
 }
 
@@ -2062,8 +2084,8 @@ fn plan_refuses_a_darwin_machine_with_exit_2() {
 }
 
 #[test]
-fn plan_copies_a_target_that_the_local_store_has() {
-    let repo = Repo::new("plan-copy");
+fn plan_keeps_an_existing_target_path_in_place() {
+    let repo = Repo::new("plan-present");
     let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
     let out = repo.out(&rev);
     std::fs::create_dir_all(&out).unwrap();
@@ -2071,17 +2093,12 @@ fn plan_copies_a_target_that_the_local_store_has() {
     repo.reply_plan("root@web1.test", &planned(B, &out, ""));
 
     let (code, value) = repo.json(&["plan", "web1", "--to", &rev]);
-    assert_eq!((code, &value["error"]["code"]), (2, &json!("tool-failed")));
-    assert!(
-        !repo.root.join("plan.request").exists(),
-        "planned after a failed copy"
-    );
+    assert_eq!(code, 0, "{value}");
     assert_eq!(
-        repo.recorded("nix"),
-        format!(
-            "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 | --extra-experimental-features nix-command copy --to ssh-ng://root@web1.test --no-check-sigs -- {out}\n"
-        )
+        value["machines"]["web1"]["preparation"],
+        json!({"source": "present"})
     );
+    assert!(repo.recorded("nix").is_empty());
 }
 
 #[test]
@@ -2583,6 +2600,20 @@ fn apply_all_deploys_concurrently_and_reports_every_result() {
     assert!(!repo.recorded("ssh").contains("laptop"));
 }
 
+#[test]
+fn apply_prepares_again_when_the_output_disappears_before_rooting() {
+    let repo = Repo::new("apply-prepare-gc");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "prepare-gc").unwrap();
+
+    let (code, result) = repo.json(&["apply", "web1"]);
+    assert_eq!(code, 0, "{result}");
+    assert!(repo.root.join("collected").exists());
+    assert_eq!(result["machines"][0]["result"], "confirmed");
+}
+
 fn trial(repo: &Repo, rev: &str) -> String {
     let out = repo.out(rev);
     repo.reply("root@web1.test", &sections(&nixos(A, "", A, "")));
@@ -2665,7 +2696,7 @@ fn apply_reports_recovery_before_starting_another_trial() {
         });
         repo.stub(
             "ssh",
-            &format!("#!/bin/sh\necho '{{\"type\":\"hello\",\"protocol\":2}}'\necho '{event}'\n"),
+            &format!("#!/bin/sh\necho '{{\"type\":\"hello\",\"protocol\":3}}'\necho '{event}'\n"),
         );
         let (code, value) = repo.json(&["apply", "web1"]);
         assert_eq!(code, 2, "{value}");

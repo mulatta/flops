@@ -2,7 +2,7 @@ use std::io::{BufRead, BufReader, PipeReader, Write};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;
 
-use flops_protocol::{Event, Failure, PROTOCOL, Request, Verification};
+use flops_protocol::{Closure, Event, Failure, PROTOCOL, Request, Verification};
 pub use flops_protocol::{Generation, Link, Nixos};
 
 use crate::compare::Model;
@@ -223,7 +223,7 @@ pub fn store_url(host: &str) -> Result<String, Error> {
     match plain && !host.is_empty() && !host.starts_with('-') {
         true => Ok(format!("ssh-ng://{host}")),
         false => Err(Error::usage(format!(
-            "targetHost '{host}' is not a plain [user@]host, so flops cannot name it in an ssh-ng:// store URL"
+            "Cannot use SSH destination '{host}' in an ssh-ng:// store URL. Expected a plain [user@]host."
         ))),
     }
 }
@@ -235,11 +235,108 @@ pub fn fetch(machine: &Machine, path: &str, verbose: bool) -> Result<(), Error> 
     Ok(())
 }
 
-pub fn send(machine: &Machine, path: &str, verbose: bool) -> Result<(), Error> {
-    if std::path::Path::new(path).exists() {
-        copy(&machine.target_host, "--to", path, verbose)?;
+pub fn copy_derivation(host: &str, drv: &str, verbose: bool) -> Result<(), Error> {
+    let store = store_url(host)?;
+    preparation_command(
+        &[
+            "copy",
+            "--derivation",
+            "--no-check-sigs",
+            "--to",
+            &store,
+            "--",
+            drv,
+        ],
+        verbose,
+    )
+}
+
+pub fn build_and_relay(
+    machine: &Machine,
+    drv: &str,
+    out: &str,
+    verbose: bool,
+    root_on_builder: bool,
+) -> Result<(), Error> {
+    let build_host = machine.build_host();
+    let from = store_url(build_host)?;
+    let to = store_url(&machine.target_host)?;
+    let installable = format!("{drv}^out");
+    let relay = || {
+        preparation_command(
+            &[
+                "copy",
+                "--no-check-sigs",
+                "--from",
+                &from,
+                "--to",
+                &to,
+                "--",
+                out,
+            ],
+            verbose,
+        )
+    };
+    let build = || {
+        copy_derivation(build_host, drv, verbose)?;
+        preparation_command(
+            &["build", "--store", &from, "--no-link", "--", &installable],
+            verbose,
+        )?;
+        relay()
+    };
+    let failure = match build().or_else(|_| build()) {
+        Ok(()) => return Ok(()),
+        Err(error) if !root_on_builder => return Err(error),
+        Err(error) => error,
+    };
+
+    let mut builder = machine.clone();
+    builder.target_host = build_host.into();
+    let mut worker = Connection::open(
+        &builder,
+        "/run/current-system/flops/worker build",
+        false,
+        verbose,
+    )?;
+    worker.hello().map_err(|fallback| {
+        Error::flops(
+            "tool-failed",
+            format!("{failure}. The build host worker could not start ({fallback})."),
+        )
+    })?;
+    copy_derivation(build_host, drv, verbose)?;
+    worker.send(Request::Stage(Closure {
+        target: out.into(),
+        derivation: Some(drv.into()),
+    }))?;
+    match worker.event()? {
+        Event::Staged => relay(),
+        Event::Refused { error } => Err(refusal(error)),
+        _ => Err(Error::flops(
+            "tool-failed",
+            "expected a rooted closure on the build host",
+        )),
     }
-    Ok(())
+}
+
+fn preparation_command(args: &[&str], verbose: bool) -> Result<(), Error> {
+    let mut words = vec!["nix", "--extra-experimental-features", "nix-command"];
+    words.extend_from_slice(args);
+    let options = SSH_OPTIONS.join(" ");
+    let output = run(&words, Some(("NIX_SSHOPTS", &options)), &[], verbose)?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(Error::flops(
+            "tool-failed",
+            format!(
+                "nix {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim_end()
+            ),
+        ))
+    }
 }
 
 fn copy(host: &str, direction: &str, path: &str, verbose: bool) -> Result<(), Error> {

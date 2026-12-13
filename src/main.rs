@@ -469,25 +469,24 @@ fn plan(flake: &Flake, iets: &Iets, target: &Target, to: &Ref) -> Result<Report,
     for name in names {
         let machine = &inventory.machines[&name];
         let observation = machine::observe(&name, machine, iets.verbose)?;
-        let out = side
-            .system(
-                flake,
-                iets,
-                &name,
-                machine,
-                Some(&observation),
-                Query::Model,
-            )?
-            .out;
-        targets.push((name, machine, out, observation.current.out));
+        let system = side.system(
+            flake,
+            iets,
+            &name,
+            machine,
+            Some(&observation),
+            Query::Model,
+        )?;
+        targets.push((name, machine, system, observation.current.out));
     }
     let mut machines = std::collections::BTreeMap::new();
-    for (name, machine, out, current) in targets {
-        let reading = plan::read(&name, machine, &out, &current, iets.verbose)?;
+    for (name, machine, system, current) in targets {
+        let reading = plan::read(&name, machine, &system, true, &current, iets)?;
         machines.insert(
             name,
             MachinePlan {
                 bound: reading.bindings,
+                preparation: reading.preparation.expect("a plan queries the closure"),
                 predict: observed(reading.predict),
             },
         );

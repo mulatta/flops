@@ -1,6 +1,10 @@
 pub use flops_protocol::{Bindings, Prediction};
 
-use flops_protocol::{Event, Failure, Request};
+use flops_protocol::{Closure, ClosureStatus, Event, Failure, Request};
+use serde::Serialize;
+
+use crate::System;
+use crate::eval::Iets;
 
 use crate::inventory::Machine;
 use crate::machine::{self, Connection, refusal};
@@ -10,6 +14,123 @@ use crate::output::Error;
 pub struct Reading {
     pub bindings: Bindings,
     pub predict: Prediction,
+    pub preparation: Option<Preparation>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "source", rename_all = "kebab-case")]
+pub enum Preparation {
+    Present,
+    Cache,
+    BuildHost { host: String, derivations: usize },
+    Target { derivations: usize },
+}
+
+impl Preparation {
+    pub fn text(&self) -> String {
+        match self {
+            Self::Present => "already on target".into(),
+            Self::Cache => "from cache".into(),
+            Self::BuildHost { host, derivations } => {
+                format!("build on {host} ({derivations} derivations)")
+            }
+            Self::Target { derivations } => format!("build on target ({derivations} derivations)"),
+        }
+    }
+}
+
+fn inspect(worker: &mut Connection, closure: Closure) -> Result<ClosureStatus, Error> {
+    worker.send(Request::InspectClosure(closure))?;
+    match worker.event()? {
+        Event::ClosureStatus { status } => Ok(status),
+        Event::Refused { error } => Err(refusal(error)),
+        _ => Err(Error::flops("tool-failed", "expected a closure status")),
+    }
+}
+
+fn choose(
+    worker: &mut Connection,
+    machine: &Machine,
+    system: &System,
+    iets: &Iets,
+    root_on_builder: bool,
+) -> Result<(Preparation, Option<String>), Error> {
+    let target = system.out.clone();
+    let build_host = machine.build_host();
+    match inspect(
+        worker,
+        Closure {
+            target: target.clone(),
+            derivation: None,
+        },
+    )? {
+        ClosureStatus::Present => return Ok((Preparation::Present, None)),
+        ClosureStatus::Substitute => return Ok((Preparation::Cache, None)),
+        ClosureStatus::Missing => {}
+        ClosureStatus::Build { .. } => {
+            return Err(Error::flops(
+                "tool-failed",
+                "expected the status of an output path",
+            ));
+        }
+    }
+    let drv: String = iets.eval(&format!("{}.drvPath", system.installable))?;
+    machine::copy_derivation(&machine.target_host, &drv, iets.verbose)?;
+    let status = inspect(
+        worker,
+        Closure {
+            target,
+            derivation: Some(drv.clone()),
+        },
+    )?;
+    match status {
+        ClosureStatus::Present => Ok((Preparation::Present, None)),
+        ClosureStatus::Substitute => Ok((Preparation::Cache, Some(drv))),
+        ClosureStatus::Build { derivations } if build_host == machine.target_host => {
+            Ok((Preparation::Target { derivations }, Some(drv)))
+        }
+        ClosureStatus::Build { derivations } => {
+            machine::build_and_relay(machine, &drv, &system.out, iets.verbose, root_on_builder)?;
+            Ok((
+                Preparation::BuildHost {
+                    host: build_host.into(),
+                    derivations,
+                },
+                None,
+            ))
+        }
+        ClosureStatus::Missing => Err(Error::flops(
+            "tool-failed",
+            "the target cannot realise the copied derivation",
+        )),
+    }
+}
+
+pub fn stage(
+    worker: &mut Connection,
+    machine: &Machine,
+    system: &System,
+    iets: &Iets,
+) -> Result<(), Error> {
+    for _ in 0..2 {
+        let (_, derivation) = choose(worker, machine, system, iets, true)?;
+        worker.send(Request::Stage(Closure {
+            target: system.out.clone(),
+            derivation,
+        }))?;
+        match worker.event()? {
+            Event::Staged => return Ok(()),
+            Event::ClosureStatus {
+                status: ClosureStatus::Missing,
+            } => {}
+            Event::Refused { error } => return Err(refusal(error)),
+            _ => return Err(Error::flops("tool-failed", "expected a staged closure")),
+        }
+    }
+    Err(Error::flops(
+        "tool-failed",
+        "the closure disappeared before the target could root it",
+    ))
 }
 
 pub fn host_key(stderr: &str) -> Option<String> {
@@ -27,10 +148,12 @@ pub fn host_key(stderr: &str) -> Option<String> {
 pub fn read(
     name: &str,
     machine: &Machine,
-    out: &str,
+    system: &System,
+    inspect_source: bool,
     current: &str,
-    verbose: bool,
+    iets: &Iets,
 ) -> Result<Reading, Error> {
+    let out = &system.out;
     let failed = |message: String| Error::flops("tool-failed", format!("{name}: {message}"));
     if !crate::reference::in_store(out) {
         return Err(failed(format!("the target {out} is not a store path")));
@@ -39,7 +162,7 @@ pub fn read(
         machine,
         "/run/current-system/flops/worker plan",
         true,
-        verbose,
+        iets.verbose,
     )?;
     connection.hello()?;
     connection.send(Request::PlanProbe)?;
@@ -49,9 +172,17 @@ pub fn read(
         Event::Refused { error } => return Err(refusal(error)),
         _ => return Err(failed("expected the current system path".into())),
     }
-    machine::send(machine, out, verbose)?;
+    let (preparation, derivation) = if inspect_source {
+        let (source, drv) = choose(&mut connection, machine, system, iets, false)?;
+        (Some(source), drv)
+    } else {
+        (None, None)
+    };
     connection.send(Request::Plan {
-        target: out.into(),
+        closure: Closure {
+            target: out.clone(),
+            derivation,
+        },
         current: current.into(),
     })?;
     let (current, profile, predict) = match connection.event()? {
@@ -77,6 +208,7 @@ pub fn read(
             profile,
         },
         predict,
+        preparation,
     })
 }
 
