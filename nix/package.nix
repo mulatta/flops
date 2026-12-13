@@ -16,6 +16,7 @@ rustPlatform.buildRustPackage {
     fileset = lib.fileset.unions [
       ../Cargo.toml
       ../Cargo.lock
+      ../flops-protocol
       ../flops-worker
       ../docs/spec/apply.qnt
       ../src

@@ -13,6 +13,7 @@ rustPlatform.buildRustPackage {
       ../Cargo.toml
       ../Cargo.lock
       ../docs/spec/worker.qnt
+      ../flops-protocol
       ../flops-worker
       ../src/main.rs
     ];

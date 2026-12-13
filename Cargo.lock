@@ -203,6 +203,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "flops-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "flops-worker"
 version = "0.1.0"
 dependencies = [
