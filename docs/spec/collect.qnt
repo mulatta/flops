@@ -159,6 +159,11 @@ module collect {
     all { done, test' = test, returnModules' = returnModules, values' = values },
   }
 
+  val NoExports = not("exports".in(values.forced))
+  val NoCollection = not(collected)
+  val NoPerInstance = not("perInstance".in(values.forced))
+  val NoSenderModules = values.senderModules == Set()
+
   val ExpectedResult = collected implies values.collect == inputs.expected
   val CollectionFirst = "perInstance".in(values.forced) implies collected
   val ReturnedModules = {

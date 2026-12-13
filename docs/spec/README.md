@@ -1,6 +1,13 @@
 # Quint models
 
 The Nix checks run `quint verify --backend tlc` with one TLC worker.
+Each check also runs TLC once per reachability witness. A witness is true
+at initialization and becomes false in a state reached by its action.
+The check requires a counterexample with at least one transition.
+
+To see the trace for a witness, run it as an invariant. For example,
+`quint verify docs/spec/apply.qnt --main apply --backend tlc --invariant NoConfirmation`
+shows how a trial reaches confirmation.
 
 ## Interface collection
 
@@ -107,6 +114,10 @@ and timeout compete for the same decision. A commit changes the profile and
 drops the trial roots. Reboot clears the sessions, lock, and token, then
 boots the profile. Recovery keeps the record and trial roots if rollback
 fails or the record has an unknown format.
+
+The `workerCleanup` module records plan completion and session abort so TLC
+can distinguish those actions from other transitions that clear a session.
+The record stays constant in `workerFixed`.
 
 TLC can collect an unrooted path, crash either live session, or reboot between
 worker steps. `Rooted` checks that the store retains the current path, each

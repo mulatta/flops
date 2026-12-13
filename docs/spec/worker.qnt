@@ -3,18 +3,20 @@ module worker {
   const PREPARE_ROOTS: bool
   const RECORD_FORMAT: bool
   const FRESH_TOKEN: bool
+  const TRACK_CLEANUP: bool
 
   type Phase = Idle | Planning | Preparing | Ready | Trial | Committed | Recovering | Stuck
   type Session = { phase: Phase, alive: bool, staged: bool, prepareRoots: Set[str] }
   type Paths = { booted: str, current: str, profile: str }
   type TrialRecord = { format: int, target: str, previous: Paths }
+  type Cleanup = NoCleanup | PlanEnded | SessionAborted
   type Verdict = Unchecked | Passed | Failed
   type Request = { fresh: bool, token: str }
   type Machine = {
     lock: str, sessions: str -> Session, recovery: Phase,
     record: TrialRecord, trialRoots: Set[str], token: str, verdict: Verdict,
     confirmation: Request, committedWithToken: bool, interpretedFormat: int,
-    store: Set[str], paths: Paths,
+    store: Set[str], paths: Paths, cleanup: Cleanup,
   }
 
   pure val Sessions = Set("one", "two")
@@ -30,7 +32,7 @@ module worker {
     lock: "", sessions: Sessions.mapBy(_ => EmptySession), recovery: Idle,
     record: NoRecord, trialRoots: Set(), token: "", verdict: Unchecked,
     confirmation: NoRequest, committedWithToken: true, interpretedFormat: 0,
-    store: StorePaths, paths: Original,
+    store: StorePaths, paths: Original, cleanup: NoCleanup,
   }
 
   var machine: Machine
@@ -74,7 +76,10 @@ module worker {
   action planEnd(id) = all {
     machine.sessions.get(id).phase == Planning,
     machine.sessions.get(id).alive,
-    machine' = { ...machine, lock: "", sessions: machine.sessions.set(id, EmptySession) },
+    machine' = {
+      ...machine, lock: "", sessions: machine.sessions.set(id, EmptySession),
+      cleanup: if (TRACK_CLEANUP) PlanEnded else NoCleanup,
+    },
   }
 
   action sessionStart(id) = all {
@@ -120,6 +125,7 @@ module worker {
       ...machine,
       lock: if (machine.lock == id) "" else machine.lock,
       sessions: machine.sessions.set(id, EmptySession),
+      cleanup: if (TRACK_CLEANUP) SessionAborted else NoCleanup,
     },
   }
 
@@ -289,6 +295,27 @@ module worker {
     }
   }
 
+  def noSession(predicate: Session => bool): bool =
+    Sessions.forall(id => not(predicate(machine.sessions.get(id))))
+
+  val NoPlanStart = noSession(s => s.phase == Planning)
+  val NoPlanEnd = machine.cleanup != PlanEnded
+  val NoSessionStart = noSession(s => s.phase == Preparing)
+  val NoRealise = noSession(s => s.staged)
+  val NoPrepared = noSession(s => s.phase == Ready)
+  val NoAbort = machine.cleanup != SessionAborted
+  val NoGo = noSession(s => s.phase == Trial)
+  val NoActivation = machine.token == ""
+  val NoTrialVerification = machine.verdict == Unchecked
+  val NoConfirmation = machine.confirmation == NoRequest
+  val NoTimeout = noSession(s => s.phase == Recovering)
+  val NoCommit = noSession(s => s.phase == Committed)
+  val NoRecovery = hasRecord or machine.interpretedFormat != Format
+  val NoRecoveryFailure = machine.recovery != Stuck or machine.interpretedFormat != Format
+  val NoGc = machine.store == StorePaths
+  val NoCrash = noSession(s => not(s.alive) and s.phase == Planning)
+  val NoReboot = machine.paths.booted == Original.booted
+
   val Rooted = and {
     machine.paths.current.in(machine.store),
     hasRecord implies
@@ -386,6 +413,11 @@ module fleet {
     any { observe, go, abort, prepared(id), failed(id) }
   }
 
+  val NoReady = Fleet.forall(id => sessions.get(id) != Ready)
+  val NoFailure = Fleet.forall(id => sessions.get(id) != Failed)
+  val NoFleetGo = decision != Go
+  val NoFleetAbort = decision != Abort
+
   val BothReady = (decision == Go) implies Fleet.forall(id => sessions.get(id) == Trial)
   val AbortedTogether = (decision == Abort) iff Fleet.forall(id => sessions.get(id) == Aborted)
   val safety = and { BothReady, AbortedTogether }
@@ -394,23 +426,27 @@ module fleet {
 }
 
 module workerFixed {
-  import worker(SESSION_LOCK = true, PREPARE_ROOTS = true, RECORD_FORMAT = true, FRESH_TOKEN = true).*
+  import worker(SESSION_LOCK = true, PREPARE_ROOTS = true, RECORD_FORMAT = true, FRESH_TOKEN = true, TRACK_CLEANUP = false).*
+}
+
+module workerCleanup {
+  import worker(SESSION_LOCK = true, PREPARE_ROOTS = true, RECORD_FORMAT = true, FRESH_TOKEN = true, TRACK_CLEANUP = true).*
 }
 
 module workerNoLock {
-  import worker(SESSION_LOCK = false, PREPARE_ROOTS = true, RECORD_FORMAT = true, FRESH_TOKEN = true).*
+  import worker(SESSION_LOCK = false, PREPARE_ROOTS = true, RECORD_FORMAT = true, FRESH_TOKEN = true, TRACK_CLEANUP = false).*
 }
 
 module workerNoPrepareRoots {
-  import worker(SESSION_LOCK = true, PREPARE_ROOTS = false, RECORD_FORMAT = true, FRESH_TOKEN = true).*
+  import worker(SESSION_LOCK = true, PREPARE_ROOTS = false, RECORD_FORMAT = true, FRESH_TOKEN = true, TRACK_CLEANUP = false).*
 }
 
 module workerNoRecordFormat {
-  import worker(SESSION_LOCK = true, PREPARE_ROOTS = true, RECORD_FORMAT = false, FRESH_TOKEN = true).*
+  import worker(SESSION_LOCK = true, PREPARE_ROOTS = true, RECORD_FORMAT = false, FRESH_TOKEN = true, TRACK_CLEANUP = false).*
 }
 
 module workerNoFreshToken {
-  import worker(SESSION_LOCK = true, PREPARE_ROOTS = true, RECORD_FORMAT = true, FRESH_TOKEN = false).*
+  import worker(SESSION_LOCK = true, PREPARE_ROOTS = true, RECORD_FORMAT = true, FRESH_TOKEN = false, TRACK_CLEANUP = false).*
 }
 
 module fleetFixed {

@@ -242,6 +242,23 @@ module apply {
     }
   }
 
+  def noHost(predicate: Host => bool): bool =
+    machines.forall(m => not(predicate(hosts.get(m))))
+
+  val NoBegin = noHost(h => h.phase == "checking")
+  val NoPrepare = noHost(h => h.phase == "activate")
+  val NoContention = noHost(h => "other".in(h.owners))
+  val NoReboot = noHost(h => h.rebooted or h.phase == "interrupted")
+  val NoTrialVerification = noHost(h => h.trial != "none")
+  val NoConfirmation = noHost(h => h.decisions == [Fresh])
+  val NoTick = noHost(h => h.left == ConfirmTimeout - 1)
+  val NoActivation = noHost(h => h.phase == "waiting")
+  val NoDecision = noHost(h => h.phase == "profile" and h.decisions == [Fresh])
+  val NoPersistence = noHost(h => h.phase == "boot")
+  val NoDiscovery = noHost(h => h.phase == "recover" and h.paths.current == "B")
+  val NoRecovery = noHost(h => h.result == "rolled-back")
+  val NoBootVerification = noHost(h => h.verification.status != "none")
+
   val Expected =
     if (mode == "switch") { current: Target, profile: Target, boot: Target }
     else if (mode == "test") { ...Original, current: Target }

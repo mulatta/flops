@@ -85,6 +85,10 @@ module eval {
 
   action step = any { startProcess, force, endProcess, done }
 
+  val NoProcessStart = not(busy)
+  val NoForce = forced == Set()
+  val NoProcessEnd = Revisions.forall(r => phase.get(r) == "unread")
+
   val DiffOrder = all {
     busy implies
       (if (current.machines == Set()) phase.get(current.revision) == "unread"
