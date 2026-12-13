@@ -1,5 +1,6 @@
 use flops_protocol::{Event, Failure, Mode, Request, ResultKind, Verdict, Verification};
 use serde::Serialize;
+use std::sync::mpsc;
 
 use crate::cli::{Action, Target};
 use crate::eval::{Flake, Iets, Source};
@@ -106,6 +107,8 @@ pub fn run(
     let names = selection.resolve(&[&current])?;
     let machines = std::thread::scope(|scope| {
         let mut jobs = Vec::new();
+        let mut gates = Vec::new();
+        let (prepared, results) = mpsc::channel();
         for name in names {
             let machine = &current.machines[&name];
             let check = requested.check(&name, machine);
@@ -113,17 +116,40 @@ pub fn run(
                 check.clone()?;
             }
             let worker = iets.worker();
+            let prepared = prepared.clone();
+            let (gate, decision) = mpsc::channel();
+            gates.push(gate);
             jobs.push(scope.spawn(move || {
                 let mut row = Outcome {
                     name,
                     result: "failed".into(),
                     ..Default::default()
                 };
-                row.error = check
-                    .and_then(|()| deploy(&mut row, machine, flake, &worker, requested, timeout))
+                let ready = check
+                    .and_then(|()| prepare(&row.name, machine, flake, &worker, requested, timeout));
+                let _ = prepared.send(ready.is_ok());
+                drop(prepared);
+                row.error = ready
+                    .and_then(|ready| {
+                        if decision.recv().is_err() {
+                            return Err(Error::flops(
+                                "preparation-aborted",
+                                "Another machine failed to prepare",
+                            ));
+                        }
+                        deploy(&mut row, ready, worker.verbose)
+                    })
                     .err();
                 row
             }));
+        }
+        drop(prepared);
+        if (0..gates.len()).all(|_| results.recv() == Ok(true)) {
+            for gate in gates {
+                let _ = gate.send(());
+            }
+        } else {
+            drop(gates);
         }
         Ok::<_, Error>(
             jobs.into_iter()
@@ -172,16 +198,21 @@ impl Stored {
     }
 }
 
-fn deploy(
-    row: &mut Outcome,
+struct Prepared {
+    worker: Connection,
+    target: Machine,
+    bindings: flops_protocol::Bindings,
+}
+
+fn prepare(
+    name: &str,
     machine: &Machine,
     flake: &Flake,
     iets: &Iets,
     requested: &Destination,
     timeout: u32,
-) -> Result<(), Error> {
+) -> Result<Prepared, Error> {
     let verbose = iets.verbose;
-    let name = &row.name;
     let mut worker = Connection::open(machine, SESSION, true, verbose)?;
     worker.hello()?;
     match worker.event()? {
@@ -261,6 +292,23 @@ fn deploy(
         Event::Refused { error } => return Err(refusal(error)),
         _ => return Err(failed(format!("{name}: target was not ready"))),
     }
+    Ok(Prepared {
+        worker,
+        target,
+        bindings: reading.bindings,
+    })
+}
+
+fn deploy(
+    row: &mut Outcome,
+    Prepared {
+        mut worker,
+        target,
+        bindings,
+    }: Prepared,
+    verbose: bool,
+) -> Result<(), Error> {
+    let name = &row.name;
     worker.send(Request::Go)?;
     let mut result = worker.event()?;
     let mut verification = Ok(());
@@ -275,7 +323,7 @@ fn deploy(
             ));
         }
         row.verification = Some(check);
-        verification = confirm(&target, &reading.bindings, &token, verbose);
+        verification = confirm(&target, &bindings, &token, verbose);
         if verification.is_err() {
             row.verification = None;
         }

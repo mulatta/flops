@@ -130,7 +130,9 @@ pkgs.testers.runNixOSTest {
             cat ${inventory}
           fi ;;
         *"#.flops.data")
-          if [ -e /root/relay-probe ]; then
+          if [ -e /root/fleet-probe ]; then
+            ${pkgs.jq}/bin/jq '.machines.unprivileged.targetHost = "root@deployer"' ${inventory}
+          elif [ -e /root/relay-probe ]; then
             ${pkgs.jq}/bin/jq '.machines.target.buildHost = "root@deployer"' ${inventory}
           else
             cat ${inventory}
@@ -291,6 +293,18 @@ pkgs.testers.runNixOSTest {
       target.succeed(before + "/bin/switch-to-configuration boot")
       target.succeed("test $(readlink /var/lib/flops/boot) = " + before)
 
+      with subtest("a failed preparation aborts the whole selection"):
+          deployer_before = deployer.succeed("readlink /run/current-system")
+          deployer.succeed("touch /root/fleet-probe")
+          status, reply = deployer.execute(cli + "apply --all")
+          deployer.succeed("rm /root/fleet-probe")
+          rows = {row["name"]: row for row in json.loads(reply)["machines"]}
+          assert status != 0 and rows["target"]["error"]["code"] == "preparation-aborted", reply
+          assert rows["unprivileged"]["error"]["code"] == "protocol-mismatch", reply
+          assert deployer.succeed("readlink /run/current-system") == deployer_before
+          target.succeed("test $(readlink /run/current-system) = " + before)
+          target.succeed("test $(readlink /var/lib/flops/boot) = " + before)
+          target.succeed("test -z \"$(ls -A /run/flops/sessions)\"")
       current = json.loads(deployer.succeed(cli + "diff target --to gen:1"))
       assert current["machines"][0]["change"] == "same", current
       worker = "/run/current-system/flops/worker"

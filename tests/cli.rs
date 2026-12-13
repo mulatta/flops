@@ -56,6 +56,7 @@ case "$*" in
     touch "$root/$me"
     wait_for_file "$root/$other"
     if [ "$me" = alpha ]; then
+      wait_for_file "$root/web1-ready"
       echo '{"type":"refused","error":{"kind":"locked"}}'
       exit 0
     fi
@@ -76,6 +77,7 @@ case "$*" in
   done
   echo "$request" > "$root/request"
   echo '{"type":"ready"}'
+  [ "$(cat "$root/case")" != parallel ] || touch "$root/web1-ready"
   read -r go || exit 1
   [ "$go" = '{"type":"go"}' ] || exit 1
   if [ "$(cat "$root/case")" != premature ]; then
@@ -2574,15 +2576,11 @@ fn apply_checks_both_inventories_before_ssh() {
 }
 
 #[test]
-fn apply_all_deploys_concurrently_and_reports_every_result() {
+fn apply_all_aborts_ready_sessions_when_preparation_fails() {
     let repo = Repo::new("apply-all");
     let rev = repo.commit(&[(
         "flake.nix",
-        &flake(&[
-            machine("alpha", "alpha", &[]),
-            host("laptop", "darwin"),
-            machine("web1", "web1", &[]),
-        ]),
+        &flake(&[machine("alpha", "alpha", &[]), machine("web1", "web1", &[])]),
     )]);
     repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
     trial(&repo, &rev);
@@ -2590,14 +2588,12 @@ fn apply_all_deploys_concurrently_and_reports_every_result() {
     let (code, value) = repo.json(&["apply", "--all"]);
     assert_eq!(code, 3, "{value}");
     let rows = value["machines"].as_array().unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["name"], "alpha");
     assert_eq!(rows[0]["error"]["code"], "locked");
-    assert_eq!(rows[1]["error"]["code"], "unsupported-platform");
-    assert_eq!(rows[2]["name"], "web1");
-    assert_eq!(rows[2]["result"], "confirmed");
-    assert!(repo.root.join("confirmed").exists());
-    assert!(!repo.recorded("ssh").contains("laptop"));
+    assert_eq!(rows[1]["name"], "web1");
+    assert_eq!(rows[1]["error"]["code"], "preparation-aborted");
+    assert!(!repo.root.join("confirmed").exists());
 }
 
 #[test]

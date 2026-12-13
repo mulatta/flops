@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flops_worker::{
-    Confirmation, Effect, Event, Machine, Paths, Phase, Recovery, Refusal, Session, SessionId,
-    StorePath, Trial, TrialRecord, Verification, step,
+    Confirmation, Effect, Event, Machine, Paths, Phase, Recovery, Refusal, RootOwner, Session,
+    SessionId, StorePath, Trial, TrialRecord, Verification, step,
 };
 use quint_connect::{Config, Driver, Result, State, Step, quint_run};
 use serde::Deserialize;
@@ -510,5 +510,35 @@ fn activation_requires_observed_target_presence() -> Result {
         )
         .is_ok()
     );
+    Ok(())
+}
+
+#[test]
+fn fleet_no_barrier_counterexample_aborts_prepared_roots() -> Result {
+    let id = SessionId::from("one".to_owned());
+    let mut alpha = initial();
+    let mut beta = initial();
+    (alpha, _) = step(&alpha, Event::SessionStart(id.clone()))?;
+    (beta, _) = step(&beta, Event::SessionStart(id.clone()))?;
+    (alpha, _) = step(&alpha, Event::Realise(id.clone()))?;
+    (alpha, _) = step(&alpha, Event::Prepared(id.clone()))?;
+
+    assert_eq!(alpha.sessions[&id].phase, Phase::Ready);
+    assert_eq!(beta.sessions[&id].phase, Phase::Preparing { staged: false });
+    let (beta, failed) = step(&beta, Event::Abort(id.clone()))?;
+    let (alpha, aborted) = step(&alpha, Event::Abort(id.clone()))?;
+    assert!(failed.is_empty());
+    assert_eq!(
+        aborted,
+        [
+            Effect::DropRoots(RootOwner::Prepare(id.clone())),
+            Effect::ReleaseLock
+        ]
+    );
+    for machine in [alpha, beta] {
+        assert_eq!(machine.sessions[&id].phase, Phase::Idle);
+        assert_eq!(machine.paths, original());
+        assert!(machine.record.is_none());
+    }
     Ok(())
 }
