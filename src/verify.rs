@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+
+use flops_protocol::Readings;
 
 use crate::listener::{Listener, Protocol};
 use crate::machine::Observation;
@@ -133,15 +135,6 @@ impl PortCheck {
         let suffix = if n == 1 { "" } else { "s" };
         format!("{} ok, {n} problem{suffix}", self.ok)
     }
-}
-
-pub type Readings = BTreeMap<String, Unit>;
-
-#[derive(Deserialize)]
-pub struct Unit {
-    invocation: Option<String>,
-    reload: Option<String>,
-    start: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

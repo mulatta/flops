@@ -32,7 +32,8 @@ case " $* " in
   ;;
 esac
 case "$*" in
-*"systemd-run "*)
+*"/flops/worker session")
+  echo '{"type":"hello","protocol":1}'
   [ -e "$root/case" ] || exit 255
   if [ "$(cat "$root/case")" = parallel ]; then
     case "$*" in
@@ -43,19 +44,22 @@ case "$*" in
     touch "$root/$me"
     wait_for_file "$root/$other"
     if [ "$me" = alpha ]; then
-      echo '{"error":"locked"}'
+      echo '{"type":"refused","error":{"kind":"locked"}}'
       exit 0
     fi
   fi
-  echo '{"ready":true}'
+  echo '{"type":"available"}'
   read -r request || exit 1
   echo "$request" > "$root/request"
+  echo '{"type":"ready"}'
+  read -r go || exit 1
+  [ "$go" = '{"type":"go"}' ] || exit 1
   if [ "$(cat "$root/case")" != premature ]; then
     rm -f "$root/verified" "$root/confirmed"
     if [ -f "$root/readings" ]; then
       cat "$root/readings"
     else
-      printf '{"token":"%s","before":{},"after":{}}\n' "$issued"
+      printf '{"type":"waiting","token":"%s","before":{},"after":{}}\n' "$issued"
     fi
     wait_for_file "$root/verified"
     if [ -f "$root/end" ]; then
@@ -63,34 +67,31 @@ case "$*" in
       exit 0
     fi
     if [ ! -e "$root/confirmed" ]; then
-      echo '{"deploy":"test","result":"rolled-back"}'
+      echo '{"type":"end","deploy":"test","result":"rolled-back"}'
       exit 0
     fi
   fi
   case "$(cat "$root/case")" in
     lost-result) exit 255 ;;
-    recovery-failed) echo '{"deploy":"test","result":"failed","reason":"boot failed","errors":["Failed to restart hello.service"]}' ;;
-    *) echo '{"deploy":"test","result":"confirmed","generation":2,"rebootRequired":false}' ;;
+    recovery-failed) echo '{"type":"end","deploy":"test","result":"failed","reason":{"kind":"command","action":"install the boot entry","detail":"boot failed"},"errors":[{"kind":"command","action":"activate the system","detail":"Failed to restart hello.service"}]}' ;;
+    *) echo '{"type":"end","deploy":"test","result":"confirmed","generation":2,"rebootRequired":false}' ;;
   esac
   exit 0 ;;
-*"sh -s verify")
+*"/run/flops/worker confirm")
   trap 'touch "$root/verified"' EXIT
-  while IFS= read -r line; do
-    case "$line" in "s ready;"*) break ;; esac
-  done
   case "$(cat "$root/case")" in
     lost) exit 255 ;;
     key) echo "debug1: Server host key: ssh-ed25519 SHA256:OTHER" >&2 ;;
   esac
+  echo '{"type":"hello","protocol":1}'
   case "$(cat "$root/case")" in
-    token) sed 's/^fresh$/stale/' "$root/replies/trial" ;;
-    mismatch) sed 's/\[22\]/[443]/' "$root/replies/trial" ;;
-    unknown) sed 's/"enable":true/"unmodeled":["custom"]/' "$root/replies/trial" ;;
+    token|mismatch|unknown) cat "$root/replies/trial-$(cat "$root/case")" ;;
     *) cat "$root/replies/trial" ;;
   esac
-  echo '@flops ready'
-  if IFS= read -r token && [ "$token" = "$issued" ]; then
-    echo "$token" > "$root/confirmed"
+  if IFS= read -r request && [ "$request" = "{\"type\":\"confirm\",\"token\":\"$issued\"}" ]; then
+    echo "$issued" > "$root/confirmed"
+    if [ "$(cat "$root/case")" = lost-ack ]; then exit 255; fi
+    echo '{"type":"accepted"}'
   fi
   exit 0 ;;
 esac
@@ -2417,9 +2418,48 @@ fn trial(repo: &Repo, rev: &str) -> String {
         "current-model",
         r#"{"firewall":{"enable":true,"tcp":[22]}}"#.to_string() + "\n",
     ));
-    reply.push(("token", "fresh\n".into()));
-    repo.reply("trial", &sections(&reply));
+    trial_reply(repo, &reply);
     out
+}
+
+fn trial_reply(repo: &Repo, reply: &[(&str, String)]) {
+    let field = |name| {
+        reply
+            .iter()
+            .rfind(|(key, _)| *key == name)
+            .map(|(_, value)| value.as_str())
+            .unwrap_or_default()
+    };
+    let model = field("current-model");
+    for (suffix, token, model) in [
+        ("", "fresh", model.to_owned()),
+        ("-token", "stale", model.to_owned()),
+        ("-mismatch", "fresh", model.replace("[22]", "[443]")),
+        (
+            "-unknown",
+            "fresh",
+            model.replace(r#""enable":true"#, r#""unmodeled":["custom"]"#),
+        ),
+    ] {
+        let event = json!({
+            "type": "challenge",
+            "token": token,
+            "observation": {
+                "current": field("current").trim(),
+                "booted": field("booted").trim(),
+                "bootParts": field("boot-parts").lines().collect::<Vec<_>>(),
+                "failedUnits": field("failed").split_whitespace().collect::<Vec<_>>(),
+                "sockets": field("listeners"),
+                "interfaces": field("interfaces"),
+                "model": (!model.is_empty()).then_some(model)
+            }
+        });
+        std::fs::write(
+            repo.root.join(format!("replies/trial{suffix}")),
+            format!("{event}\n"),
+        )
+        .unwrap();
+    }
 }
 
 fn assert_recovery_advice(message: &str) {
@@ -2427,7 +2467,7 @@ fn assert_recovery_advice(message: &str) {
         "Fix the cause on the target and rerun the command",
         "retries recovery first",
         "remove /var/lib/flops/pending on the target before you repair it by hand",
-        "After the repair, you can remove the GC roots under /nix/var/nix/gcroots/flops",
+        "After the repair, you can remove the GC roots under /var/lib/flops/roots",
     ] {
         assert!(message.contains(detail), "missing {detail:?} in {message}");
     }
@@ -2440,12 +2480,16 @@ fn apply_reports_recovery_before_starting_another_trial() {
     repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
     for result in ["rolled-back", "failed"] {
         let event = json!({
+            "type": "end",
             "deploy": "old",
             "result": result,
-            "reason": "interrupted",
-            "errors": ["Failed to restart hello.service"]
+            "reason": {"kind": "interrupted"},
+            "errors": [{"kind": "command", "action": "activate the system", "detail": "Failed to restart hello.service"}]
         });
-        repo.stub("ssh", &format!("#!/bin/sh\necho '{event}'\n"));
+        repo.stub(
+            "ssh",
+            &format!("#!/bin/sh\necho '{{\"type\":\"hello\",\"protocol\":1}}'\necho '{event}'\n"),
+        );
         let (code, value) = repo.json(&["apply", "web1"]);
         assert_eq!(code, 2, "{value}");
         let row = &value["machines"][0];
@@ -2523,21 +2567,25 @@ fn only_a_fresh_connection_to_the_same_trial_can_confirm() {
         ("mismatch", 1),
         ("unknown", 1),
         ("ok", 0),
+        ("lost-ack", 0),
     ] {
         std::fs::write(repo.root.join("case"), case).unwrap();
         let (actual, value) = repo.json(&["apply", "web1"]);
         assert_eq!(actual, code, "{case} {value}");
-        assert_eq!(repo.root.join("confirmed").exists(), case == "ok");
-        if case == "ok" {
+        assert_eq!(
+            repo.root.join("confirmed").exists(),
+            matches!(case, "ok" | "lost-ack")
+        );
+        if matches!(case, "ok" | "lost-ack") {
             assert_eq!(value["machines"][0]["result"], "confirmed");
         }
     }
     assert_eq!(
         repo.recorded("ssh")
             .lines()
-            .filter(|l| l.contains("ControlPath=none") && l.ends_with("sh -s verify"))
+            .filter(|l| l.contains("ControlPath=none") && l.ends_with("/run/flops/worker confirm"))
             .count(),
-        6
+        7
     );
 }
 
@@ -2577,6 +2625,7 @@ fn a_trial_requires_evidence_for_each_restart_and_reload() {
         ("second", "success", "new", "match"),
     ] {
         let readings = json!({
+            "type": "waiting",
             "token": "fresh",
             "before": {"a.service": {"invocation": "first"}, "b.service": {"start": "old"}},
             "after": {"a.service": {"invocation": invocation}, "b.service": {"reload": reload, "start": start}},
@@ -2611,7 +2660,7 @@ fn a_trial_checks_ranges_and_interface_rules() {
     ));
     state.push(("current-model",r#"{"firewall":{"enable":true,"tcp":[22],"trustedInterfaces":["net1"],"interfaces":{"net0":{"udpRanges":[{"from":53,"to":54}]}}}}"#.to_string() + "\n"));
     state.push(("token", "fresh\n".into()));
-    repo.reply("trial", &sections(&state));
+    trial_reply(&repo, &state);
     std::fs::write(repo.root.join("case"), "ok").unwrap();
     let (code, value) = repo.json(&["apply", "web1", "--test"]);
     assert_eq!(code, 1, "{value}");
@@ -2647,7 +2696,7 @@ fn rollback_selects_the_previous_existing_generation_under_the_lock() {
         "{\"firewall\":{\"enable\":false}}\n".into(),
     ));
     trial.push(("token", "fresh\n".into()));
-    repo.reply("trial", &sections(&trial));
+    trial_reply(&repo, &trial);
     std::fs::write(repo.root.join("case"), "ok").unwrap();
     let (code, value) = repo.json(&["rollback", "web1", "--confirm-timeout", "13"]);
     assert_eq!(code, 0, "{value}");
@@ -2660,4 +2709,27 @@ fn rollback_selects_the_previous_existing_generation_under_the_lock() {
     reply.push(("profile", "system-2-link\n".into()));
     repo.reply("root@web1.test", &sections(&reply));
     assert_eq!(repo.json(&["rollback", "web1"]).0, 2);
+}
+
+#[test]
+fn apply_refuses_missing_or_incompatible_worker_hello() {
+    let repo = Repo::new("apply-worker-protocol");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    for reply in [r#"{"ready":true}"#, r#"{"type":"hello","protocol":0}"#] {
+        repo.stub("ssh", &format!("#!/bin/sh\necho '{reply}'\n"));
+        let (code, value) = repo.json(&["apply", "web1"]);
+        assert_eq!(code, 2, "{value}");
+        let error = &value["machines"][0]["error"];
+        assert_eq!(error["code"], "protocol-mismatch", "{value}");
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains("flops that built the running system"),
+            "{message}"
+        );
+        assert!(
+            message.contains("nixos-rebuild switch --target-host"),
+            "{message}"
+        );
+    }
 }

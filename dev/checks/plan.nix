@@ -2,6 +2,7 @@
   pkgs,
   lib,
   flops,
+  previous-flops,
 }:
 let
   keys = import "${pkgs.path}/nixos/tests/ssh-keys.nix" pkgs;
@@ -63,6 +64,16 @@ pkgs.testers.runNixOSTest {
         test ! -e /var/lib/fail-switch
       '';
 
+      system.build.previous =
+        (extendModules {
+          modules = [
+            {
+              disabledModules = [ ../../nix/module/deploy.nix ];
+              imports = [ "${previous-flops}/nix/module/deploy.nix" ];
+            }
+          ];
+        }).config.system.build.toplevel;
+
       system.build.changed =
         (extendModules {
           modules = [
@@ -102,7 +113,10 @@ pkgs.testers.runNixOSTest {
         iets
         pkgs.git
       ];
-      system.extraDependencies = [ changed ];
+      system.extraDependencies = [
+        changed
+        nodes.target.system.build.previous
+      ];
       nix.settings.substituters = lib.mkForce [ ];
     };
 
@@ -111,6 +125,10 @@ pkgs.testers.runNixOSTest {
     let
       changed = nodes.target.system.build.changed;
       flopsBin = lib.getExe' flops ".flops-wrapped";
+      oldBin =
+        lib.getExe' previous-flops.packages.${pkgs.stdenv.hostPlatform.system}.default
+          ".flops-wrapped";
+      previous = nodes.target.system.build.previous;
     in
     ''
       import json
@@ -193,7 +211,7 @@ pkgs.testers.runNixOSTest {
       target.succeed("test $(readlink /var/lib/flops/boot) = " + before)
       current = json.loads(deployer.succeed(cli + "diff target --to gen:1"))
       assert current["machines"][0]["change"] == "same", current
-      worker = "/run/current-system/flops/deploy"
+      worker = "/run/current-system/flops/worker"
       profile = "/nix/var/nix/profiles/system"
       def check_paths(current, expected_profile, boot):
           assert target.succeed("readlink -e /run/current-system").strip() == current
@@ -210,23 +228,38 @@ pkgs.testers.runNixOSTest {
           menu = target.succeed("grep -oE 'Configuration [0-9]+' /boot/grub/grub.cfg")
           return links, menu
 
-      paths = {"current": before, "profile": before, "boot": before}
+      paths = {"current": before, "profile": before, "hostKey": key}
       request = json.dumps({
+          "type": "prepare",
           "bound": {**paths, "target": "${changed}"},
           "timeout": 4, "mode": "switch",
-          "predict": {"restart": ["hello.service"], "reload": []},
+          "predict": {"restart": ["hello.service"], "reload": [], "start": [], "stop": [], "other": []},
       })
-      start = "systemd-run --collect --quiet --unit trial sh -c " + shlex.quote(
-          "echo " + shlex.quote(request) + " | " + worker
-      )
+      def session_command(request):
+          return (
+              "printf '%s\\n' " + shlex.quote(request) + " " + shlex.quote(json.dumps({"type": "go"}))
+              + " | " + worker + " session"
+          )
+
+      start = "systemd-run --collect --quiet --unit trial sh -c " + shlex.quote(session_command(request))
+      stale = json.loads(request)
+      stale["bound"]["profile"] = None
+      refused = target.succeed(session_command(json.dumps(stale))).splitlines()
+      assert json.loads(refused[-1]) == {"type": "refused", "error": {"kind": "binding-changed"}}, refused
+      check_paths(before, before, before)
+
       def start_trial():
           target.succeed(start)
           target.wait_until_succeeds("test -s /run/flops/token", timeout=30)
           target.succeed("test $(readlink /run/current-system) = ${changed}")
 
       start_trial()
-      assert json.loads(target.succeed(worker))["error"] == "locked"
-      target.succeed("touch /run/flops/stale")
+      locked = [json.loads(line) for line in target.succeed(worker + " session").splitlines()]
+      assert locked == [{"type": "hello", "protocol": 1}, {"type": "refused", "error": {"kind": "locked"}}], locked
+      roots = target.succeed("nix-store --gc --print-roots | grep /var/lib/flops/roots/")
+      rooted = {line.split(" -> ", 1)[1] for line in roots.splitlines()}
+      assert {"${changed}", before} <= rooted, roots
+      target.succeed("echo stale > /run/flops/confirmation")
       target.wait_until_fails("test -e /var/lib/flops/pending", timeout=30)
       check_paths(before, before, before)
 
@@ -241,19 +274,19 @@ pkgs.testers.runNixOSTest {
           target.succeed("rm /var/lib/flops/pending")
           target.wait_until_fails("systemctl is-active trial.service", timeout=30)
           check_paths(before, before, before)
-          target.fail("test -L /nix/var/nix/gcroots/flops/current")
+          target.fail("test -L /var/lib/flops/roots/0")
 
       with subtest("recovery can be retried after the switch lock times out"):
           original = generations()
           start_trial()
           hold_switch()
-          target.succeed("systemctl kill --signal=KILL trial.service")
+          target.succeed("systemctl kill --signal=KILL flops-session-'*'.service")
           target.wait_until_fails("systemctl is-active 'flops-recover*'", timeout=30)
-          target.succeed("test -s /var/lib/flops/pending && test -L /nix/var/nix/gcroots/flops/current")
+          target.succeed("test -s /var/lib/flops/pending && test -L /var/lib/flops/roots/0")
           target.succeed("systemctl stop hold-switch")
-          outcome = json.loads(target.succeed(worker + " recover"))
+          outcome = json.loads(target.succeed(worker + " recover").splitlines()[-1])
           assert outcome["result"] == "rolled-back", outcome
-          assert target.succeed(worker + " recover") == ""
+          assert json.loads(target.succeed(worker + " recover")) == {"type": "hello", "protocol": 1}
           check_recovery(original)
 
       with subtest("recovery waits for the switch lock after the worker dies"):
@@ -261,12 +294,12 @@ pkgs.testers.runNixOSTest {
           start_trial()
           token = target.succeed("cat /run/flops/token").strip()
           target.succeed(
-              f"flock {switch_lock} sh -ec 'systemctl kill --signal=KILL trial.service; "
-              f"touch /run/flops/{token}; sleep 3'"
+              f"flock {switch_lock} sh -ec 'systemctl kill --signal=KILL flops-session-*.service; "
+              f"echo {token} > /run/flops/confirmation; sleep 3'"
           )
           target.wait_until_fails("test -e /var/lib/flops/pending", timeout=14)
           check_recovery(original)
-          target.fail(f"test -e /run/flops/{token}")
+          target.fail("test -e /run/flops/confirmation")
 
       start_trial()
       target.reboot()
@@ -353,7 +386,7 @@ pkgs.testers.runNixOSTest {
           target.succeed("rm /var/lib/fail-switch")
           target.succeed(f"nix-env -p {profile} --set ${changed}")
           target.succeed("${changed}/bin/switch-to-configuration switch")
-          target.succeed("rm /nix/var/nix/gcroots/flops/*")
+          target.succeed("rm /var/lib/flops/roots/*")
           check_paths("${changed}", "${changed}", "${changed}")
           repaired = target.succeed("readlink " + profile)
           target.reboot()
@@ -412,5 +445,22 @@ pkgs.testers.runNixOSTest {
           assert status == 1 and outcome["result"] == "rolled-back", outcome
           assert "failBoot" in outcome["error"]["message"], outcome
           assert "hello.service" in outcome["error"]["message"], outcome
+
+      with subtest("the previous CLI can upgrade a machine after the new CLI refuses"):
+          target.succeed("rm /run/hello-fail")
+          deployer.succeed("nix --extra-experimental-features nix-command copy --no-check-sigs --to ssh-ng://root@target ${previous}")
+          target.succeed(f"nix-env -p {profile} --set ${previous}")
+          target.succeed("${previous}/bin/switch-to-configuration switch")
+          target.succeed("test -x /run/current-system/flops/deploy")
+          status, reply = deployer.execute(cli + "apply target")
+          error = json.loads(reply)["machines"][0]["error"]
+          assert status == 2 and error["code"] == "protocol-mismatch", (status, reply)
+          assert "flops that built the running system" in error["message"], error
+          assert "nixos-rebuild switch --target-host" in error["message"], error
+          deployer.succeed("${oldBin} --flake /root/inventory --json apply target")
+          check_paths("${changed}", "${changed}", "${changed}")
+          target.succeed("test -x /run/current-system/flops/worker")
+          deploy("apply target --test --to " + before)
+          check_paths(before, "${changed}", "${changed}")
     '';
 }

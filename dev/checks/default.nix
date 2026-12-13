@@ -183,6 +183,7 @@ in
   plan = import ./plan.nix {
     inherit pkgs lib;
     flops = flops.packages.${system}.default;
+    inherit (dev) previous-flops;
   };
 }
 // lib.optionalAttrs (system == "aarch64-darwin") {

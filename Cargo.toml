@@ -6,6 +6,7 @@ description = "Ops for Flake: compare, plan, and deploy machines built from a Ni
 repository = "https://github.com/mulatta/flops"
 
 [dependencies]
+flops-protocol = { path = "flops-protocol" }
 lexopt = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

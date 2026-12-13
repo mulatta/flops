@@ -1,26 +1,8 @@
-use serde::Serialize;
+pub use flops_protocol::{Bindings, Prediction};
 
 use crate::inventory::Machine;
 use crate::machine::{self, Sections};
 use crate::output::Error;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Bindings {
-    pub target: String,
-    pub host_key: String,
-    pub current: String,
-    pub profile: Option<String>,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
-pub struct Prediction {
-    pub stop: Vec<String>,
-    pub restart: Vec<String>,
-    pub reload: Vec<String>,
-    pub start: Vec<String>,
-    pub other: Vec<String>,
-}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Reading {

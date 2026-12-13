@@ -3,6 +3,7 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 
+use flops_protocol::TrialObservation;
 use serde::Serialize;
 
 use crate::compare::Model;
@@ -263,6 +264,40 @@ pub fn parse(class: Class, text: &str) -> Result<Observation, String> {
         generations: generations(section("generations")?)?,
         nixos,
         failed_units,
+        listeners,
+    })
+}
+
+pub fn trial(reading: TrialObservation) -> Result<Observation, String> {
+    let link = |out| Link {
+        out,
+        source: None,
+        revision: None,
+    };
+    let mut listeners = listener::ss(&reading.sockets, 0)?;
+    listener::name_interfaces(&mut listeners, &reading.interfaces);
+    let model = reading
+        .model
+        .as_deref()
+        .map(|text| {
+            serde_json::from_str(text)
+                .map(|model| Built {
+                    model: Arc::new(model),
+                    drv: None,
+                })
+                .map_err(|error| format!("current flops/model.json: {error}"))
+        })
+        .transpose()?;
+    Ok(Observation {
+        current: link(reading.current),
+        model,
+        profile: None,
+        generations: Vec::new(),
+        nixos: Some(Nixos {
+            booted: link(reading.booted),
+            boot_parts: Some(reading.boot_parts),
+        }),
+        failed_units: reading.failed_units,
         listeners,
     })
 }

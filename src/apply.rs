@@ -1,17 +1,17 @@
 use std::io::{BufRead, BufReader, PipeReader, Write};
 use std::process::{Child, Command, Stdio};
 
-use serde::{Deserialize, Serialize};
-use serde_json::json;
+use flops_protocol::{Event, Failure, Mode, PROTOCOL, Readings, Request, ResultKind};
+use serde::Serialize;
 
 use crate::cli::{Action, Target};
 use crate::eval::{Flake, Iets, Source};
 use crate::inventory::{Class, Inventory, Machine};
-use crate::machine::{self, Query, Sections};
+use crate::machine::{self, Query};
 use crate::output::{Error, Report};
 use crate::plan;
 use crate::reference::Ref;
-use crate::verify::{self, Readings, Verdict, Verification};
+use crate::verify::{self, Verdict, Verification};
 use crate::{Stored, System, resolve};
 
 #[derive(Serialize)]
@@ -138,8 +138,18 @@ pub fn run(
     Ok(Report::Apply(Deployment { machines }))
 }
 
-const WORKER: &str =
-    "exec systemd-run --quiet --collect --pipe --wait /run/current-system/flops/deploy";
+const SESSION: &str = "/run/current-system/flops/worker session";
+const CONFIRM: &str = "/run/flops/worker confirm";
+
+fn refusal(error: Failure) -> Error {
+    let code = match error {
+        Failure::Locked => "locked",
+        Failure::BindingChanged | Failure::InvalidConfirmation => "binding-changed",
+        Failure::ProtocolMismatch => "protocol-mismatch",
+        _ => "tool-failed",
+    };
+    Error::flops(code, error.to_string())
+}
 
 fn failed(message: impl ToString) -> Error {
     Error::flops("tool-failed", message.to_string())
@@ -174,8 +184,17 @@ impl Connection {
         })
     }
 
-    fn send(&mut self, text: &str) -> Result<(), Error> {
-        writeln!(self.child.stdin.as_mut().unwrap(), "{text}").map_err(failed)
+    fn send(&mut self, request: Request) -> Result<(), Error> {
+        let message = serde_json::to_string(&request).map_err(failed)?;
+        writeln!(self.child.stdin.as_mut().unwrap(), "{message}").map_err(failed)
+    }
+
+    fn hello(&mut self) -> Result<(), Error> {
+        match self.event() {
+            Ok(Event::Hello { protocol: PROTOCOL }) => Ok(()),
+            Err(error) if error.code == "unreachable" => Err(error),
+            _ => Err(refusal(Failure::ProtocolMismatch)),
+        }
     }
 
     fn next(&mut self) -> Result<String, Error> {
@@ -224,31 +243,6 @@ impl Drop for Connection {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(untagged, rename_all_fields = "camelCase")]
-enum Event {
-    Ready {
-        ready: bool,
-    },
-    Waiting {
-        token: String,
-        before: Readings,
-        after: Readings,
-    },
-    End {
-        deploy: String,
-        result: String,
-        generation: Option<u32>,
-        reboot_required: Option<bool>,
-        reason: Option<String>,
-        #[serde(default)]
-        errors: Vec<String>,
-    },
-    Refused {
-        error: String,
-    },
-}
-
 impl Stored {
     fn deployment(
         &self,
@@ -290,27 +284,23 @@ fn deploy(
 ) -> Result<(), Error> {
     let verbose = iets.verbose;
     let name = &row.name;
-    let mut worker = Connection::open(machine, WORKER, verbose)?;
+    let mut worker = Connection::open(machine, SESSION, verbose)?;
+    worker.hello()?;
     match worker.event()? {
-        Event::Ready { ready: true } => {}
-        Event::Refused { error } if error == "locked" => {
-            return Err(Error::flops(
-                "locked",
-                format!("{name}: another deployment holds the lock"),
-            ));
-        }
+        Event::Available => {}
+        Event::Refused { error } => return Err(refusal(error)),
         Event::End {
             result,
-            reason: Some(reason),
+            reason: Some(Failure::Interrupted),
             errors,
             ..
-        } if reason == "interrupted" => {
-            let message = if result == "rolled-back" {
+        } => {
+            let message = if result == ResultKind::RolledBack {
                 format!("{name}: recovered an interrupted trial. To deploy, rerun the command.")
             } else {
                 format!("{name}: failed to recover an interrupted trial.")
             };
-            return Err(with_recovery_errors(failed(message), &result, errors));
+            return Err(with_recovery_errors(failed(message), result, errors));
         }
         _ => return Err(failed(format!("{name}: target was not ready"))),
     }
@@ -360,16 +350,19 @@ fn deploy(
         system.out,
         serde_json::to_string(&reading.predict).unwrap()
     );
-    worker.send(
-        &json!({
-            "bound": reading.bindings,
-            "mode": if test {"test"} else {"switch"},
-            "generation": system.generation,
-            "timeout": timeout,
-            "predict": reading.predict
-        })
-        .to_string(),
-    )?;
+    worker.send(Request::Prepare {
+        bound: reading.bindings.clone(),
+        mode: if test { Mode::Test } else { Mode::Switch },
+        generation: system.generation,
+        timeout,
+        predict: reading.predict.clone(),
+    })?;
+    match worker.event()? {
+        Event::Ready => {}
+        Event::Refused { error } => return Err(refusal(error)),
+        _ => return Err(failed(format!("{name}: target was not ready"))),
+    }
+    worker.send(Request::Go)?;
     let mut result = worker.event()?;
     let mut verification = Ok(());
     if let Event::Waiting {
@@ -413,7 +406,7 @@ fn deploy(
             reason,
             errors,
         } => {
-            if result == "confirmed"
+            if result == ResultKind::Confirmed
                 && row
                     .verification
                     .as_ref()
@@ -423,7 +416,7 @@ fn deploy(
                 return Err(failed("target confirmed before trial verification"));
             }
             row.deploy = Some(deploy);
-            row.result = result;
+            row.result = result.as_str().into();
             row.generation = generation;
             row.reboot_required = reboot_required.map(|v| {
                 v || row
@@ -431,33 +424,37 @@ fn deploy(
                     .as_ref()
                     .is_some_and(|check| check.reboot_required)
             });
-            if row.result == "confirmed" {
+            if result == ResultKind::Confirmed {
                 return verification;
             }
             let error = verification.err().unwrap_or_else(|| {
                 Error::flops(
                     "deployment-failed",
-                    reason.unwrap_or_else(|| row.result.clone()),
+                    reason
+                        .map(|reason| reason.to_string())
+                        .unwrap_or_else(|| row.result.clone()),
                 )
             });
-            Err(with_recovery_errors(error, &row.result, errors))
+            Err(with_recovery_errors(error, result, errors))
         }
-        Event::Refused { error } => Err(Error::flops(&error, format!("{name}: {error}"))),
+        Event::Refused { error } => Err(refusal(error)),
         _ => Err(failed("missing deployment result")),
     }
 }
 
-fn with_recovery_errors(mut error: Error, result: &str, errors: Vec<String>) -> Error {
-    if result == "failed" {
+fn with_recovery_errors(mut error: Error, result: ResultKind, errors: Vec<Failure>) -> Error {
+    if result == ResultKind::Failed {
         error.message.push_str(
             "\nFix the cause on the target and rerun the command. flops retries recovery first.\n\
              Or remove /var/lib/flops/pending on the target before you repair it by hand.\n\
-             After the repair, you can remove the GC roots under /nix/var/nix/gcroots/flops.",
+             After the repair, you can remove the GC roots under /var/lib/flops/roots.",
         );
     }
     if !errors.is_empty() {
         error.message.push_str("\nRecovery errors\n");
-        error.message.push_str(&errors.join("\n"));
+        for failure in errors {
+            error.message.push_str(&format!("{failure}\n"));
+        }
     }
     error
 }
@@ -471,32 +468,32 @@ fn confirm(
     verbose: bool,
 ) -> Result<Verification, Error> {
     let bound = &reading.bindings;
-    let mut ssh = Connection::open(target, "sh -s verify", verbose)?;
-    let mut script = machine::script(Class::Nixos, Query::Model);
-    script.push_str(r#"s token; cat /run/flops/token || exit 1
-s ready; if IFS= read -r token && [ "$token" = "$(cat /run/flops/token)" ]; then touch "/run/flops/$token"; fi"#);
-    ssh.send(&script)?;
-    let mut text = String::new();
-    loop {
-        let line = ssh.next()?;
-        if line == "@flops ready\n" {
-            break;
-        }
-        text.push_str(&line);
-    }
-    let reply = Sections::new(&text);
-    if ssh.host_key.as_ref() != Some(&bound.host_key)
-        || reply.get("token").map_err(failed)?.trim() != token
-    {
+    let mut ssh = Connection::open(target, CONFIRM, verbose)?;
+    ssh.hello()?;
+    let Event::Challenge {
+        token: remote,
+        observation,
+    } = ssh.event()?
+    else {
+        return Err(refusal(Failure::InvalidConfirmation));
+    };
+    if ssh.host_key.as_ref() != Some(&bound.host_key) || remote != token {
         return Err(Error::flops(
             "binding-changed",
             "trial host key or token changed",
         ));
     }
-    let observed = machine::parse(Class::Nixos, &text).map_err(failed)?;
+    let observed = machine::trial(observation).map_err(failed)?;
     let check = verify::check(&observed, &bound.target, &reading.predict, before, after);
     if check.result == Verdict::Match {
-        ssh.send(token)?;
+        ssh.send(Request::Confirm {
+            token: token.into(),
+        })?;
+        match ssh.event() {
+            Ok(Event::Accepted) | Err(_) => {}
+            Ok(Event::Refused { error }) => return Err(refusal(error)),
+            Ok(_) => return Err(failed("unexpected confirmation acknowledgement")),
+        }
     }
     Ok(check)
 }

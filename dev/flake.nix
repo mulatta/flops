@@ -2,6 +2,10 @@
   description = "Inputs that only the flops tests use";
 
   inputs = {
+    previous-flops = {
+      url = "github:mulatta/flops/ccd77b4b806428493d87dad5aae2c7d37e8164a0";
+      inputs.nixpkgs.follows = "";
+    };
     nix-darwin = {
       url = "github:nix-darwin/nix-darwin";
       inputs.nixpkgs.follows = "";

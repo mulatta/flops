@@ -6,10 +6,7 @@
 }:
 let
   enabled = config.flops.flake != null;
-  deploy = pkgs.writeShellScript "flops-deploy" ''
-    export PATH=/run/current-system/sw/bin
-    exec ${pkgs.python3}/bin/python3 -I ${./deploy.py} "$@"
-  '';
+  worker = lib.getExe (pkgs.callPackage ../worker.nix { });
 in
 {
   options.system.build.installBootLoader = lib.mkOption {
@@ -21,7 +18,7 @@ in
         pkgs.writeShellScript "flops-install-boot-loader" ''
           set -eu
           ${lib.escapeShellArgs (lib.splitString " " (toString installer))} "$@"
-          ${pkgs.coreutils}/bin/install -d /var/lib/flops
+          ${pkgs.coreutils}/bin/install -dm700 /var/lib/flops
           ${pkgs.coreutils}/bin/ln -sfn "$1" /var/lib/flops/boot.new
           ${pkgs.coreutils}/bin/mv -Tf /var/lib/flops/boot.new /var/lib/flops/boot
         '';
@@ -30,8 +27,14 @@ in
   config = lib.mkIf enabled {
     system.systemBuilderCommands = ''
       mkdir -p $out/flops
-      ln -s ${deploy} $out/flops/deploy
+      ln -s ${worker} $out/flops/worker
     '';
+
+    systemd.tmpfiles.rules = [
+      "d /var/lib/flops 0700 root root -"
+      "d /run/flops 0700 root root -"
+      "d /run/flops/sessions 0700 root root -"
+    ];
 
     systemd.services.flops-recover = {
       description = "Recover an interrupted flops deployment";
@@ -45,7 +48,8 @@ in
         "!/run/nixos/switch-to-configuration.lock"
       ];
       restartIfChanged = false;
-      serviceConfig.ExecStart = "${deploy} recover";
+      environment.PATH = lib.mkForce "/run/current-system/sw/bin";
+      serviceConfig.ExecStart = "${worker} recover";
     };
   };
 }

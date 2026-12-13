@@ -196,6 +196,7 @@ name = "flops"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "flops-protocol",
  "lexopt",
  "quint-connect",
  "serde",

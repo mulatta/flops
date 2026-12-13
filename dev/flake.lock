@@ -28,6 +28,21 @@
         "url": "https://git.clan.lol/clan/clan-core/archive/main.tar.gz"
       }
     },
+    "crane": {
+      "locked": {
+        "lastModified": 1796168165,
+        "narHash": "sha256-YWX0RjFUUEPLpV0YAtHc9YNWkcR8Y7RDJ97E5Dmo5gE=",
+        "owner": "ipetkov",
+        "repo": "crane",
+        "rev": "5b11710bb76ad7a97764dc630775a89d34d8c019",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ipetkov",
+        "repo": "crane",
+        "type": "github"
+      }
+    },
     "data-mesher": {
       "inputs": {
         "flake-parts": [
@@ -94,6 +109,28 @@
         "type": "github"
       }
     },
+    "iets": {
+      "inputs": {
+        "crane": "crane",
+        "nixpkgs": [
+          "previous-flops",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796682722,
+        "narHash": "sha256-FI3c+i5BoDun5RAau5B2UBN7LSO9jfOPNPmHcq51Tio=",
+        "owner": "numtide",
+        "repo": "iets",
+        "rev": "be6a2f93510e8aed5506ede6c89391dafe15372b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "numtide",
+        "repo": "iets",
+        "type": "github"
+      }
+    },
     "nix-darwin": {
       "inputs": {
         "nixpkgs": []
@@ -125,11 +162,32 @@
         "url": "https://git.clan.lol/clan/nix-select/archive/main.tar.gz"
       }
     },
+    "previous-flops": {
+      "inputs": {
+        "iets": "iets",
+        "nixpkgs": []
+      },
+      "locked": {
+        "lastModified": 1797151689,
+        "narHash": "sha256-3FF8RFtZFQjPN666tUb4HXlUKPwUspNtmOufO/CL3xY=",
+        "owner": "mulatta",
+        "repo": "flops",
+        "rev": "ccd77b4b806428493d87dad5aae2c7d37e8164a0",
+        "type": "github"
+      },
+      "original": {
+        "owner": "mulatta",
+        "repo": "flops",
+        "rev": "ccd77b4b806428493d87dad5aae2c7d37e8164a0",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
         "clan-core": "clan-core",
         "flake-parts": "flake-parts",
-        "nix-darwin": "nix-darwin"
+        "nix-darwin": "nix-darwin",
+        "previous-flops": "previous-flops"
       }
     },
     "sops-nix": {

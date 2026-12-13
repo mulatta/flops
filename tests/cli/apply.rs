@@ -104,7 +104,10 @@ impl Apply {
         fs::write(repo.root.join("case"), self.case)?;
         fs::write(
             repo.root.join("end"),
-            format!("{}\n", json!({"deploy":"test","result":result})),
+            format!(
+                "{}\n",
+                json!({"type":"end","deploy":"test","result":result})
+            ),
         )?;
         let (code, value) = repo.json(&args);
         let row = &value["machines"][0];
@@ -120,7 +123,7 @@ impl Apply {
             repo.recorded("ssh")
                 .lines()
                 .any(|line| line.contains("ControlPath=none")
-                    && line.ends_with(&format!("{address} sh -s verify"))),
+                    && line.ends_with(&format!("{address} /run/flops/worker confirm"))),
             "expected a fresh connection to {address}: {}",
             repo.recorded("ssh")
         );
