@@ -17,10 +17,12 @@ You do not import the machine module yourself when you use the
 [inventory](inventory.md). The inventory imports it into every machine and sets
 `flops.flake`.
 
+When `flops.flake` is set, both platforms include the Rust worker at
+`/run/current-system/flops/worker`. nix-darwin supports `observe` only.
+
 ## Deploying on NixOS
 
-When `flops.flake` is set, the module includes the Rust deployment
-worker at `/run/current-system/flops/worker`. The boot installer records
+The boot installer records
 the system path after it installs the boot entry. The record tracks
 installer calls. Manual boot menu edits and firmware overrides can
 change what boots.

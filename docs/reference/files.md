@@ -10,11 +10,11 @@ Monitoring and other tools can read these files. `inputs.json` has a
 | `/run/current-system/flops/inputs.json` | The machine module, at build time | `flake.lock` changes |
 | `/run/current-system/flops/model.json` | The machine module, at build time | `flops.model` changes |
 | `/var/lib/flops/boot` | The NixOS boot installer | It successfully writes a boot entry |
-| `/run/current-system/flops/worker` | The NixOS module | The system closure changes |
+| `/run/current-system/flops/worker` | The NixOS and nix-darwin modules | The system closure changes |
 | `/var/lib/flops/pending` | The worker | It records the trial before activation and before a profile change. It removes the record after confirmation or successful recovery. |
 | `/var/lib/flops/roots/` | The worker | It registers indirect GC roots before trial activation. |
-| `/run/flops/lock` | The worker | It holds the lock during trial activation, confirmation, commit and recovery. |
-| `/run/flops/token` | The worker | It publishes the trial token after activation and clears it after the trial. |
+| `/run/flops/lock` | The worker | It holds the lock during planning, trial activation, confirmation, commit and recovery. |
+| `/run/flops/token` | The worker | It publishes the trial token after verification and clears it after the trial. |
 | `/run/flops/confirmation` | `flops-worker confirm` | It writes the current token after receiving that token on standard input. |
 | `/run/flops/worker` | The worker | It points to the worker that started the active trial. |
 | `/run/flops/sessions/<id>/` | The worker | Each preparing session keeps its lock and indirect GC roots here. |

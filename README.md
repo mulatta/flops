@@ -4,8 +4,8 @@ Ops for flakes. flops tells you what runs on each machine built from your
 flake, what a deploy of a given commit changes, and which of those answers
 were computed and which the machine reported. Use `plan` to preview unit changes
 on NixOS. After a merge, `flops apply web1` checks that `HEAD` is in
-`origin/main` and deploys it. flops verifies the trial over a fresh SSH
-connection before it commits the change.
+`origin/main` and deploys it. The target worker verifies the trial. flops confirms
+it over a fresh SSH connection before the worker commits the change.
 
 Declare the inventory in `flops.nix`. flops derives each machine's `class`
 from its `system`.
@@ -72,7 +72,8 @@ number. The worker refuses to read an unfamiliar trial record.
 
 Deploy the new system once with the flops version that built the running
 system. After that deployment succeeds, use the new CLI. If the old CLI
-is unavailable, use `nixos-rebuild switch --target-host`.
+is unavailable, use `nixos-rebuild switch --target-host`. On nix-darwin,
+install the new module with `darwin-rebuild switch` on the machine.
 
 ## Documentation
 

@@ -342,9 +342,10 @@ The unit can revert a trial after the CLI loses its SSH connection.
    If it finds one, it runs recovery and exits. It refuses if another
    deployment holds the lock.
 2. The CLI observes the machine and copies the target. In a separate SSH
-   session, it runs `nix-store --realise` and
-   `switch-to-configuration dry-activate`. It sends the prediction and target
-   path to the worker.
+   connection, `flops-worker plan` takes the machine lock, runs
+   `nix-store --realise` without a GC root, and runs
+   `switch-to-configuration dry-activate`. The CLI sends that prediction
+   and the target path to the session.
 3. The worker realises the target with an indirect GC root in its session
    directory, takes the deployment lock and checks that the system paths
    still match the prediction. It reports that it is ready. The CLI sends
@@ -352,9 +353,10 @@ The unit can revert a trial after the CLI loses its SSH connection.
 4. The worker writes the trial record and registers the persistent roots.
    It activates the target with `switch-to-configuration test` and starts the
    confirmation timer.
-5. The CLI opens a fresh SSH connection to the trial's worker. It checks
-   the SSH host key, reads the current token and verifies the running
-   system. If verification passes, it sends the token to `confirm`.
+5. The worker verifies the running system against the prediction. A failed
+   verdict triggers recovery. After a passing verdict, the worker publishes
+   the token. The CLI opens a fresh SSH connection to `flops-worker confirm`,
+   checks the host key and challenge, and sends the token.
 6. On confirmation the worker updates the profile and runs
    `switch-to-configuration boot` for a switch. A rollback selects an
    existing generation. A test leaves the profile and boot entry alone.
@@ -388,12 +390,14 @@ on the target. This cancels recovery at the next boot or deployment.
 After the repair, you can remove the GC roots under
 `/var/lib/flops/roots`.
 
-The CLI compares the predicted unit changes with readings taken before
+The worker compares the predicted unit changes with readings taken before
 and after trial activation. A restart must change the unit's `InvocationID`.
-The target sends the readings to the CLI over SSH. Only the recovery state
-needs to survive a reboot.
+The worker sends the verdict to the CLI. Only the recovery state needs to
+survive a reboot.
 
-The NixOS system closure contains the Rust worker. The worker that
+Both NixOS and nix-darwin include the worker in the system closure. Only
+NixOS supports planning and deployment. The CLI runs worker subcommands
+and Nix store copies over SSH. The worker that
 started the trial also handles confirmation, even after trial activation
 changes `/run/current-system`.
 

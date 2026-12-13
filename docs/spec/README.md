@@ -44,14 +44,14 @@ as `T`. The model tracks system paths and omits generation numbers.
 
 | Mode | Running system at success | Profile | Next boot | Confirmation |
 | --- | --- | --- | --- | --- |
-| `switch` | T | T | T | After a fresh connection passes verification |
-| `test` | T | P | B | After a fresh connection passes verification |
+| `switch` | T | T | T | After verification and fresh confirmation |
+| `test` | T | P | B | After verification and fresh confirmation |
 | `boot` | C | T | T | A separate check after reboot |
 
 The CLI uses `switch` by default and selects `test` with `--test`.
 Only the model includes `boot`.
 
-TLC checks eight invariants in `safety` and three temporal properties in
+TLC checks nine invariants in `safety` and three temporal properties in
 `progress`. It checks one machine and two concurrent machines. Each machine takes
 its own lock and reports its own result. A busy lock refuses that machine
 only. An operator who needs a particular order runs separate commands.
@@ -65,8 +65,9 @@ bound host key, and the current token. TLC tries a surviving SSH session,
 an old address, a different key, and a stale token. It also checks what
 happens when only the old address works or the new name fails to resolve.
 
-A failed trial check leaves the timer running in both `switch` and `test`
-mode. To test `VerifiedTrial`, remove the guard `h.trial == "pass"` from `confirm`
+The worker checks the trial locally. A failed verdict leads to recovery
+without publishing a confirmation token or waiting for the timer. To test
+`VerifiedTrial`, remove the guard `q.token == trialToken(h)` from `confirm`
 and run `quint verify docs/spec/apply.qnt --backend tlc --invariant VerifiedTrial`
 in the development shell.
 TLC reports a violation after four transitions. The target accepts a
@@ -108,8 +109,9 @@ its indirect root in the same step. `prepared` acquires the lock and reports
 `Ready`. A plan holds the same lock for its dry activation.
 
 `go` writes the trial record and transfers the roots before `activate`
-changes the current path. The worker checks the trial before it accepts a
-confirmation. A fresh connection must send the current token. Confirmation
+changes the current path. The model assigns a token during activation.
+The worker publishes the token only after the trial passes verification.
+A fresh connection must send the current token. Confirmation
 and timeout compete for the same decision. A commit changes the profile and
 drops the trial roots. Reboot clears the sessions, lock, and token, then
 boots the profile. Recovery keeps the record and trial roots if rollback

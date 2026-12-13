@@ -35,7 +35,7 @@ over it.
 | `help` | This list. With `--json`, the format version, the commands with the tags of their effects, and the exit codes, as in [help](json.md#help) | None |
 | `version` | The version of flops. With `--json`, `{"version": "…"}`. | None |
 | `machines` | List each machine's name, class, system, tags, and targetHost. | None |
-| `status [HOST…] [--all]` | One row per machine with its state, name, source, reboot requirement, and failed units. See [Status table](#status-table). | Read |
+| `status [HOST…] [--all]` | One row per machine with its state, name, source, reboot requirement, failed units, and the worker verdict when available. See [Status table](#status-table). | Read |
 | `show [HOST]` | The active system, profile, failed services, and listening ports. See [Show table](#show-table). | Read |
 | `generations [HOST]` | One row per generation. The newest generation with the current or booted path carries the corresponding mark. | Read |
 | `diff [HOST…] [--all] [--from REF] [--to REF]` | One row per system or model change. An unchanged machine has one `same` row. | Read without `--from` or with a generation on either side |
@@ -65,9 +65,10 @@ Otherwise the path must be in the machine's store or in a cache it trusts.
 
 The dry-activation session uses `ssh -v -o ControlPath=none`. The plan binds
 the fingerprint of the last server host key or certificate verified by SSH.
-This session checks the UID and current system again, reads the profile,
-realises the target, and runs the dry activation. A change since the first
-check can stop activation after the copy. The plan registers no GC root.
+The worker takes the machine lock after the copy. It rechecks the
+current system, reads the profile, realises the target, and runs dry
+activation. A plan and a ready or active deployment cannot use the same
+machine lock concurrently. The plan registers no GC root.
 
 The text table lists one row per unit to stop, restart, reload, or start.
 The JSON result includes every selected machine and the other dry-activation
@@ -101,9 +102,10 @@ the deployment lock and checks the predicted system paths. It then
 waits for the signal to start the trial. flops writes the prediction
 to standard error before it sends that signal.
 
-The target runs `switch-to-configuration test`. A second SSH connection
+The target runs `switch-to-configuration test` and verifies the trial.
+A passing verdict publishes the confirmation token. A second SSH connection
 to the target revision's address must present the same host key and
-the token for this trial. After verification, a switch sets the profile
+the token for this trial. After confirmation, a switch sets the profile
 and runs `switch-to-configuration boot`. Without confirmation, the target
 tries to restore the original paths. If the worker exits during the trial,
 a separate service takes the same lock and runs recovery. Recovery resumes
@@ -129,7 +131,7 @@ exists, flops reports `no previous generation` and exits with code 2.
 
 flops resolves the generation through its revision or source link, checks
 the inventory assertions, and requires the exact recorded system path.
-It runs the same dry activation, trial, and fresh SSH verification as
+It runs the same dry activation, trial, and fresh SSH confirmation as
 `apply`. On confirmation, the target runs `nix-env --switch-generation`
 and installs the boot entry. This creates no new generation. If installation
 fails, the target tries to restore the original profile generation, boot entry,
@@ -137,8 +139,8 @@ and running system.
 
 ## Verifying a system
 
-During a trial, `apply` and `rollback` check the running path, reboot
-requirement, failed units, and listening ports. The path must equal the target.
+During a trial, the worker checks the running path, reboot requirement,
+failed units, and listening ports. The path must equal the target.
 Failed units count as a mismatch. A reboot requirement is informational.
 
 flops compares every predicted restart with the unit's `InvocationID`
@@ -152,8 +154,10 @@ trusted interface. A wildcard listener matches any interface. Port ranges
 include both endpoints. When the firewall is disabled, listeners need
 no opening. A missing model or an `unmodeled` rule gives `unknown`.
 
-flops confirms the trial only if every check matches. A mismatch or an
-unknown result leaves the timer running.
+The worker rolls back as soon as a check returns a mismatch or the
+overall result is unknown.
+
+`status` shows the verdict when the running system has a model.
 
 ## Migrating from `status --to`
 
@@ -180,19 +184,21 @@ flops stops before it connects. Update the flake's flops input and remove
 any `targetHost = null;` declarations. If SSH cannot resolve the host name,
 flops exits with code 75.
 
-flops sends the commands for one observation on standard input to `ssh`.
+flops asks the running system's worker for one observation. A protocol
+mismatch appears in that machine's status row with the upgrade procedure.
+The other machines still report their observations.
 
 ```
-ssh -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- TARGETHOST sh -s
+ssh -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- TARGETHOST /run/current-system/flops/worker observe
 ```
 
 On both platforms, flops reads the current system, the system profile and its
 generations, and each system's `flops/source` and `flops/revision`.
 `status` reads the selected machines in parallel.
 
-`diff` and `plan` read the current system's `flops/model.json` in the same
-SSH session. An unreadable or malformed model stops the command with
-`tool-failed`.
+The observation includes the running system's model and deriver when
+available. The worker reports `tool-failed` if an existing model is
+unreadable or malformed.
 
 On NixOS, flops also reads the booted system and compares its `kernel`,
 `initrd`, and `kernel-modules` links with the current system's links.

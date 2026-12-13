@@ -67,7 +67,9 @@ When SSH cannot reach a machine, `status` reports each missing value as
 
 `machines` contains one entry per selected machine. If flops cannot read a
 machine, its entry contains the error and the other entries remain available.
-The [status table](cli.md#status-table) shows a subset of these fields.
+When the machine has a model, its entry also includes `verification` with
+the [worker verdict](#trial-verification). The [status table](cli.md#status-table)
+shows a subset of these fields.
 
 ```json
 {
@@ -255,7 +257,8 @@ could not check the trial. Otherwise it reports the
 `failedUnits`, `ports`, `restarts`, `reloads`, and `result`.
 The result is `"match"`, `"mismatch"`, or `"unknown"`. A mismatch takes
 precedence over missing evidence. The `restarts` and `reloads` maps give
-the result for each predicted unit. The `ports` object contains its own
+the result for each predicted unit. An observation outside a trial has no
+predicted units. The `ports` object contains its own
 `result`, the count `ok`, and the `missing` and `unexpected` lists.
 
 ## Preview
