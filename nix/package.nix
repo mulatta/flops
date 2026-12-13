@@ -16,6 +16,7 @@ rustPlatform.buildRustPackage {
     fileset = lib.fileset.unions [
       ../Cargo.toml
       ../Cargo.lock
+      ../flops-worker
       ../docs/spec/apply.qnt
       ../src
       ../tests
@@ -23,6 +24,14 @@ rustPlatform.buildRustPackage {
   };
 
   cargoLock.lockFile = ../Cargo.lock;
+  cargoBuildFlags = [
+    "-p"
+    "flops"
+  ];
+  cargoTestFlags = [
+    "-p"
+    "flops"
+  ];
 
   __structuredAttrs = true;
   strictDeps = true;

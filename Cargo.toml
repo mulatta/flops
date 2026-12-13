@@ -13,3 +13,7 @@ serde_json = "1"
 [dev-dependencies]
 anyhow = "1"
 quint-connect = "0.1.2"
+
+[workspace]
+members = ["flops-worker"]
+resolver = "3"
