@@ -3,10 +3,6 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    iets = {
-      url = "github:numtide/iets";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
   };
 
   outputs =
@@ -29,9 +25,7 @@
       pkgsFor = eachSystem (system: import nixpkgs { inherit system; });
 
       packages = eachSystem (system: {
-        default = pkgsFor.${system}.callPackage ./nix/package.nix {
-          iets = self.inputs.iets.packages.${system}.default;
-        };
+        default = pkgsFor.${system}.callPackage ./nix/package.nix { };
         flops-worker = pkgsFor.${system}.callPackage ./nix/worker.nix { };
       });
 

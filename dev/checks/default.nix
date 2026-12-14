@@ -64,7 +64,7 @@ in
 {
   source-only = import ./source-only.nix {
     inherit pkgs;
-    iets = flops.inputs.iets.packages.${system}.default;
+    inherit (pkgs) iets;
     pairs = {
       nixos = {
         a = linked (nixos "a");
