@@ -34,7 +34,6 @@
       devShells = eachSystem (system: {
         default = import ./nix/devshell.nix {
           pkgs = pkgsFor.${system};
-          inherit self;
           formatter = formatter.${system};
         };
       });

@@ -1,6 +1,5 @@
 {
   pkgs,
-  self,
   formatter,
 }:
 pkgs.mkShell {
@@ -8,7 +7,7 @@ pkgs.mkShell {
     pkgs.cargo
     pkgs.quint
     pkgs.rustc
-    self.inputs.iets.packages.${pkgs.stdenv.hostPlatform.system}.default
+    pkgs.iets
     formatter
   ];
 }
