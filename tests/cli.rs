@@ -49,6 +49,10 @@ wait_for_file() {
 printf '%s\n' "$*" >> "$root/ssh.args"
 [ ! -e "$root/unreachable" ] || exit 255
 for command; do :; done
+if [ -e "$root/nushell" ] && printf '%s\n' "$command" | sed "s/'[^']*'//g" | grep -q '&&'; then
+  echo "Error: nu::parser::shell_andand" >&2
+  exit 1
+fi
 case "$*" in
 *" build --print-out-paths "*)
   [ -e "$root/fallback" ] || { echo "error: cannot build the worker" >&2; exit 1; }
@@ -63,6 +67,10 @@ case "$*" in
   rm -f "$root/fallback-link"
   touch "$root/fallback-removed"
   exit 0 ;;
+*" /nix/var/nix/profiles/system-"*"-link/flops/worker")
+  [ -d "$root/profiles" ] || exit 0
+  eval "$(printf '%s\n' "$command" | sed "s|/nix/var/nix/profiles|$root/profiles|g")"
+  exit ;;
 *" /run/current-system/flops/worker")
   [ ! -e "$root/missing" ] || exit 1
   if [ -d "$root/fs" ]; then
@@ -3474,6 +3482,81 @@ fn darwin_reads_through_the_worker_of_this_revision_and_warns_to_switch() {
     assert_eq!(code, 0, "{value}");
     assert_eq!(value["worker"], format!("{FALLBACK}/bin/flops-worker"));
     assert!(stderr.contains("darwin-rebuild switch"), "{stderr}");
+}
+
+#[test]
+fn rollback_refuses_a_generation_without_a_worker() {
+    let repo = Repo::new("rollback-unmanaged");
+    repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    let mut reply = nixos(B, "", B, "");
+    reply.push(("profile", "system-5-link\n".into()));
+    reply.push(("generations", format!("2 {A}\n5 {B}\n")));
+    repo.reply("root@web1.test", &sections(&reply));
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    std::fs::create_dir_all(repo.root.join("profiles")).unwrap();
+    let (code, value) = repo.json(&["rollback", "web1"]);
+    assert_eq!(code, 2, "{value}");
+    let error = &value["machines"][0]["error"];
+    assert_eq!(error["code"], "unmanaged-generation", "{value}");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("generation 2") && message.contains("--switch-generation 2"),
+        "{message}"
+    );
+    assert!(!repo.recorded("session").contains("prepare"));
+    assert!(
+        repo.recorded("ssh")
+            .contains(r#"-- root@web1.test sh -c 'test -f "$1" && test -x "$1"' sh /nix/var/nix/profiles/system-2-link/flops/worker"#),
+        "{}",
+        repo.recorded("ssh")
+    );
+}
+
+#[test]
+fn rollback_probes_the_worker_through_a_posix_shell() {
+    let repo = Repo::new("rollback-nushell");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    let out = repo.out(&rev);
+    let mut reply = nixos(B, "", B, "");
+    reply.push(("profile", "system-5-link\n".into()));
+    reply.push(("generations", format!("2 {out} - {rev}\n5 {B}\n")));
+    repo.reply("root@web1.test", &sections(&reply));
+    repo.reply_plan("root@web1.test", &planned(B, &out, ""));
+    let mut trial = nixos(&out, "", B, "");
+    trial.push((
+        "current-model",
+        "{\"firewall\":{\"enable\":false}}\n".into(),
+    ));
+    trial.push(("token", "fresh\n".into()));
+    trial_reply(&repo, &trial);
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    let worker = repo.root.join("profiles/system-2-link/flops/worker");
+    std::fs::create_dir_all(worker.parent().unwrap()).unwrap();
+    std::fs::write(&worker, "").unwrap();
+    std::fs::set_permissions(&worker, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::write(repo.root.join("nushell"), "").unwrap();
+    let (code, value) = repo.json(&["rollback", "web1"]);
+    assert_eq!(code, 0, "{value}");
+    assert!(repo.root.join("confirmed").exists());
+}
+
+#[test]
+fn rollback_refuses_a_generation_whose_worker_is_a_directory() {
+    let repo = Repo::new("rollback-directory");
+    repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    let mut reply = nixos(B, "", B, "");
+    reply.push(("profile", "system-5-link\n".into()));
+    reply.push(("generations", format!("2 {A}\n5 {B}\n")));
+    repo.reply("root@web1.test", &sections(&reply));
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    std::fs::create_dir_all(repo.root.join("profiles/system-2-link/flops/worker")).unwrap();
+    let (code, value) = repo.json(&["rollback", "web1"]);
+    assert_eq!(code, 2, "{value}");
+    assert_eq!(
+        value["machines"][0]["error"]["code"], "unmanaged-generation",
+        "{value}"
+    );
+    assert!(!repo.recorded("session").contains("prepare"));
 }
 
 #[test]

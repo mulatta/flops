@@ -342,6 +342,7 @@ in `ref` and the fetched commit in `rev`. For a store path or generation,
 | `preparation-aborted` | This machine reached Ready, and another machine in the selection failed to prepare. The CLI ended the session before the trial. |
 | `deployment-failed` | The trial failed verification or the target did not confirm. Check the machine's `result` and `verification`. |
 | `protocol-mismatch` | The target worker did not report the protocol this CLI requires, and flops could not build a matching worker on the machine. The message gives the build error. Follow the [upgrade procedure](../../README.md#upgrading-flops). The exit code is 2. |
+| `unmanaged-generation` | `rollback` found no `flops/worker` in the previous generation. See [Rolling back](cli.md#rolling-back). The exit code is 2. |
 | `deployment-unknown` | The deployment outcome is unknown even though verification passed. The exit code is 76. |
 
 ### Interrupted trials

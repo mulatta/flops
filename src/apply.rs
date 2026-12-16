@@ -272,6 +272,15 @@ fn prepare(
                     .rev()
                     .find(|g| state.profile.is_some_and(|n| g.number < n))
                     .ok_or_else(|| Error::usage(format!("{name} has no previous generation")))?;
+                let number = previous.number;
+                if !crate::worker::installed(machine, number, verbose)? {
+                    return Err(Error::flops(
+                        "unmanaged-generation",
+                        format!(
+                            "{name}: generation {number} has no flops worker, so flops cannot keep its boot record or recover it. Roll back on the machine with `nix-env -p /nix/var/nix/profiles/system --switch-generation {number}` and `/nix/var/nix/profiles/system/bin/switch-to-configuration switch`, or with `nixos-rebuild switch --rollback`."
+                        ),
+                    ));
+                }
                 (Ref::Generation(previous.number), false)
             };
             let observed = resolve::on_machine(name, &state, &reference)?;

@@ -105,8 +105,10 @@ The build needs three things:
 - Root over SSH. Without root, the machine builds the worker without
   rooting it, and a garbage collection can remove it.
 
-On nix-darwin, flops reads the machine through the built worker and tells
-you to install the new module with `darwin-rebuild switch` on the machine.
+`rollback` refuses a generation without the flops module. Roll back on the
+machine instead. On nix-darwin, flops reads the machine through the built
+worker and tells you to install the new module with `darwin-rebuild switch`
+on the machine.
 
 When the build is not possible, deploy the new system once with the flops
 version that built the running system, or use

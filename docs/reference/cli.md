@@ -167,6 +167,14 @@ To control the order, run `flops apply HOST` separately for each machine.
 `flops rollback HOST` takes the same lock as `apply`. It selects the highest
 existing generation number below the current profile generation. If none
 exists, flops reports `no previous generation` and exits with code 2.
+If `/nix/var/nix/profiles/system-N-link/flops/worker` is not an executable file
+for that generation `N`, flops refuses it with
+`unmanaged-generation` and exit code 2 before the session prepares
+anything. A system without the flops module writes no boot record and has
+no recovery service. Roll back on the machine with `nix-env -p
+/nix/var/nix/profiles/system --switch-generation N` and the generation's
+`bin/switch-to-configuration switch`, or with `nixos-rebuild switch
+--rollback`.
 
 flops resolves the generation through its revision or source link, checks
 the inventory assertions, and requires the exact recorded system path.

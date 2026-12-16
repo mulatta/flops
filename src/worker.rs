@@ -185,6 +185,26 @@ pub fn settle(machine: &Machine, verbose: bool) {
     }
 }
 
+pub fn installed(machine: &Machine, generation: u32, verbose: bool) -> Result<bool, Error> {
+    let worker = format!("/nix/var/nix/profiles/system-{generation}-link/flops/worker");
+    let output = ssh(
+        machine,
+        &format!(r#"sh -c 'test -f "$1" && test -x "$1"' sh {worker}"#),
+        verbose,
+    )?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(Error::flops(
+            "tool-failed",
+            format!(
+                "could not check {worker}: {}",
+                String::from_utf8_lossy(&output.stderr).trim_end()
+            ),
+        )),
+    }
+}
+
 fn note(machine: &Machine, path: &str) {
     let installable = installable().unwrap_or_default();
     let switch = match machine.config.class {

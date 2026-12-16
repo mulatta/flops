@@ -302,6 +302,13 @@ pkgs.testers.runNixOSTest {
           machine = json.loads(deployer.succeed(cli + "status target"))["machines"][0]
           assert "worker" not in machine, machine
 
+      with subtest("rollback refuses a generation without the flops module"):
+          status, reply = deployer.execute(cli + "rollback target")
+          error = json.loads(reply)["machines"][0]["error"]
+          assert status == 2 and error["code"] == "unmanaged-generation", (status, reply)
+          assert target.succeed("readlink -e /run/current-system").strip() == "${managed}"
+          assert target.succeed("readlink /nix/var/nix/profiles/system").strip() == "system-2-link"
+
       def apply(system):
           deployer.succeed(("touch" if system == "${drifted}" else "rm -f") + " /root/drifted")
           status, reply = deployer.execute(cli + "apply target 2>/tmp/stderr")
