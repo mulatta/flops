@@ -48,6 +48,7 @@ the preparation failure.
 | `flops.source.enable` | boolean | `false` | Link the source of `flops.flake` at `$out/flops/source` in the system. The whole source then reaches every machine's store. |
 | `flops.revision` | null or commit | `flops.flake.rev`, else `flops.flake.dirtyRev`, else `null` | The commit that the system is built from, written to `$out/flops/revision`. The inventory sets it for the machines it declares. While it is `null`, the file is absent. |
 | `flops.inputs.enable` | boolean | `true` | Write `$out/flops/inputs.json` from the `flake.lock` of `flops.flake`. |
+| `flops.state.<name>.folders` | list of absolute paths | `[]` | Paths that hold data the machine cannot rebuild. A backup or persistence module reads them. flops itself copies nothing. See [`flops.state`](#flopsstate). |
 | `flops.model` | read-only submodule | computed | The model of this system that the CLI compares. See [Model](#model). |
 
 The flake type keeps the flake as one definition that the module system
@@ -114,6 +115,33 @@ A flake without a `flake.lock` in its source fails evaluation while this
 option is on. Nix writes no `flake.lock` for a flake without inputs, and a
 `flake.lock` that git does not track is not in the source.
 
+### `flops.state`
+
+Each attribute names one group of state, usually after the service that owns
+it. The module only collects the paths. It adds nothing to the system, and it
+does not check that a path exists.
+
+```nix
+flops.state.postgresql.folders = [ "/var/backup/postgresql" ];
+```
+
+A module that backs up or persists data reads
+`config.flops.state`, so a service declares its state once, wherever its
+other options live. The shape matches `clan.core.state.<name>.folders`.
+`<name>` is a submodule, so later fields such as hooks can join `folders`
+without changing existing definitions.
+
+## Evaluation checks
+
+When `flops.flake` is set on NixOS, evaluation fails unless some module
+defines `system.stateVersion`. NixOS itself only warns and falls back to the
+release of nixpkgs, which silently changes the data formats that some
+services choose by `stateVersion` when nixpkgs is updated. The check compares
+the option's priority with that of `lib.mkOptionDefault`, so a definition with
+`lib.mkDefault` passes. No option turns the check off.
+
+nix-darwin is not checked.
+
 ## Model
 
 When `flops.flake` is set, the module writes `builtins.toJSON config.flops.model`
@@ -126,6 +154,7 @@ file over SSH.
 | Attribute | Type | Content |
 |---|---|---|
 | `class` | `"nixos"` or `"darwin"` | The platform |
+| `stateVersion` | null or string | `system.stateVersion` on NixOS. `null` on nix-darwin. |
 | `units.<name>.textHash` | string | The SHA-256 of `systemd.units.<name>.text`, store paths included. Two systems differ in a unit when this hash differs. A rebuilt package that the unit refers to changes the hash, because it changes the unit file that `switch-to-configuration` compares. |
 | `units.<name>.restartIfChanged` | null or boolean | From `systemd.services.<name>`. `null` for a unit that `systemd.services` does not declare. |
 | `units.<name>.reloadIfChanged` | null or boolean | The same |

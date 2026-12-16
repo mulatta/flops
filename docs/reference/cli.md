@@ -40,7 +40,7 @@ over it.
 | `generations [HOST]` | One row per generation. The newest generation with the current or booted path carries the corresponding mark. | Read |
 | `diff [HOST…] [--all] [--from REF] [--to REF]` | One row per system or model change. An unchanged machine has one `same` row. | Read without `--from` or with a generation on either side |
 | `plan [HOST…] [--all] [--to REF]` | Preview closure preparation and unit actions. The default target is `HEAD`. | Runs the target's dry activation as root and adds store paths |
-| `apply HOST\|--all [--to REF] [--test] [--confirm-timeout SECONDS]` | Activate and verify the target | Root |
+| `apply HOST\|--all [--to REF] [--test] [--confirm-timeout SECONDS] [--allow-state-version-change]` | Activate and verify the target | Root |
 | `rollback HOST [--confirm-timeout SECONDS]` | Switch back to the previous profile generation | Root |
 
 By default, `diff` compares each machine's running system with `HEAD`.
@@ -87,6 +87,15 @@ to the machine. If Git cannot read `origin/main`, flops reports the Git
 error. If the commit falls outside its history, flops reports a usage error.
 This check applies to `HEAD`, an explicit git revision, and a fetched pull
 request. A store path or generation requires `--test`.
+
+`apply` refuses a machine whose target model has a different
+[`stateVersion`](module.md#model) from the running system's model, with a
+usage error, before it copies anything. Changing `stateVersion` can migrate
+or abandon data, and nothing reverts that on rollback. Pass
+`--allow-state-version-change` once you have read the nixpkgs release notes
+for every service on the machine. The check applies to `--test` too. It
+skips a running system whose model has no `stateVersion`. `diff` and `plan`
+report the change.
 
 Use `--test` to activate any [reference](#references), including an
 unmerged commit. A test leaves the profile and boot entry alone.

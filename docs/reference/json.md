@@ -183,6 +183,7 @@ computed `model` with these fields.
 | `firewall.opens`, `firewall.closes` | Ports or ranges opened or closed, prefixed with the interface name when applicable |
 | `firewall.unmodeled` | Raw rule options set on either side |
 | `vhosts`, `stateDirs` | Lists of added and removed names or paths |
+| `stateVersion` | `null` when unchanged, else `{ "from", "to" }` with the value on each side. A side without the field is `null`. |
 
 ### `help`
 
