@@ -107,7 +107,7 @@ impl Replay {
             }
             Event::Recover | Event::RecoverFailed => {
                 let format = self.machine.record.as_ref().unwrap().format;
-                if format == 1 {
+                if matches!(format, 1 | 2) {
                     self.interpreted_format = format;
                 }
             }
@@ -159,10 +159,10 @@ impl Driver for Replay {
                 *self = Self::new(self.default_id);
                 return Ok(());
             }
-            "unsupportedInit" => {
+            "recordInit" => {
                 *self = Self::new(self.default_id);
                 self.machine.record = Some(TrialRecord {
-                    format: 2,
+                    format: required_pick(transition, "format")?,
                     target: "T1".to_owned().into(),
                     previous: original(),
                 });

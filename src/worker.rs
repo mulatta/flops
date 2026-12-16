@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::process::Output;
 use std::sync::Mutex;
 
-use flops_protocol::{Failure, PROTOCOL};
+use flops_protocol::{Event, Failure, PROTOCOL, TrialStatus};
 
 use crate::inventory::{Class, Machine};
 use crate::machine::{self, Connection, SSH_OPTIONS, refusal};
@@ -51,50 +51,72 @@ fn remember(machine: &Machine, worker: Worker) {
         .insert(machine.target_host.clone(), worker);
 }
 
+fn known(machine: &Machine) -> Option<Worker> {
+    RESOLVED.lock().unwrap().get(&machine.target_host).cloned()
+}
+
 pub fn connect(
     machine: &Machine,
     sub: &str,
     fresh: bool,
     verbose: bool,
 ) -> Result<Connection, Error> {
-    let known = RESOLVED.lock().unwrap().get(&machine.target_host).cloned();
-    let worker = match known {
+    let worker = match known(machine) {
         Some(worker) => worker,
-        None => {
-            let (worker, probe) = resolve(machine, fresh, verbose)?;
-            remember(machine, worker.clone());
-            if sub == "observe" {
-                return Ok(probe);
-            }
-            worker
-        }
+        None => resolve(machine, fresh, verbose)?.0,
     };
     let mut connection = Connection::open(machine, &worker.command(sub), fresh, verbose)?;
     connection.hello()?;
     Ok(connection)
 }
 
-fn resolve(machine: &Machine, fresh: bool, verbose: bool) -> Result<(Worker, Connection), Error> {
-    if let Some(worker) = current(machine, verbose)? {
-        match probe(machine, &worker, fresh, verbose) {
-            Ok(connection) => return Ok((worker, connection)),
-            Err(error) if error.code == "protocol-mismatch" => {}
-            Err(error) => return Err(error),
-        }
+pub fn observe(machine: &Machine, verbose: bool) -> Result<Event, Error> {
+    match known(machine) {
+        Some(_) => connect(machine, "observe", false, verbose)?.event(),
+        None => resolve(machine, false, verbose)?.1,
     }
-    let path = build(machine, verbose)?;
+}
+
+fn resolve(
+    machine: &Machine,
+    fresh: bool,
+    verbose: bool,
+) -> Result<(Worker, Result<Event, Error>), Error> {
+    let failure = match current(machine, verbose)? {
+        None => Failure::ProtocolMismatch,
+        Some(worker) => match probe(machine, &worker, fresh, verbose) {
+            Ok(mut connection) => match connection.event() {
+                Ok(Event::Observed { observation })
+                    if matches!(observation.trial, TrialStatus::UnknownFormat) =>
+                {
+                    Failure::UnknownRecordFormat
+                }
+                event => {
+                    remember(machine, worker.clone());
+                    return Ok((worker, event));
+                }
+            },
+            Err(error) if error.code == "protocol-mismatch" => Failure::ProtocolMismatch,
+            Err(error) => return Err(error),
+        },
+    };
+    let path = build(machine, &failure, verbose)?;
     let worker = Worker::Fallback(path.clone());
-    let connection = probe(machine, &worker, fresh, verbose).map_err(|error| {
+    let mut connection = probe(machine, &worker, fresh, verbose).map_err(|error| {
         if error.code != "protocol-mismatch" {
             return error;
         }
-        mismatch(format!(
-            "The worker built from {} reports another protocol.",
-            installable().unwrap_or_default()
-        ))
+        mismatch(
+            &Failure::ProtocolMismatch,
+            format!(
+                "The worker built from {} reports another protocol.",
+                installable().unwrap_or_default()
+            ),
+        )
     })?;
-    note(machine, &path);
-    Ok((worker, connection))
+    note(machine, &failure, &path);
+    remember(machine, worker.clone());
+    Ok((worker, connection.event()))
 }
 
 fn current(machine: &Machine, verbose: bool) -> Result<Option<Worker>, Error> {
@@ -137,8 +159,8 @@ fn stored(path: &str) -> bool {
     })
 }
 
-fn mismatch(detail: String) -> Error {
-    let mut error = refusal(Failure::ProtocolMismatch);
+fn mismatch(failure: &Failure, detail: String) -> Error {
+    let mut error = refusal(failure.clone());
     error.message.push(' ');
     error.message.push_str(&detail);
     error
@@ -209,21 +231,28 @@ pub fn installed(machine: &Machine, generation: u32, verbose: bool) -> Result<bo
     }
 }
 
-fn note(machine: &Machine, path: &str) {
+fn note(machine: &Machine, failure: &Failure, path: &str) {
     let installable = installable().unwrap_or_default();
+    let reason = match failure {
+        Failure::UnknownRecordFormat => {
+            "the worker of the running system cannot read the trial record".to_owned()
+        }
+        _ => format!("the machine has no worker of protocol {PROTOCOL}"),
+    };
     let switch = match machine.config.class {
         Class::Darwin => " Install the new module on the machine with `darwin-rebuild switch`.",
         Class::Nixos => "",
     };
     eprintln!(
-        "flops: {}: the machine has no worker of protocol {PROTOCOL}, so flops built {installable} there and uses {path}.{switch}",
+        "flops: {}: {reason}, so flops built {installable} there and uses {path}.{switch}",
         machine.target_host
     );
 }
 
-fn build(machine: &Machine, verbose: bool) -> Result<String, Error> {
+fn build(machine: &Machine, failure: &Failure, verbose: bool) -> Result<String, Error> {
     let installable = installable().ok_or_else(|| {
         mismatch(
+            failure,
             "This flops was built without a revision, so it cannot build its worker on the machine. Install flops from its flake, or set FLOPS_WORKER_FLAKE.".into(),
         )
     })?;
@@ -240,10 +269,13 @@ fn build(machine: &Machine, verbose: bool) -> Result<String, Error> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let out = stdout.lines().last().unwrap_or_default().trim();
     if !output.status.success() || !stored(out) {
-        return Err(mismatch(format!(
-            "Building {installable} on the machine failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim_end()
-        )));
+        return Err(mismatch(
+            failure,
+            format!(
+                "Building {installable} on the machine failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim_end()
+            ),
+        ));
     }
     Ok(format!("{out}/bin/flops-worker"))
 }

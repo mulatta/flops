@@ -4,6 +4,8 @@ pub use flops_protocol::Refusal;
 use serde::{Deserialize, Serialize};
 
 pub const RECORD_FORMAT: u32 = 1;
+pub const UNMANAGED_BOOT_FORMAT: u32 = 2;
+pub const RECORD_FORMATS: [u32; 2] = [RECORD_FORMAT, UNMANAGED_BOOT_FORMAT];
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SessionId(String);
@@ -438,7 +440,7 @@ fn recover(mut next: Machine, failed: bool) -> Result<(Machine, Vec<Effect>), Re
     let record = next.record.as_ref().ok_or(Refusal::NoRecoveryNeeded)?;
     require(next.recovery != Recovery::Stuck, Refusal::RecoveryStuck)?;
     next.unlocked()?;
-    if record.format != RECORD_FORMAT {
+    if !RECORD_FORMATS.contains(&record.format) {
         require(!failed, Refusal::UnknownRecordFormat)?;
         next.recovery = Recovery::Stuck;
         return Ok((next, Vec::new()));

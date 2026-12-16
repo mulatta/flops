@@ -11,7 +11,7 @@ Monitoring and other tools can read these files. `inputs.json` has a
 | `/run/current-system/flops/model.json` | The machine module, at build time | `flops.model` changes |
 | `/run/current-system/flops/loader.json` | The NixOS module, at build time, for GRUB and systemd-boot | The boot loader or its paths change |
 | `/var/lib/flops/boot` | The NixOS boot installer of a system with the flops module, and the worker | The installer successfully writes a boot entry. The worker writes it before a trial when it cannot read the boot loader and the link is missing or the system profile's system lacks the module, and when recovery reinstalls a boot entry. |
-| `/var/lib/flops/fallback-worker-<protocol>` | The CLI, through `nix build` on the machine | The running system has no worker of the CLI's protocol. A CLI of that protocol removes it after a confirmed switch to a system with a matching worker. |
+| `/var/lib/flops/fallback-worker-<protocol>` | The CLI, through `nix build` on the machine | The running system has no worker of the CLI's protocol, or its worker cannot read the trial record. A CLI of that protocol removes it after a confirmed switch to a system with a matching worker. |
 | `/run/current-system/flops/worker` | The NixOS and nix-darwin modules | The system closure changes |
 | `/var/lib/flops/pending` | The worker | It records the trial before activation and before a profile change. It removes the record after confirmation or successful recovery. |
 | `/var/lib/flops/roots/` | The worker | It registers indirect GC roots before trial activation. |
@@ -123,7 +123,11 @@ carries a boot counter, such as `nixos-abc+2-1.conf`, matches the entry
 Before trial activation, the worker saves a format number, the target,
 the running and booted paths, the profile path and generation, and the
 next boot entry in `/var/lib/flops/pending`. The worker refuses an
-unfamiliar record format.
+unfamiliar record format. The format is 2 when the next boot entry is a
+system without the flops module, as before a first install, and 1
+otherwise. A worker that knows only format 1 cannot restore the boot
+record of such a system, so it refuses the record and leaves the
+recovery to the worker that the CLI builds.
 
 The worker marks the record ready for recovery after it registers each
 path as an indirect GC root under `/var/lib/flops/roots`. An interruption

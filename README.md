@@ -70,9 +70,10 @@ Before 1.0, the worker protocol and trial record format may change without
 notice. The CLI requires the running worker to report the same protocol
 number. The worker refuses to read an unfamiliar trial record.
 
-When the running system has no worker, or its worker reports another
-protocol, the CLI builds the worker of its own revision on the machine with
-`nix build` and uses it for the rest of the run. The build stays rooted at
+When the running system has no worker, its worker reports another
+protocol, or its worker cannot read the trial record, the CLI builds the
+worker of its own revision on the machine with `nix build` and uses it for
+the rest of the run. The build stays rooted at
 `/var/lib/flops/fallback-worker-<protocol>`. A machine that never had the
 flops module gets it with the first `apply`. If the machine reboots into
 its original system during that `apply`, nothing recovers it until the next
@@ -83,15 +84,14 @@ removes the link. Links of other protocols stay. If the new system's worker
 still reports another protocol, flops keeps the link and warns: update the
 flops input in the flake lock to the CLI's revision.
 
-Update the flops input before the first `apply` to a machine without the
-module, too. The target system brings the worker and the `flops-recover`
-service of the revision its flake locks. An older revision can report the
-same protocol and still lack the recovery of an interrupted first install.
-If the machine reboots into such a target after its boot entry is installed
-but before the worker removes the trial record, that recovery can stop
-partway, and the next `apply` or `rollback` can report that recovery
-failed. Run it again. Once the original system is active, flops builds the
-worker of its own revision, and that worker finishes the recovery.
+The target system brings the worker and the `flops-recover` service of the
+revision its flake locks. During the first `apply` to a machine without the
+module, the worker writes the trial record in a format that older workers
+refuse. If the machine reboots into a target that locks an older revision,
+the target's `flops-recover` service fails and changes nothing. The next
+`apply` or `rollback` finds that the running worker cannot read the
+record, builds the worker of its own revision, recovers the machine, and
+stops.
 
 The build needs three things:
 

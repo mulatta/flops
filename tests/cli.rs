@@ -3362,6 +3362,62 @@ fn a_matching_worker_needs_no_build() {
     assert_eq!(stderr, "");
 }
 
+fn trial_status(repo: &Repo, host: &str, trial: TrialStatus) {
+    let mut observation = observation(&sections(&nixos(A, "", A, ""))).unwrap();
+    observation.trial = trial;
+    repo.worker_reply(
+        host,
+        &Event::Observed {
+            observation: Box::new(observation),
+        },
+    );
+}
+
+#[test]
+fn a_worker_that_cannot_read_the_trial_record_is_replaced_by_the_worker_of_this_revision() {
+    let repo = nixos_over_ssh("fallback-record");
+    trial_status(&repo, "root@here.test", TrialStatus::Pending);
+    let (code, value, _) = repo.with_fallback(&["status", "here"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(repo.worker_builds(), Vec::<String>::new());
+    trial_status(&repo, "root@here.test", TrialStatus::UnknownFormat);
+    let (code, value, stderr) = repo.with_fallback(&["status", "here"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(repo.worker_builds().len(), 1);
+    assert_eq!(
+        value["machines"][0]["worker"],
+        format!("{FALLBACK}/bin/flops-worker")
+    );
+    assert_eq!(
+        observed_through(&repo),
+        format!("exec '{FALLBACK}/bin/flops-worker' observe")
+    );
+    assert!(
+        stderr.contains("cannot read the trial record")
+            && stderr.contains("path:/srv/flops#flops-worker"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn apply_recovers_through_the_built_worker_when_the_running_worker_cannot_read_the_record() {
+    let repo = Repo::new("fallback-record-apply");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    trial_status(&repo, "root@web1.test", TrialStatus::UnknownFormat);
+    let (code, value, _) = repo.with_fallback(&["apply", "web1"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(repo.worker_builds().len(), 1);
+    let ssh = repo.recorded("ssh");
+    assert!(
+        ssh.contains(&format!("exec '{FALLBACK}/bin/flops-worker' session"))
+            && !ssh.contains(&format!("exec '{SYSTEM_WORKER}' session")),
+        "{ssh}"
+    );
+}
+
 #[test]
 fn a_worker_of_another_protocol_starts_no_session_before_the_build() {
     let repo = Repo::new("fallback-probe");

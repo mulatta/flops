@@ -23,6 +23,7 @@ module worker {
   pure val Original = { booted: "B", current: "C", profile: "P" }
   pure val SystemRoots = Set("B", "C", "P")
   pure val Format = 1
+  pure val Formats = Set(Format, 2)
   pure val NoRecord = { format: 0, target: "", previous: Original }
   pure val NoRequest = { fresh: false, token: "" }
   pure val EmptySession = { phase: Idle, alive: false, staged: false, prepareRoots: Set() }
@@ -48,12 +49,15 @@ module worker {
     not(s.alive) and s.prepareRoots != Set()
   })
 
-  action unsupportedInit = machine' = {
-    ...Initial, record: { ...NoRecord, format: 2, target: target("one") },
-    trialRoots: Set(target("one"), Original.current),
+  action recordInit = {
+    nondet format = Set(2, 3).oneOf()
+    machine' = {
+      ...Initial, record: { ...NoRecord, format: format, target: target("one") },
+      trialRoots: Set(target("one"), Original.current),
+    }
   }
 
-  action init = any { replayInit, unsupportedInit }
+  action init = any { replayInit, recordInit }
 
   action observe = machine' = machine
 
@@ -199,7 +203,7 @@ module worker {
 
   action recover = all {
     needsRecovery,
-    machine' = if (RECORD_FORMAT and machine.record.format != Format)
+    machine' = if (RECORD_FORMAT and not(machine.record.format.in(Formats)))
       { ...machine, recovery: Stuck }
     else {
       ...machine, recovery: Idle, interpretedFormat: machine.record.format,
@@ -217,7 +221,7 @@ module worker {
 
   action recoverFailed = all {
     needsRecovery,
-    machine.record.format == Format,
+    machine.record.format.in(Formats),
     machine' = { ...machine, recovery: Stuck, interpretedFormat: machine.record.format },
   }
 
@@ -288,7 +292,7 @@ module worker {
       all { machine.verdict == Failed, timeout(id) },
       recover, recoverFailed,
       all {
-        phase == Committed or machine.recovery == Stuck or machine.interpretedFormat == Format,
+        phase == Committed or machine.recovery == Stuck or machine.interpretedFormat.in(Formats),
         observe,
       },
     }
@@ -309,8 +313,8 @@ module worker {
   val NoConfirmation = machine.confirmation == NoRequest
   val NoTimeout = noSession(s => s.phase == Recovering)
   val NoCommit = noSession(s => s.phase == Committed)
-  val NoRecovery = hasRecord or machine.interpretedFormat != Format
-  val NoRecoveryFailure = machine.recovery != Stuck or machine.interpretedFormat != Format
+  val NoRecovery = hasRecord or not(machine.interpretedFormat.in(Formats))
+  val NoRecoveryFailure = machine.recovery != Stuck or not(machine.interpretedFormat.in(Formats))
   val NoGc = machine.store == StorePaths
   val NoCrash = noSession(s => not(s.alive) and s.phase == Planning)
   val NoReboot = machine.paths.booted == Original.booted
@@ -340,7 +344,7 @@ module worker {
   }) == (if (machine.lock == "") Set() else Set(machine.lock))
 
   val Confirmed = machine.committedWithToken
-  val KnownFormat = machine.interpretedFormat.in(Set(0, Format))
+  val KnownFormat = machine.interpretedFormat.in(Formats.union(Set(0)))
   val safety = and { Rooted, OwnedRoots, Exclusive, Confirmed, KnownFormat }
 
   action finish(id) = any { timeout(id), commit(id) }

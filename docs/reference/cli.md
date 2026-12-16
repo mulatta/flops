@@ -84,7 +84,10 @@ default, so a recovery can reinstall its boot entry. See
 [pending](files.md#pending). The original system has no recovery service.
 If the machine reboots into it during the first deployment, the trial
 record stays until the next `apply` or `rollback` on the machine, which
-recovers it first and stops. If the CLI reports `protocol-mismatch`,
+recovers it first and stops. The same holds when the machine reboots into
+a target whose flops revision predates the record format of a first
+install, because that target's recovery service refuses the record. If
+the CLI reports `protocol-mismatch`,
 follow the [upgrade procedure](../../README.md#upgrading-flops).
 
 After every confirmed switch, flops looks for
@@ -249,9 +252,10 @@ runs those steps through the same store path, so a switch on the machine
 during the run does not change the worker. A session, which runs recovery
 first, starts only on a worker of the CLI's protocol.
 
-If the worker is missing or reports another protocol, flops builds the
-worker of its own revision on the machine, asks it for an observation, and
-runs every later step of the command through it. If the built worker
+If the worker is missing, reports another protocol, or reports a trial
+record whose format it does not know, flops builds the worker of its own
+revision on the machine, asks it for an observation, and runs every later
+step of the command through it. If the built worker
 reports another protocol, as with a `FLOPS_WORKER_FLAKE` of another
 release, flops reports `protocol-mismatch` before any session starts.
 The installable is `github:mulatta/flops/<rev>#flops-worker`, where
@@ -279,7 +283,9 @@ running system then reports `unresolved`.
 
 The build fails without a CLI revision or when `nix build` fails. The
 machine's row then reports `protocol-mismatch` with the upgrade procedure
-and the build's error. The other machines still report their observations.
+and the build's error. When the build was for a trial record that the
+running worker cannot read, the row reports `tool-failed` with the build's
+error. The other machines still report their observations.
 
 On both platforms, flops reads the current system, the system profile and its
 generations, and each system's `flops/source` and `flops/revision`.

@@ -23,6 +23,15 @@ let
     '';
     doCheck = false;
   };
+  olderWorker = worker.overrideAttrs {
+    pname = "flops-worker-older";
+    postPatch = ''
+      substituteInPlace flops-worker/src/lib.rs --replace-fail \
+        'pub const RECORD_FORMATS: [u32; 2] = [RECORD_FORMAT, UNMANAGED_BOOT_FORMAT];' \
+        'pub const RECORD_FORMATS: [u32; 1] = [RECORD_FORMAT];'
+    '';
+    doCheck = false;
+  };
 
   inventory = pkgs.writeText "inventory.json" (
     builtins.toJSON {
@@ -43,6 +52,14 @@ pkgs.testers.runNixOSTest {
 
   nodes.target =
     { extendModules, ... }:
+    let
+      hangBoot = ''
+        if [ "$2" = boot ] && [ -f /run/hang-boot ]; then
+          ${pkgs.coreutils}/bin/touch /run/hung-boot
+          while [ -f /run/hang-boot ]; do ${pkgs.coreutils}/bin/sleep 1; done
+        fi
+      '';
+    in
     {
       virtualisation.memorySize = 2048;
       services.openssh.enable = true;
@@ -93,12 +110,23 @@ pkgs.testers.runNixOSTest {
                   exit 1
                 fi
               '';
-              system.preSwitchChecks.hangBoot = ''
-                if [ "$2" = boot ] && [ -f /run/hang-boot ]; then
-                  ${pkgs.coreutils}/bin/touch /run/hung-boot
-                  while [ -f /run/hang-boot ]; do ${pkgs.coreutils}/bin/sleep 1; done
-                fi
+              system.preSwitchChecks.hangBoot = hangBoot;
+            }
+          ];
+        }).config.system.build.toplevel;
+
+      system.build.older =
+        (extendModules {
+          modules = [
+            ../../nix/module/nixos.nix
+            {
+              flops.flake.outPath = ../fixtures/a;
+              system.preSwitchChecks.hangBoot = hangBoot;
+              system.systemBuilderCommands = lib.mkAfter ''
+                ln -sfn ${lib.getExe olderWorker} $out/flops/worker
               '';
+              systemd.services.flops-recover.serviceConfig.ExecStart =
+                lib.mkForce "${lib.getExe olderWorker} recover";
             }
           ];
         }).config.system.build.toplevel;
@@ -128,6 +156,7 @@ pkgs.testers.runNixOSTest {
         managed
         drifted
         broken
+        older
         other
         ;
       iets = pkgs.writeShellScriptBin "iets" ''
@@ -137,6 +166,9 @@ pkgs.testers.runNixOSTest {
         fi
         if [ -e /root/broken ]; then
           system=${broken}
+        fi
+        if [ -e /root/older ]; then
+          system=${older}
         fi
         case "$*" in
         *"#.flops.data") cat ${inventory} ;;
@@ -156,6 +188,7 @@ pkgs.testers.runNixOSTest {
         managed
         drifted
         broken
+        older
         other
       ];
       nix.settings.substituters = lib.mkForce [ ];
@@ -176,6 +209,7 @@ pkgs.testers.runNixOSTest {
         managed
         drifted
         broken
+        older
         other
         ;
     in
@@ -185,7 +219,7 @@ pkgs.testers.runNixOSTest {
       start_all()
       deployer.wait_for_open_port(22, addr="target")
       deployer.wait_for_open_port(8080)
-      deployer.succeed("nix --extra-experimental-features nix-command copy --to 'file:///var/cache/flops?compression=zstd' ${managed} ${drifted} ${broken} ${other}")
+      deployer.succeed("nix --extra-experimental-features nix-command copy --to 'file:///var/cache/flops?compression=zstd' ${managed} ${drifted} ${broken} ${older} ${other}")
       deployer.succeed("install -Dm600 ${keys.snakeOilPrivateKey} /root/.ssh/id_ecdsa")
       deployer.succeed("printf 'StrictHostKeyChecking no\nUserKnownHostsFile /dev/null\n' > /root/.ssh/config")
       deployer.succeed("git init /root/inventory")
@@ -293,6 +327,35 @@ pkgs.testers.runNixOSTest {
           assert record["phase"]["phase"] == "installing", record
           target.succeed("systemctl start flops-recover.service")
           target.wait_until_fails("test -e /var/lib/flops/pending", timeout=120)
+          check_restored("${other}", "${other}")
+          assert target.succeed("readlink /nix/var/nix/profiles/system").strip() == "system-1-link"
+
+      with subtest("an older target leaves an interrupted first install to the next apply"):
+          deployer.succeed("touch /root/older")
+          target.succeed("touch /run/hang-boot")
+          deployer.succeed(cli + "apply target >/tmp/interrupted 2>&1 &")
+          target.wait_for_file("/run/hung-boot")
+          target.succeed("systemctl kill --signal=KILL 'flops-recover-*.service'")
+          target.succeed("systemctl kill --signal=KILL 'flops-session-*.service'")
+          target.succeed("rm /run/hang-boot /run/hung-boot /run/nixos/switch-to-configuration.lock")
+          deployer.succeed("rm /root/older")
+          target.succeed("${older}/bin/switch-to-configuration boot")
+          target.succeed("rm -f /run/nixos/switch-to-configuration.lock")
+          assert boot_default() == "${older}"
+          assert target.succeed("readlink /var/lib/flops/boot").strip() == "${older}"
+          record = json.loads(target.succeed("cat /var/lib/flops/pending"))
+          assert record["trial"]["format"] == 2 and record["boot"] == "${other}", record
+          target.succeed("systemctl start flops-recover.service")
+          target.wait_until_succeeds("systemctl is-failed flops-recover.service")
+          target.succeed("journalctl -u flops-recover.service | grep -F unknown-record-format")
+          target.succeed("test -e /var/lib/flops/pending")
+          assert target.succeed("readlink -e /run/current-system").strip() == "${older}"
+          assert target.succeed("readlink /var/lib/flops/boot").strip() == "${older}"
+          status, reply = deployer.execute(cli + "apply target 2>/tmp/stderr")
+          note = deployer.succeed("cat /tmp/stderr")
+          error = json.loads(reply)["machines"][0]["error"]
+          assert status == 2 and "recovered an interrupted trial" in error["message"], (status, reply, note)
+          assert "cannot read the trial record" in note, note
           check_restored("${other}", "${other}")
           assert target.succeed("readlink /nix/var/nix/profiles/system").strip() == "system-1-link"
 

@@ -115,7 +115,11 @@ A fresh connection must send the current token. Confirmation
 and timeout compete for the same decision. A commit changes the profile and
 drops the trial roots. Reboot clears the sessions, lock, and token, then
 boots the profile. Recovery keeps the record and trial roots if rollback
-fails or the record has an unknown format.
+fails or the record has an unknown format. The worker knows formats 1 and
+2. `go` writes format 1, and the model can also start from a record of
+format 2 or of the unknown format 3. The worker writes format 2 when the
+next boot entry is a system without the flops module. The model leaves
+that choice to the worker's effects.
 
 The `workerCleanup` module records plan completion and session abort so TLC
 can distinguish those actions from other transitions that clear a session.

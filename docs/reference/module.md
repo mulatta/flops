@@ -34,8 +34,9 @@ the module runs through a worker that flops builds on the machine. If the
 machine reboots into its original system during that deployment, nothing
 recovers it at boot. The trial record stays until the next `apply` or
 `rollback`, which recovers it first and stops. A target that locks an
-older flops brings that revision's service and worker, which may lack this
-setting. See [Upgrading flops](../../README.md#upgrading-flops).
+older flops brings that revision's service and worker. That worker refuses
+the record of a first install, so the record also stays until the next
+`apply` or `rollback`. See [Upgrading flops](../../README.md#upgrading-flops).
 
 ### Build host worker
 

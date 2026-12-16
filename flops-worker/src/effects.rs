@@ -12,8 +12,8 @@ use flops_protocol::{
     Prediction, Readings, ResultKind, TrialStatus, Unit, Verdict,
 };
 use flops_worker::{
-    Confirmation, Effect, Event as Input, Machine, Paths, RECORD_FORMAT, Refusal, RootOwner,
-    Session, SessionId, StorePath, TrialRecord, Verification, step,
+    Confirmation, Effect, Event as Input, Machine, Paths, RECORD_FORMATS, Refusal, RootOwner,
+    Session, SessionId, StorePath, TrialRecord, UNMANAGED_BOOT_FORMAT, Verification, step,
 };
 use serde::{Deserialize, Serialize};
 
@@ -184,6 +184,12 @@ fn save(record: &Record) -> Result<(), Failure> {
 }
 
 fn read_record() -> Result<Option<Record>, Failure> {
+    io("read the trial record", missing(fs::read(PENDING)))?
+        .map(|bytes| decode(&bytes))
+        .transpose()
+}
+
+fn decode(bytes: &[u8]) -> Result<Record, Failure> {
     #[derive(Deserialize)]
     struct Envelope {
         trial: Format,
@@ -193,17 +199,12 @@ fn read_record() -> Result<Option<Record>, Failure> {
         format: u32,
     }
 
-    let Some(bytes) = io("read the trial record", missing(fs::read(PENDING)))? else {
-        return Ok(None);
-    };
     let envelope: Envelope =
-        serde_json::from_slice(&bytes).map_err(|_| Failure::UnknownRecordFormat)?;
-    if envelope.trial.format != RECORD_FORMAT {
+        serde_json::from_slice(bytes).map_err(|_| Failure::UnknownRecordFormat)?;
+    if !RECORD_FORMATS.contains(&envelope.trial.format) {
         return Err(Failure::UnknownRecordFormat);
     }
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|e| io_error("decode the trial record", e))
+    serde_json::from_slice(bytes).map_err(|e| io_error("decode the trial record", e))
 }
 
 fn output(action: &str, command: &mut Command, success: &[i32]) -> Result<Output, Failure> {
@@ -1008,14 +1009,8 @@ impl Driver {
             Effect::WriteRecord(trial) => {
                 let systems = [CURRENT, trial.target.as_str()];
                 let (boot, loader) = boot_entry(BOOT, &systems, &trial.previous)?;
-                let record = Record {
-                    boot,
-                    loader,
-                    trial,
-                    id: self.id.as_ref().unwrap().as_str().to_owned(),
-                    generation: generation()?,
-                    phase: RecordPhase::PreparingRoots,
-                };
+                let id = self.id.as_ref().unwrap().as_str().to_owned();
+                let record = new_record(boot, loader, trial, id, generation()?);
                 save(&record)?;
                 self.record = Some(record);
                 Ok(())
@@ -1311,6 +1306,26 @@ fn restore_profile(record: &Record, effects: &[Effect]) -> Result<(), Failure> {
     Ok(())
 }
 
+fn new_record(
+    boot: String,
+    loader: Option<Loader>,
+    mut trial: TrialRecord,
+    id: String,
+    generation: Option<u32>,
+) -> Record {
+    if !Path::new(&boot).join("flops/worker").exists() {
+        trial.format = UNMANAGED_BOOT_FORMAT;
+    }
+    Record {
+        boot,
+        loader,
+        trial,
+        id,
+        generation,
+        phase: RecordPhase::PreparingRoots,
+    }
+}
+
 fn boot_entry(
     link: &str,
     systems: &[&str],
@@ -1559,12 +1574,13 @@ mod tests {
         time::SystemTime,
     };
 
+    use flops_worker::RECORD_FORMAT;
     use serde::Deserialize;
     use serde_json::{Value, json};
 
     use super::{
-        ClosureStatus, Effect, Failure, Paths, RECORD_FORMAT, Record, RecordPhase, TrialRecord,
-        boot_entry, closure_status, read_link, restore_boot, restore_current, switch_trial,
+        ClosureStatus, Effect, Failure, Paths, Record, TrialRecord, boot_entry, closure_status,
+        decode, new_record, read_link, restore_boot, restore_current, switch_trial,
     };
 
     #[derive(Debug, Deserialize, PartialEq)]
@@ -1647,27 +1663,25 @@ mod tests {
         }
     }
 
-    fn recorded(link: &str, previous: Paths) -> Released {
+    fn written(link: &str, previous: Paths) -> Vec<u8> {
         let (boot, loader) = boot_entry(link, &[], &previous).unwrap();
-        let record = Record {
-            boot,
-            loader,
-            trial: TrialRecord {
-                format: RECORD_FORMAT,
-                target: "/nix/store/target".to_owned().into(),
-                previous,
-            },
-            id: "1".into(),
-            generation: None,
-            phase: RecordPhase::Installing { newest: 0 },
+        let trial = TrialRecord {
+            format: RECORD_FORMAT,
+            target: "/nix/store/target".to_owned().into(),
+            previous,
         };
-        serde_json::from_slice(&serde_json::to_vec(&record).unwrap()).unwrap()
+        let record = new_record(boot, loader, trial, "1".into(), None);
+        serde_json::to_vec(&record).unwrap()
     }
 
-    fn record(previous: &str, phase: Value) -> Record {
-        serde_json::from_value(json!({
+    fn recorded(link: &str, previous: Paths) -> Released {
+        serde_json::from_slice(&written(link, previous)).unwrap()
+    }
+
+    fn stored(format: u32, previous: &str, phase: Value) -> Value {
+        json!({
             "trial": {
-                "format": RECORD_FORMAT,
+                "format": format,
                 "target": "/nix/store/target",
                 "previous": {"booted": previous, "current": previous, "profile": previous},
             },
@@ -1675,8 +1689,11 @@ mod tests {
             "generation": null,
             "boot": previous,
             "phase": phase,
-        }))
-        .unwrap()
+        })
+    }
+
+    fn record(previous: &str, phase: Value) -> Record {
+        serde_json::from_value(stored(RECORD_FORMAT, previous, phase)).unwrap()
     }
 
     #[test]
@@ -1689,7 +1706,7 @@ mod tests {
             recorded(&boot, paths(&current, &profile)),
             Released {
                 trial: ReleasedTrial {
-                    format: 1,
+                    format: 2,
                     target: "/nix/store/target".into(),
                     previous: ReleasedPaths {
                         booted: current.clone(),
@@ -1700,10 +1717,45 @@ mod tests {
                 id: "1".into(),
                 generation: None,
                 boot: profile.clone(),
-                phase: ReleasedPhase::Installing { newest: 0 },
+                phase: ReleasedPhase::PreparingRoots,
             }
         );
         assert_eq!(read_link(&boot).unwrap(), Some(profile));
+    }
+
+    #[test]
+    fn a_record_whose_boot_entry_has_the_module_stays_readable_by_older_workers() {
+        let root = host("format-managed");
+        let current = system(&root, "current", true);
+        let boot = link(&root);
+        symlink(&current, &boot).unwrap();
+        assert_eq!(recorded(&boot, paths(&current, &current)).trial.format, 1);
+    }
+
+    #[test]
+    fn a_record_whose_boot_entry_lacks_the_module_is_unreadable_to_older_workers() {
+        let root = host("format-unmanaged");
+        let current = system(&root, "current", false);
+        let bytes = written(&link(&root), paths(&current, &current));
+        assert_ne!(
+            serde_json::from_slice::<Released>(&bytes)
+                .unwrap()
+                .trial
+                .format,
+            1
+        );
+        assert!(decode(&bytes).is_ok());
+    }
+
+    #[test]
+    fn the_worker_reads_both_record_formats_it_writes_and_refuses_others() {
+        let trial = json!({"phase": "trial"});
+        for format in [1, 2] {
+            let bytes = serde_json::to_vec(&stored(format, "/nix/store/p", trial.clone())).unwrap();
+            assert_eq!(decode(&bytes).unwrap().trial.format, format);
+        }
+        let bytes = serde_json::to_vec(&stored(3, "/nix/store/p", trial)).unwrap();
+        assert!(matches!(decode(&bytes), Err(Failure::UnknownRecordFormat)));
     }
 
     #[test]

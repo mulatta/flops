@@ -59,8 +59,7 @@ pub enum Query {
 
 pub fn observe(name: &str, machine: &Machine, verbose: bool) -> Result<Observation, Error> {
     let read = || {
-        let mut connection = crate::worker::connect(machine, "observe", false, verbose)?;
-        let mut observation = match connection.event()? {
+        let mut observation = match crate::worker::observe(machine, verbose)? {
             Event::Observed { observation } => observation,
             Event::Refused { error } => return Err(refusal(error)),
             _ => return Err(failed("expected a machine observation")),
