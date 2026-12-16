@@ -73,14 +73,15 @@ number. The worker refuses to read an unfamiliar trial record.
 When the running system has no worker, or its worker reports another
 protocol, the CLI builds the worker of its own revision on the machine with
 `nix build` and uses it for the rest of the run. The build stays rooted at
-`/var/lib/flops/fallback-worker`. A machine that never had the flops module
-gets it with the first `apply`. If the machine reboots into its original
-system during that `apply`, nothing recovers it until the next `apply` or
-`rollback`, which recovers it first and stops. After a confirmed switch,
-flops looks for the link and does nothing more without it. If the link
-exists and the new system's worker matches, flops removes the link. If the
-new system's worker still reports another protocol, flops keeps the link
-and warns: update the flops input in the flake lock to the CLI's revision.
+`/var/lib/flops/fallback-worker-<protocol>`. A machine that never had the
+flops module gets it with the first `apply`. If the machine reboots into
+its original system during that `apply`, nothing recovers it until the next
+`apply` or `rollback`, which recovers it first and stops. After a confirmed
+switch, flops looks for the link of its own protocol and does nothing more
+without it. If the link exists and the new system's worker matches, flops
+removes the link. Links of other protocols stay. If the new system's worker
+still reports another protocol, flops keeps the link and warns: update the
+flops input in the flake lock to the CLI's revision.
 
 Update the flops input before the first `apply` to a machine without the
 module, too. The target system brings the worker and the `flops-recover`

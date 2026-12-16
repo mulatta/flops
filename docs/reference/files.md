@@ -10,7 +10,7 @@ Monitoring and other tools can read these files. `inputs.json` has a
 | `/run/current-system/flops/inputs.json` | The machine module, at build time | `flake.lock` changes |
 | `/run/current-system/flops/model.json` | The machine module, at build time | `flops.model` changes |
 | `/var/lib/flops/boot` | The NixOS boot installer of a system with the flops module, and the worker | The installer successfully writes a boot entry. The worker writes it before a trial when the link is missing or the system profile's system lacks the module, and when recovery reinstalls a boot entry. |
-| `/var/lib/flops/fallback-worker` | The CLI, through `nix build` on the machine | The running system has no worker of the CLI's protocol. The CLI removes it after any confirmed switch to a system with a matching worker. |
+| `/var/lib/flops/fallback-worker-<protocol>` | The CLI, through `nix build` on the machine | The running system has no worker of the CLI's protocol. A CLI of that protocol removes it after a confirmed switch to a system with a matching worker. |
 | `/run/current-system/flops/worker` | The NixOS and nix-darwin modules | The system closure changes |
 | `/var/lib/flops/pending` | The worker | It records the trial before activation and before a profile change. It removes the record after confirmation or successful recovery. |
 | `/var/lib/flops/roots/` | The worker | It registers indirect GC roots before trial activation. |

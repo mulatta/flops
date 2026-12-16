@@ -14,8 +14,8 @@ mod plan;
 mod verify;
 
 use flops_protocol::{
-    Event, Failure, Generation, Link, Nixos, Observation, Prediction, Readings, ResultKind,
-    TrialStatus, Verdict,
+    Event, Failure, Generation, Link, Nixos, Observation, PROTOCOL, Prediction, Readings,
+    ResultKind, TrialStatus, Verdict,
 };
 
 struct Repo {
@@ -57,15 +57,15 @@ case "$*" in
 *" build --print-out-paths "*)
   [ -e "$root/fallback" ] || { echo "error: cannot build the worker" >&2; exit 1; }
   echo "these 2 paths will be fetched" >&2
-  touch "$root/fallback-link"
+  mkdir -p "$root/links"
+  touch "$root/links/${command##*/}"
   cat "$root/fallback"
   exit 0 ;;
-*" test -L /var/lib/flops/fallback-worker")
-  [ -e "$root/fallback-link" ] || exit 1
+*" test -L /var/lib/flops/"*)
+  [ -e "$root/links/${command##*/}" ] || exit 1
   exit 0 ;;
-*" rm -f /var/lib/flops/fallback-worker")
-  rm -f "$root/fallback-link"
-  touch "$root/fallback-removed"
+*" rm -f /var/lib/flops/"*)
+  rm -f "$root/links/${command##*/}"
   exit 0 ;;
 *" /nix/var/nix/profiles/system-"*"-link/flops/worker")
   [ -d "$root/profiles" ] || exit 0
@@ -3193,6 +3193,21 @@ impl Repo {
         )
     }
 
+    fn link(&self, protocol: u32) {
+        std::fs::create_dir_all(self.root.join("links")).unwrap();
+        std::fs::write(
+            self.root.join(format!("links/fallback-worker-{protocol}")),
+            "",
+        )
+        .unwrap();
+    }
+
+    fn linked(&self, protocol: u32) -> bool {
+        self.root
+            .join(format!("links/fallback-worker-{protocol}"))
+            .exists()
+    }
+
     fn worker_builds(&self) -> Vec<String> {
         self.recorded("ssh")
             .lines()
@@ -3221,11 +3236,11 @@ fn a_machine_without_a_worker_is_read_with_the_worker_of_this_revision() {
     let builds = repo.worker_builds();
     assert_eq!(builds.len(), 1, "{builds:?}");
     assert!(
-        builds[0].contains("--out-link /var/lib/flops/fallback-worker")
-            && builds[0].contains("'path:/srv/flops#flops-worker'"),
+        builds[0].contains("'path:/srv/flops#flops-worker'"),
         "{}",
         builds[0]
     );
+    assert!(repo.linked(PROTOCOL), "{}", builds[0]);
     assert!(
         repo.recorded("ssh")
             .lines()
@@ -3424,7 +3439,7 @@ fn apply_builds_the_worker_once_and_runs_every_step_on_it() {
     assert_eq!(code, 0, "{value}");
     assert_eq!(value["machines"][0]["result"], "confirmed");
     assert_eq!(repo.worker_builds().len(), 1);
-    assert!(!repo.root.join("fallback-removed").exists());
+    assert!(repo.linked(PROTOCOL));
     assert!(stderr.contains("Update the flops input"), "{stderr}");
     let ssh = repo.recorded("ssh");
     for sub in ["session", "observe", "plan"] {
@@ -3570,7 +3585,7 @@ fn apply_removes_the_built_worker_once_the_new_system_has_a_matching_one() {
     std::fs::write(repo.root.join("installs-worker"), "").unwrap();
     let (code, value, stderr) = repo.with_fallback(&["apply", "web1"]);
     assert_eq!(code, 0, "{value}");
-    assert!(repo.root.join("fallback-removed").exists());
+    assert!(!repo.linked(PROTOCOL), "{}", repo.recorded("ssh"));
     assert!(!stderr.contains("Update the flops input"), "{stderr}");
 }
 
@@ -3581,16 +3596,27 @@ fn apply_removes_the_built_worker_after_a_switch_through_the_system_worker() {
     repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
     trial(&repo, &rev);
     std::fs::write(repo.root.join("case"), "ok").unwrap();
-    std::fs::write(repo.root.join("fallback-link"), "").unwrap();
+    repo.link(PROTOCOL);
     let (code, value, stderr) = repo.with_fallback(&["apply", "web1"]);
     assert_eq!(code, 0, "{value}");
     assert_eq!(repo.worker_builds(), Vec::<String>::new());
-    assert!(
-        repo.root.join("fallback-removed").exists(),
-        "{}",
-        repo.recorded("ssh")
-    );
+    assert!(!repo.linked(PROTOCOL), "{}", repo.recorded("ssh"));
     assert!(!stderr.contains("Update the flops input"), "{stderr}");
+}
+
+#[test]
+fn apply_keeps_the_worker_built_for_another_protocol() {
+    let repo = Repo::new("fallback-settle-other");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    repo.link(PROTOCOL);
+    repo.link(PROTOCOL + 1);
+    let (code, value, _) = repo.with_fallback(&["apply", "web1"]);
+    assert_eq!(code, 0, "{value}");
+    assert!(!repo.linked(PROTOCOL), "{}", repo.recorded("ssh"));
+    assert!(repo.linked(PROTOCOL + 1), "{}", repo.recorded("ssh"));
 }
 
 #[test]
@@ -3600,12 +3626,12 @@ fn apply_warns_when_the_new_system_brings_a_worker_of_another_protocol() {
     repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
     trial(&repo, &rev);
     std::fs::write(repo.root.join("case"), "ok").unwrap();
-    std::fs::write(repo.root.join("fallback-link"), "").unwrap();
+    repo.link(PROTOCOL);
     std::fs::write(repo.root.join("installs-drift"), "").unwrap();
     let (code, value, stderr) = repo.with_fallback(&["apply", "web1"]);
     assert_eq!(code, 0, "{value}");
     assert!(stderr.contains("Update the flops input"), "{stderr}");
-    assert!(!repo.root.join("fallback-removed").exists());
+    assert!(repo.linked(PROTOCOL));
 }
 
 #[test]
@@ -3640,8 +3666,9 @@ fn apply_removes_the_built_worker_on_the_host_that_built_it() {
     assert_eq!(code, 0, "{value}");
     assert_eq!(repo.worker_builds().len(), 1);
     assert!(
-        repo.recorded("ssh")
-            .contains("-- root@web1.test rm -f /var/lib/flops/fallback-worker"),
+        repo.recorded("ssh").contains(&format!(
+            "-- root@web1.test rm -f /var/lib/flops/fallback-worker-{PROTOCOL}"
+        )),
         "{}\n{stderr}",
         repo.recorded("ssh")
     );
@@ -3658,6 +3685,6 @@ fn a_test_apply_keeps_the_built_worker() {
     std::fs::write(repo.root.join("installs-worker"), "").unwrap();
     let (code, value, stderr) = repo.with_fallback(&["apply", "web1", "--test"]);
     assert_eq!(code, 0, "{value}");
-    assert!(!repo.root.join("fallback-removed").exists());
+    assert!(repo.linked(PROTOCOL));
     assert!(!stderr.contains("Update the flops input"), "{stderr}");
 }

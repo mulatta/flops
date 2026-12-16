@@ -88,17 +88,21 @@ recovers it first and stops. If the CLI reports `protocol-mismatch`,
 follow the [upgrade procedure](../../README.md#upgrading-flops).
 
 After every confirmed switch, flops looks for
-`/var/lib/flops/fallback-worker` over the address the session used, also
-when an earlier run built it. Without the link it does nothing more. If SSH
-fails, it goes on only when this run built the worker. Then it asks the new
-system's worker for its protocol. If it matches, flops removes the link.
-Otherwise it warns on standard error and keeps the link. A test changes no
-link.
+`/var/lib/flops/fallback-worker-<protocol>`, named by its own protocol,
+over the address the session used, also when an earlier run built it.
+Without the link it does nothing more. If SSH fails, it goes on only when
+this run built the worker. Then it asks the new system's worker for its
+protocol. If it matches, flops removes the link. Otherwise it warns on
+standard error and keeps the link. A test changes no link.
 
-CLIs of different protocols that work on one machine at the same time
-share the link. One CLI's cleanup after a switch can remove the worker
-that another CLI has just built. A garbage collection before the other CLI
-starts that worker makes its command fail. Rerun the failed command.
+A CLI of another protocol roots its worker at its own link, so this
+cleanup leaves that worker alone. The link stays until a CLI of that
+protocol confirms a switch to a system with a matching worker. Remove it
+by hand once no CLI of that protocol works on the machine. CLIs of one
+protocol share the link. If one confirms a switch while another still runs
+through the worker it built, a garbage collection before the other's next
+step makes that step fail. Rerun the command. It then uses the new
+system's worker.
 
 Fetch `origin/main` before deploying. For a switch, flops checks that the
 target commit is an ancestor of the local `origin/main` before it connects
@@ -258,7 +262,7 @@ have that commit. A CLI built from a fork or from an unpushed commit needs
 `flops --json version` names the installable. The machine runs:
 
 ```
-nix --extra-experimental-features "nix-command flakes" build --print-out-paths --out-link /var/lib/flops/fallback-worker INSTALLABLE
+nix --extra-experimental-features "nix-command flakes" build --print-out-paths --out-link /var/lib/flops/fallback-worker-PROTOCOL INSTALLABLE
 ```
 
 As a user other than root, flops passes `--no-link` in place of the

@@ -8,6 +8,12 @@ let
   inherit (pkgs.stdenv.hostPlatform) system;
   keys = import "${pkgs.path}/nixos/tests/ssh-keys.nix" pkgs;
   worker = flops.packages.${system}.flops-worker;
+  protocol = lib.head (
+    builtins.match ".*pub const PROTOCOL: u32 = ([0-9]+);.*" (
+      builtins.readFile "${flops}/flops-protocol/src/lib.rs"
+    )
+  );
+  link = "/var/lib/flops/fallback-worker-${protocol}";
   cli = lib.getExe' flops.packages.${system}.default ".flops-wrapped";
   driftedWorker = worker.overrideAttrs {
     pname = "flops-worker-drifted";
@@ -200,8 +206,8 @@ pkgs.testers.runNixOSTest {
           assert status == 0 and machine["error"] is None, (status, reply, note)
           assert machine["worker"] == fallback, machine
           assert "no worker of protocol" in note, note
-          assert target.succeed("readlink /var/lib/flops/fallback-worker").strip() == "${worker}"
-          target.succeed("nix-store --gc --print-roots | grep -F /var/lib/flops/fallback-worker")
+          assert target.succeed("readlink ${link}").strip() == "${worker}"
+          target.succeed("nix-store --gc --print-roots | grep -F ${link}")
           target.succeed("nix-store --gc")
           target.succeed("nix-store --check-validity ${worker}")
 
@@ -296,7 +302,7 @@ pkgs.testers.runNixOSTest {
           assert status == 0 and outcome["result"] == "confirmed", (status, reply)
           assert target.succeed("readlink -e /run/current-system").strip() == "${managed}"
           assert target.succeed("readlink /var/lib/flops/boot").strip() == "${managed}"
-          target.fail("test -e /var/lib/flops/fallback-worker")
+          target.fail("test -e ${link}")
 
       with subtest("status then reads through the worker of the running system"):
           machine = json.loads(deployer.succeed(cli + "status target"))["machines"][0]
@@ -319,19 +325,22 @@ pkgs.testers.runNixOSTest {
 
       with subtest("a worker of another protocol is replaced by the built worker"):
           apply("${drifted}")
-          target.fail("test -e /var/lib/flops/fallback-worker")
+          target.fail("test -e ${link}")
           machine = json.loads(deployer.succeed(cli + "status target"))["machines"][0]
           assert machine["error"] is None and machine["worker"] == fallback, machine
 
       with subtest("the built worker stays while the new system's worker does not match"):
           note = apply("${drifted}")
           assert "Update the flops input" in note, note
-          assert target.succeed("readlink /var/lib/flops/fallback-worker").strip() == "${worker}"
+          assert target.succeed("readlink ${link}").strip() == "${worker}"
 
       with subtest("a matching worker in the new system removes the built worker"):
+          target.succeed("ln -s ${worker} /var/lib/flops/fallback-worker-1000")
           note = apply("${managed}")
           assert "Update the flops input" not in note, note
-          target.fail("test -e /var/lib/flops/fallback-worker")
+          target.fail("test -e ${link}")
+          assert target.succeed("readlink /var/lib/flops/fallback-worker-1000").strip() == "${worker}"
+          target.succeed("rm /var/lib/flops/fallback-worker-1000")
           machine = json.loads(deployer.succeed(cli + "status target"))["machines"][0]
           assert "worker" not in machine, machine
 
