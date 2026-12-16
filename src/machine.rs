@@ -27,6 +27,7 @@ pub struct Observation {
     pub failed_units: Vec<String>,
     pub listeners: Vec<Listener>,
     pub verification: Option<Verification>,
+    pub worker: Option<String>,
 }
 
 impl Observation {
@@ -58,13 +59,7 @@ pub enum Query {
 
 pub fn observe(name: &str, machine: &Machine, verbose: bool) -> Result<Observation, Error> {
     let read = || {
-        let mut connection = Connection::open(
-            machine,
-            "/run/current-system/flops/worker observe",
-            false,
-            verbose,
-        )?;
-        connection.hello()?;
+        let mut connection = crate::worker::connect(machine, "observe", false, verbose)?;
         let mut observation = match connection.event()? {
             Event::Observed { observation } => observation,
             Event::Refused { error } => return Err(refusal(error)),
@@ -96,11 +91,16 @@ pub fn observe(name: &str, machine: &Machine, verbose: bool) -> Result<Observati
                 .map(Listener::from)
                 .collect(),
             verification: observation.verification,
+            worker: crate::worker::fallback(machine),
         })
     };
     read().map_err(|mut error| {
         if error.code == "protocol-mismatch" && machine.config.class == Class::Darwin {
-            error.message = "The worker protocol does not match this CLI. Install the new module on the machine with `darwin-rebuild switch`.".into();
+            error.message = error.message.replacen(
+                &Failure::ProtocolMismatch.to_string(),
+                "The worker protocol does not match this CLI. Install the new module on the machine with `darwin-rebuild switch`.",
+                1,
+            );
         }
         error.message = format!("{name}: {}", error.message);
         error
@@ -293,18 +293,13 @@ pub fn build_and_relay(
 
     let mut builder = machine.clone();
     builder.target_host = build_host.into();
-    let mut worker = Connection::open(
-        &builder,
-        "/run/current-system/flops/worker build",
-        false,
-        verbose,
-    )?;
-    worker.hello().map_err(|fallback| {
-        Error::flops(
-            "tool-failed",
-            format!("{failure}. The build host worker could not start ({fallback})."),
-        )
-    })?;
+    let mut worker =
+        crate::worker::connect(&builder, "build", false, verbose).map_err(|fallback| {
+            Error::flops(
+                "tool-failed",
+                format!("{failure}. The build host worker could not start ({fallback})."),
+            )
+        })?;
     copy_derivation(build_host, drv, verbose)?;
     worker.send(Request::Stage(Closure {
         target: out.into(),
@@ -367,7 +362,7 @@ fn copy(host: &str, direction: &str, path: &str, verbose: bool) -> Result<(), Er
     }
 }
 
-fn run(
+pub fn run(
     words: &[&str],
     env: Option<(&str, &str)>,
     stdin: &[u8],

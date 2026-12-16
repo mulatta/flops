@@ -12,6 +12,7 @@ mod plan;
 mod position;
 mod reference;
 mod resolve;
+mod worker;
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -71,7 +72,7 @@ fn main() -> ExitCode {
                     Command::Generations { .. } => {
                         Report::Generations(output::Generations::new(observation))
                     }
-                    _ => Report::Show(ShowResult::new(&observation)),
+                    _ => Report::Show(Box::new(ShowResult::new(&observation))),
                 })
             }),
         Command::Diff { target, from, to } => {

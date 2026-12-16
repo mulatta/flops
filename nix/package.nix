@@ -6,6 +6,7 @@
   iets,
   quint,
   versionCheckHook,
+  rev ? null,
 }:
 rustPlatform.buildRustPackage {
   pname = "flops";
@@ -37,6 +38,8 @@ rustPlatform.buildRustPackage {
   __structuredAttrs = true;
   strictDeps = true;
 
+  env = lib.optionalAttrs (rev != null) { FLOPS_REV = rev; };
+
   nativeBuildInputs = [ makeBinaryWrapper ];
 
   nativeCheckInputs = [
@@ -56,6 +59,9 @@ rustPlatform.buildRustPackage {
 
   nativeInstallCheckInputs = [ versionCheckHook ];
   doInstallCheck = true;
+  postInstallCheck = lib.optionalString (rev != null) ''
+    $out/bin/flops --json version | grep -F '"worker":"github:mulatta/flops/${rev}#flops-worker"'
+  '';
 
   meta = {
     description = "Compare, plan, and deploy the machines that a Nix flake builds";

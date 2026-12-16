@@ -28,6 +28,16 @@ struct Repo {
 const SSH: &str = r#"#!/bin/sh
 root="$(dirname "$0")/.."
 issued=fresh
+system=/nix/store/ssssssssssssssssssssssssssssssss-flops-worker-0.1.0/bin/flops-worker
+drifted() {
+  case "$1" in
+  /run/current-system/*|"$system") [ -e "$root/replies/$2.mismatch" ] ;;
+  *) [ -e "$root/fallback-drifted" ] ;;
+  esac
+}
+unquote() {
+  printf '%s\n' "$1" | sed "s/^exec '//; s/'\$//"
+}
 wait_for_file() {
   count=0
   while [ ! -e "$1" ]; do
@@ -37,6 +47,38 @@ wait_for_file() {
   done
 }
 printf '%s\n' "$*" >> "$root/ssh.args"
+[ ! -e "$root/unreachable" ] || exit 255
+for command; do :; done
+case "$*" in
+*" build --print-out-paths "*)
+  [ -e "$root/fallback" ] || { echo "error: cannot build the worker" >&2; exit 1; }
+  echo "these 2 paths will be fetched" >&2
+  touch "$root/fallback-link"
+  cat "$root/fallback"
+  exit 0 ;;
+*" test -L /var/lib/flops/fallback-worker")
+  [ -e "$root/fallback-link" ] || exit 1
+  exit 0 ;;
+*" rm -f /var/lib/flops/fallback-worker")
+  rm -f "$root/fallback-link"
+  touch "$root/fallback-removed"
+  exit 0 ;;
+*" /run/current-system/flops/worker")
+  [ ! -e "$root/missing" ] || exit 1
+  if [ -d "$root/fs" ]; then
+    fs=$(cd "$root/fs" && pwd -P)
+    resolved=$(eval "$(printf '%s\n' "$command" | sed "s|/run/current-system|$fs/run/current-system|g")") || exit
+    printf '%s\n' "${resolved#"$fs"}"
+    exit 0
+  fi
+  echo "$system"
+  exit 0 ;;
+*/run/current-system/flops/worker*)
+  if [ -e "$root/missing" ]; then
+    echo "sh: /run/current-system/flops/worker: not found" >&2
+    exit 127
+  fi ;;
+esac
 case " $* " in
 *" -v "*)
   echo "debug1: Server host key: ssh-ed25519 SHA256:JJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJ" >&2
@@ -44,7 +86,17 @@ case " $* " in
   ;;
 esac
 case "$*" in
-*"/flops/worker session")
+*"/flops/worker' session"|*"/bin/flops-worker' session")
+  args="$*"
+  host="${args##* -- }"
+  worker="${host#* }"
+  worker=$(unquote "${worker% *}")
+  host="${host%% *}"
+  if drifted "$worker" "$host" || { [ -e "$root/switched-system" ] && [ "$worker" = /run/current-system/flops/worker ]; }; then
+    touch "$root/drifted-session"
+    echo '{"type":"hello","protocol":1}'
+    exit 0
+  fi
   echo '{"type":"hello","protocol":3}'
   [ -e "$root/case" ] || exit 255
   if [ "$(cat "$root/case")" = parallel ]; then
@@ -106,7 +158,11 @@ case "$*" in
   case "$(cat "$root/case")" in
     lost-result) exit 255 ;;
     recovery-failed) echo '{"type":"end","deploy":"test","result":"failed","reason":{"kind":"command","action":"install the boot entry","detail":"boot failed"},"errors":[{"kind":"command","action":"activate the system","detail":"Failed to restart hello.service"}]}' ;;
-    *) echo '{"type":"end","deploy":"test","result":"confirmed","generation":2,"rebootRequired":false}' ;;
+    *)
+      [ ! -e "$root/installs-worker" ] || rm -f "$root/missing"
+      [ ! -e "$root/installs-drift" ] || touch "$root/replies/$host.mismatch"
+      [ ! -e "$root/installs-unreachable" ] || touch "$root/unreachable"
+      echo '{"type":"end","deploy":"test","result":"confirmed","generation":2,"rebootRequired":false}' ;;
   esac
   exit 0 ;;
 *"/run/flops/worker confirm")
@@ -126,18 +182,18 @@ case "$*" in
     echo '{"type":"accepted"}'
   fi
   exit 0 ;;
-*"/flops/worker observe")
+*"/flops/worker' observe"|*"/bin/flops-worker' observe")
   while [ "$1" != "--" ]; do shift; done
   reply="$root/replies/$2"
   [ -f "$reply" ] || { echo "ssh: Could not resolve hostname $2" >&2; exit 255; }
-  if [ -e "$reply.mismatch" ]; then
+  if drifted "$(unquote "${3% *}")" "$2"; then
     echo '{"type":"hello","protocol":1}'
   else
     echo '{"type":"hello","protocol":3}'
     cat "$reply"
   fi
   exit 0 ;;
-*"/flops/worker plan")
+*"/flops/worker' plan"|*"/bin/flops-worker' plan")
   while [ "$1" != "--" ]; do shift; done
   reply="$root/replies/$2.plan"
   [ -f "$reply" ] || exit 255
@@ -667,7 +723,7 @@ fn plan_checks_all_observed_assertions_before_copy_or_dry_activation() {
         repo.reply(&format!("root@{name}.test"), &sections(&reply));
     }
     assert_inventory_error(repo.json(&["plan", "--all", "--to", "gen:2"]));
-    assert_eq!(repo.recorded("ssh").lines().count(), 2);
+    assert_eq!(observations(&repo), 2);
     assert_eq!(repo.recorded("nix"), "");
     assert!(!repo.root.join("plan.request").exists());
 }
@@ -882,6 +938,7 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
             "evaluate-flake",
             "write-local-store",
             "observe-target",
+            "build-target-worker",
             "run-target-code-as-root",
             "deploy",
             "fetch-pull-request"
@@ -915,15 +972,25 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
             ("help", vec![]),
             ("version", vec![]),
             ("machines", vec!["evaluate-flake"]),
-            ("status", vec!["evaluate-flake", "observe-target"]),
-            ("show", vec!["evaluate-flake", "observe-target"]),
-            ("generations", vec!["evaluate-flake", "observe-target"]),
+            (
+                "status",
+                vec!["evaluate-flake", "observe-target", "build-target-worker"]
+            ),
+            (
+                "show",
+                vec!["evaluate-flake", "observe-target", "build-target-worker"]
+            ),
+            (
+                "generations",
+                vec!["evaluate-flake", "observe-target", "build-target-worker"]
+            ),
             (
                 "diff",
                 vec![
                     "evaluate-flake",
                     "write-local-store",
                     "observe-target",
+                    "build-target-worker",
                     "fetch-pull-request"
                 ]
             ),
@@ -933,6 +1000,7 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
                     "evaluate-flake",
                     "write-local-store",
                     "observe-target",
+                    "build-target-worker",
                     "run-target-code-as-root",
                     "fetch-pull-request"
                 ]
@@ -943,6 +1011,7 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
                     "evaluate-flake",
                     "write-local-store",
                     "observe-target",
+                    "build-target-worker",
                     "run-target-code-as-root",
                     "deploy",
                     "fetch-pull-request"
@@ -954,6 +1023,7 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
                     "evaluate-flake",
                     "write-local-store",
                     "observe-target",
+                    "build-target-worker",
                     "run-target-code-as-root",
                     "deploy"
                 ]
@@ -1044,7 +1114,26 @@ fn version_with_json_prints_the_version() {
     let repo = Repo::new("version");
     let (code, value) = repo.json(&["version"]);
     assert_eq!(code, 0);
-    assert_eq!(value, json!({ "version": env!("CARGO_PKG_VERSION") }));
+    let mut expected = json!({ "version": env!("CARGO_PKG_VERSION") });
+    if let Some(rev) = option_env!("FLOPS_REV") {
+        expected["worker"] = format!("github:mulatta/flops/{rev}#flops-worker").into();
+    }
+    assert_eq!(value, expected);
+}
+
+#[test]
+fn version_with_json_names_the_worker_that_the_environment_selects() {
+    let repo = Repo::new("version-worker");
+    let output = repo
+        .command(&["--json", "version"])
+        .env("FLOPS_WORKER_FLAKE", "path:/srv/flops")
+        .output()
+        .unwrap();
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        value,
+        json!({ "version": env!("CARGO_PKG_VERSION"), "worker": "path:/srv/flops#flops-worker" })
+    );
 }
 
 fn cells(row: &str) -> Vec<&str> {
@@ -1632,7 +1721,7 @@ fn diff_uses_the_running_model_when_resolving_the_revision() {
             .iter()
             .any(|line| line.contains(&old) && line.contains(".config.flops.model"))
     );
-    assert_eq!(repo.recorded("ssh").lines().count(), 1);
+    assert_eq!(observations(&repo), 1);
 }
 
 #[test]
@@ -1722,8 +1811,11 @@ fn diff_from_a_machine_resolves_its_source() {
 
     let ssh = repo.recorded("ssh");
     assert!(
-        ssh.lines().all(|line| line
-            == "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test /run/current-system/flops/worker observe"),
+        ssh.lines().all(|line| [
+            format!("-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test {RESOLVE}"),
+            format!("-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test exec '{SYSTEM_WORKER}' observe"),
+        ]
+        .contains(&line.to_string())),
         "{ssh}"
     );
     assert_eq!(repo.recorded("nix"), "");
@@ -2040,8 +2132,15 @@ fn plan_binds_the_machine_and_predicts_with_a_dry_activation() {
     assert_eq!(
         ssh.lines().collect::<Vec<_>>(),
         [
-            "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test /run/current-system/flops/worker observe",
-            "-v -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test /run/current-system/flops/worker plan",
+            format!(
+                "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test {RESOLVE}"
+            ),
+            format!(
+                "-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test exec '{SYSTEM_WORKER}' observe"
+            ),
+            format!(
+                "-v -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- root@web1.test exec '{SYSTEM_WORKER}' plan"
+            ),
         ],
         "{ssh}"
     );
@@ -2326,11 +2425,9 @@ fn an_ssh_failure_on_the_current_host_never_falls_back_to_local_execution() {
     }
     assert_eq!(repo.recorded("sh"), "");
     let calls = repo.recorded("ssh");
-    assert_eq!(calls.lines().count(), 5, "{calls}");
+    assert_eq!(observations(&repo), 5, "{calls}");
     assert!(
-        calls
-            .lines()
-            .all(|line| line.ends_with("-- root@web1 /run/current-system/flops/worker observe")),
+        calls.lines().all(|line| line.contains(" -- root@web1 ")),
         "{calls}"
     );
 }
@@ -2617,6 +2714,7 @@ fn apply_all_aborts_ready_sessions_when_preparation_fails() {
     )]);
     repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
     trial(&repo, &rev);
+    repo.reply("root@alpha.test", &sections(&nixos(A, "", A, "")));
     std::fs::write(repo.root.join("case"), "parallel").unwrap();
     let (code, value) = repo.json(&["apply", "--all"]);
     assert_eq!(code, 3, "{value}");
@@ -2761,7 +2859,9 @@ fn apply_reports_recovery_before_starting_another_trial() {
         });
         repo.stub(
             "ssh",
-            &format!("#!/bin/sh\necho '{{\"type\":\"hello\",\"protocol\":3}}'\necho '{event}'\n"),
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in *\"readlink -f\"*) echo {SYSTEM_WORKER}; exit 0 ;; esac\necho '{{\"type\":\"hello\",\"protocol\":3}}'\necho '{event}'\n"
+            ),
         );
         let (code, value) = repo.json(&["apply", "web1"]);
         assert_eq!(code, 2, "{value}");
@@ -3014,6 +3114,9 @@ fn apply_refuses_missing_or_incompatible_worker_hello() {
             message.contains("nixos-rebuild switch --target-host"),
             "{message}"
         );
+        if option_env!("FLOPS_REV").is_none() {
+            assert!(message.contains("set FLOPS_WORKER_FLAKE"), "{message}");
+        }
     }
 }
 
@@ -3050,4 +3153,428 @@ fn status_reports_a_protocol_mismatch_and_reads_other_machines() {
         1,
         "{text}"
     );
+}
+
+const FALLBACK: &str = "/nix/store/wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww-flops-worker-0.1.0";
+const RESOLVE: &str = r#"sh -c 'worker=$(readlink -f "$1") && test -f "$worker" && test -x "$worker" && printf "%s\n" "$worker"' sh /run/current-system/flops/worker"#;
+const SYSTEM_WORKER: &str =
+    "/nix/store/ssssssssssssssssssssssssssssssss-flops-worker-0.1.0/bin/flops-worker";
+
+fn observations(repo: &Repo) -> usize {
+    repo.recorded("ssh")
+        .lines()
+        .filter(|line| line.ends_with(" observe"))
+        .count()
+}
+
+impl Repo {
+    fn with_fallback(&self, args: &[&str]) -> (i32, Value, String) {
+        std::fs::write(self.root.join("fallback"), format!("{FALLBACK}\n")).unwrap();
+        let output = self
+            .command(&[&["--json"], args].concat())
+            .env("NIX_STORE_DIR", &self.store)
+            .env("FLOPS_WORKER_FLAKE", "path:/srv/flops")
+            .output()
+            .unwrap();
+        let value =
+            serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{e}: {output:?}"));
+        (
+            output.status.code().unwrap(),
+            value,
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    }
+
+    fn worker_builds(&self) -> Vec<String> {
+        self.recorded("ssh")
+            .lines()
+            .filter(|line| line.contains(" build --print-out-paths "))
+            .map(String::from)
+            .collect()
+    }
+}
+
+#[test]
+fn a_machine_without_a_worker_is_read_with_the_worker_of_this_revision() {
+    let repo = nixos_over_ssh("fallback-missing");
+    repo.reply("root@here.test", &sections(&nixos(A, "", A, "")));
+    std::fs::write(repo.root.join("missing"), "").unwrap();
+    let (code, value, stderr) = repo.with_fallback(&["status", "here"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["machines"][0]["current"]["value"]["out"], A);
+    assert_eq!(
+        value["machines"][0]["worker"],
+        format!("{FALLBACK}/bin/flops-worker")
+    );
+    assert!(
+        stderr.contains("root@here.test") && stderr.contains("path:/srv/flops#flops-worker"),
+        "{stderr}"
+    );
+    let builds = repo.worker_builds();
+    assert_eq!(builds.len(), 1, "{builds:?}");
+    assert!(
+        builds[0].contains("--out-link /var/lib/flops/fallback-worker")
+            && builds[0].contains("'path:/srv/flops#flops-worker'"),
+        "{}",
+        builds[0]
+    );
+    assert!(
+        repo.recorded("ssh")
+            .lines()
+            .last()
+            .unwrap()
+            .ends_with(&format!(
+                "-- root@here.test exec '{FALLBACK}/bin/flops-worker' observe"
+            ))
+    );
+}
+
+fn system_tree(repo: &Repo) -> (PathBuf, PathBuf) {
+    let fs = repo.root.join("fs");
+    let system = fs.join(format!("nix/store/{}-nixos-system-here", "r".repeat(32)));
+    std::fs::create_dir_all(system.join("flops")).unwrap();
+    std::fs::create_dir_all(fs.join("run")).unwrap();
+    std::os::unix::fs::symlink(&system, fs.join("run/current-system")).unwrap();
+    (fs, system)
+}
+
+fn worker_file(path: &Path, mode: u32) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, "").unwrap();
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+}
+
+fn observed_through(repo: &Repo) -> String {
+    let ssh = repo.recorded("ssh");
+    let last = ssh.lines().last().unwrap();
+    last.split_once("-- root@here.test ").unwrap().1.to_owned()
+}
+
+#[test]
+fn a_worker_file_in_the_system_closure_runs_by_its_store_path() {
+    let repo = nixos_over_ssh("worker-file");
+    repo.reply("root@here.test", &sections(&nixos(A, "", A, "")));
+    let (_, system) = system_tree(&repo);
+    worker_file(&system.join("flops/worker"), 0o755);
+    let (code, value, _) = repo.with_fallback(&["status", "here"]);
+    assert_eq!(code, 0, "{value}");
+    assert!(repo.worker_builds().is_empty());
+    let worker = format!(
+        "/nix/store/{}-nixos-system-here/flops/worker",
+        "r".repeat(32)
+    );
+    assert_eq!(observed_through(&repo), format!("exec '{worker}' observe"));
+}
+
+#[test]
+fn a_relative_worker_link_runs_by_the_store_path_it_resolves_to() {
+    let repo = nixos_over_ssh("worker-relative");
+    repo.reply("root@here.test", &sections(&nixos(A, "", A, "")));
+    let (fs, system) = system_tree(&repo);
+    let worker = format!("{}-flops-worker-0.1.0/bin/flops-worker", "k".repeat(32));
+    worker_file(&fs.join("nix/store").join(&worker), 0o755);
+    std::os::unix::fs::symlink(format!("../../{worker}"), system.join("flops/worker")).unwrap();
+    let (code, value, _) = repo.with_fallback(&["status", "here"]);
+    assert_eq!(code, 0, "{value}");
+    assert!(repo.worker_builds().is_empty());
+    assert_eq!(
+        observed_through(&repo),
+        format!("exec '/nix/store/{worker}' observe")
+    );
+}
+
+#[test]
+fn a_resolved_worker_that_is_not_a_store_executable_is_replaced() {
+    let hash = "k".repeat(32);
+    let cases = [
+        ("outside", "opt/flops-worker".to_owned(), 0o755),
+        (
+            "glob",
+            format!("nix/store/{hash}-flops?worker/bin/flops-worker"),
+            0o755,
+        ),
+        (
+            "plain",
+            format!("nix/store/{hash}-flops-worker-0.1.0/bin/flops-worker"),
+            0o644,
+        ),
+    ];
+    for (name, path, mode) in cases {
+        let repo = nixos_over_ssh(&format!("worker-{name}"));
+        repo.reply("root@here.test", &sections(&nixos(A, "", A, "")));
+        let (fs, system) = system_tree(&repo);
+        worker_file(&fs.join(&path), mode);
+        std::os::unix::fs::symlink(fs.join(&path), system.join("flops/worker")).unwrap();
+        let (code, value, _) = repo.with_fallback(&["status", "here"]);
+        assert_eq!(code, 0, "{name}: {value}");
+        assert_eq!(repo.worker_builds().len(), 1, "{name}");
+        assert_eq!(
+            value["machines"][0]["worker"],
+            format!("{FALLBACK}/bin/flops-worker"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_worker_of_another_protocol_is_replaced_by_the_worker_of_this_revision() {
+    let repo = nixos_over_ssh("fallback-mismatch");
+    repo.reply("root@here.test", &sections(&nixos(A, "", A, "")));
+    std::fs::write(repo.root.join("replies/root@here.test.mismatch"), "").unwrap();
+    let (code, value, _) = repo.with_fallback(&["show", "here"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["current"]["value"], A);
+    assert_eq!(value["worker"], format!("{FALLBACK}/bin/flops-worker"));
+    assert_eq!(repo.worker_builds().len(), 1);
+}
+
+#[test]
+fn a_matching_worker_needs_no_build() {
+    let repo = nixos_over_ssh("fallback-ok");
+    repo.reply("root@here.test", &sections(&nixos(A, "", A, "")));
+    let (code, value, stderr) = repo.with_fallback(&["status", "here"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(repo.worker_builds(), Vec::<String>::new());
+    assert_eq!(value["machines"][0].get("worker"), None);
+    assert_eq!(stderr, "");
+}
+
+#[test]
+fn a_worker_of_another_protocol_starts_no_session_before_the_build() {
+    let repo = Repo::new("fallback-probe");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    std::fs::write(repo.root.join("replies/root@web1.test.mismatch"), "").unwrap();
+    let (code, value, _) = repo.with_fallback(&["apply", "web1"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(repo.worker_builds().len(), 1);
+    assert!(
+        !repo.root.join("drifted-session").exists(),
+        "{}",
+        repo.recorded("ssh")
+    );
+}
+
+#[test]
+fn a_built_worker_of_another_protocol_starts_no_session() {
+    let repo = Repo::new("fallback-drifted");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    std::fs::write(repo.root.join("missing"), "").unwrap();
+    std::fs::write(repo.root.join("fallback-drifted"), "").unwrap();
+    let (code, value, stderr) = repo.with_fallback(&["apply", "web1"]);
+    assert!(
+        !repo.root.join("drifted-session").exists(),
+        "{}",
+        repo.recorded("ssh")
+    );
+    assert_eq!(code, 2, "{value}");
+    let error = &value["machines"][0]["error"];
+    assert_eq!(error["code"], "protocol-mismatch", "{value}");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("path:/srv/flops#flops-worker"),
+        "{value}"
+    );
+    assert!(!stderr.contains("so flops built"), "{stderr}");
+}
+
+#[test]
+fn a_switch_after_the_probe_keeps_the_probed_worker() {
+    let repo = Repo::new("worker-pinned");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    std::fs::write(repo.root.join("switched-system"), "").unwrap();
+    let (code, value) = repo.json(&["apply", "web1"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["machines"][0]["result"], "confirmed");
+    assert!(
+        !repo.root.join("drifted-session").exists(),
+        "{}",
+        repo.recorded("ssh")
+    );
+    assert_eq!(repo.worker_builds(), Vec::<String>::new());
+}
+
+#[test]
+fn apply_builds_the_worker_once_and_runs_every_step_on_it() {
+    let repo = Repo::new("fallback-apply");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    std::fs::write(repo.root.join("missing"), "").unwrap();
+    let (code, value, stderr) = repo.with_fallback(&["apply", "web1"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["machines"][0]["result"], "confirmed");
+    assert_eq!(repo.worker_builds().len(), 1);
+    assert!(!repo.root.join("fallback-removed").exists());
+    assert!(stderr.contains("Update the flops input"), "{stderr}");
+    let ssh = repo.recorded("ssh");
+    for sub in ["session", "observe", "plan"] {
+        assert!(
+            ssh.contains(&format!("exec '{FALLBACK}/bin/flops-worker' {sub}")),
+            "{sub}: {ssh}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_worker_build_keeps_the_protocol_error_with_the_build_error() {
+    let repo = nixos_over_ssh("fallback-failed");
+    repo.reply("root@here.test", &sections(&nixos(A, "", A, "")));
+    std::fs::write(repo.root.join("missing"), "").unwrap();
+    let (code, value, _) = repo.with_fallback(&["show", "here"]);
+    assert_eq!(code, 0, "{value}");
+    std::fs::remove_file(repo.root.join("fallback")).unwrap();
+    let output = repo
+        .command(&["--json", "show", "here"])
+        .env("FLOPS_WORKER_FLAKE", "path:/srv/flops")
+        .output()
+        .unwrap();
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(2), "{value}");
+    assert_eq!(value["error"]["code"], "protocol-mismatch");
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("nixos-rebuild switch --target-host"),
+        "{message}"
+    );
+    assert!(message.contains("cannot build the worker"), "{message}");
+}
+
+#[test]
+fn darwin_reads_through_the_worker_of_this_revision_and_warns_to_switch() {
+    let repo = Repo::new("fallback-darwin");
+    repo.commit(&[("flake.nix", &flake(&[host("laptop", "darwin")]))]);
+    repo.reply(
+        "root@laptop.test",
+        &[
+            ("current", &format!("{A}\n")),
+            ("current-source", ""),
+            ("profile", "system-7-link\n"),
+            ("generations", &format!("7 {A} \n")),
+            ("failed", "PID Status Label\n"),
+            (
+                "listeners",
+                "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n",
+            ),
+        ],
+    );
+    std::fs::write(repo.root.join("replies/root@laptop.test.mismatch"), "").unwrap();
+    let (code, value, stderr) = repo.with_fallback(&["show", "laptop"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["worker"], format!("{FALLBACK}/bin/flops-worker"));
+    assert!(stderr.contains("darwin-rebuild switch"), "{stderr}");
+}
+
+#[test]
+fn apply_removes_the_built_worker_once_the_new_system_has_a_matching_one() {
+    let repo = Repo::new("fallback-settle");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    std::fs::write(repo.root.join("missing"), "").unwrap();
+    std::fs::write(repo.root.join("installs-worker"), "").unwrap();
+    let (code, value, stderr) = repo.with_fallback(&["apply", "web1"]);
+    assert_eq!(code, 0, "{value}");
+    assert!(repo.root.join("fallback-removed").exists());
+    assert!(!stderr.contains("Update the flops input"), "{stderr}");
+}
+
+#[test]
+fn apply_removes_the_built_worker_after_a_switch_through_the_system_worker() {
+    let repo = Repo::new("fallback-settle-system");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    std::fs::write(repo.root.join("fallback-link"), "").unwrap();
+    let (code, value, stderr) = repo.with_fallback(&["apply", "web1"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(repo.worker_builds(), Vec::<String>::new());
+    assert!(
+        repo.root.join("fallback-removed").exists(),
+        "{}",
+        repo.recorded("ssh")
+    );
+    assert!(!stderr.contains("Update the flops input"), "{stderr}");
+}
+
+#[test]
+fn apply_warns_when_the_new_system_brings_a_worker_of_another_protocol() {
+    let repo = Repo::new("fallback-settle-drift");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    std::fs::write(repo.root.join("fallback-link"), "").unwrap();
+    std::fs::write(repo.root.join("installs-drift"), "").unwrap();
+    let (code, value, stderr) = repo.with_fallback(&["apply", "web1"]);
+    assert_eq!(code, 0, "{value}");
+    assert!(stderr.contains("Update the flops input"), "{stderr}");
+    assert!(!repo.root.join("fallback-removed").exists());
+}
+
+#[test]
+fn apply_leaves_a_machine_without_a_built_worker_alone() {
+    let repo = Repo::new("fallback-settle-none");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    std::fs::write(repo.root.join("installs-unreachable"), "").unwrap();
+    let (code, value, stderr) = repo.with_fallback(&["apply", "web1"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["machines"][0]["result"], "confirmed");
+    assert!(!stderr.contains("fallback-worker"), "{stderr}");
+}
+
+#[test]
+fn apply_removes_the_built_worker_on_the_host_that_built_it() {
+    let repo = Repo::new("fallback-settle-host");
+    let running = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    let rev = repo.commit(&[(
+        "flake.nix",
+        &flake(&[machine("web1", "web1", &[]).replace("root@web1.test", "root@moved.test")]),
+    )]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    repo.git(&["reset", "--quiet", "--hard", &running]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    std::fs::write(repo.root.join("missing"), "").unwrap();
+    std::fs::write(repo.root.join("installs-worker"), "").unwrap();
+    let (code, value, stderr) = repo.with_fallback(&["apply", "web1", "--to", &rev]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(repo.worker_builds().len(), 1);
+    assert!(
+        repo.recorded("ssh")
+            .contains("-- root@web1.test rm -f /var/lib/flops/fallback-worker"),
+        "{}\n{stderr}",
+        repo.recorded("ssh")
+    );
+}
+
+#[test]
+fn a_test_apply_keeps_the_built_worker() {
+    let repo = Repo::new("fallback-test");
+    let rev = repo.commit(&[("flake.nix", &flake(&[machine("web1", "web1", &[])]))]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    std::fs::write(repo.root.join("missing"), "").unwrap();
+    std::fs::write(repo.root.join("installs-worker"), "").unwrap();
+    let (code, value, stderr) = repo.with_fallback(&["apply", "web1", "--test"]);
+    assert_eq!(code, 0, "{value}");
+    assert!(!repo.root.join("fallback-removed").exists());
+    assert!(!stderr.contains("Update the flops input"), "{stderr}");
 }

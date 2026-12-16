@@ -70,10 +70,47 @@ Before 1.0, the worker protocol and trial record format may change without
 notice. The CLI requires the running worker to report the same protocol
 number. The worker refuses to read an unfamiliar trial record.
 
-Deploy the new system once with the flops version that built the running
-system. After that deployment succeeds, use the new CLI. If the old CLI
-is unavailable, use `nixos-rebuild switch --target-host`. On nix-darwin,
-install the new module with `darwin-rebuild switch` on the machine.
+When the running system has no worker, or its worker reports another
+protocol, the CLI builds the worker of its own revision on the machine with
+`nix build` and uses it for the rest of the run. The build stays rooted at
+`/var/lib/flops/fallback-worker`. A machine that never had the flops module
+gets it with the first `apply`. If the machine reboots into its original
+system during that `apply`, nothing recovers it until the next `apply` or
+`rollback`, which recovers it first and stops. After a confirmed switch,
+flops looks for the link and does nothing more without it. If the link
+exists and the new system's worker matches, flops removes the link. If the
+new system's worker still reports another protocol, flops keeps the link
+and warns: update the flops input in the flake lock to the CLI's revision.
+
+Update the flops input before the first `apply` to a machine without the
+module, too. The target system brings the worker and the `flops-recover`
+service of the revision its flake locks. An older revision can report the
+same protocol and still lack the recovery of an interrupted first install.
+If the machine reboots into such a target after its boot entry is installed
+but before the worker removes the trial record, that recovery can stop
+partway, and the next `apply` or `rollback` can report that recovery
+failed. Run it again. Once the original system is active, flops builds the
+worker of its own revision, and that worker finishes the recovery.
+
+The build needs three things:
+
+- A CLI built from the flops flake at a commit that
+  `github:mulatta/flops` has. `flops --json version` names the worker it
+  builds. A CLI built from a dirty tree has no commit. A CLI built from a
+  fork or from an unpushed commit names a commit GitHub lacks. Set
+  `FLOPS_WORKER_FLAKE` to a flake that the machine can fetch, such as
+  `github:me/flops/<rev>`.
+- A machine that can fetch that flake and either substitute the worker
+  from a cache it trusts or build it.
+- Root over SSH. Without root, the machine builds the worker without
+  rooting it, and a garbage collection can remove it.
+
+On nix-darwin, flops reads the machine through the built worker and tells
+you to install the new module with `darwin-rebuild switch` on the machine.
+
+When the build is not possible, deploy the new system once with the flops
+version that built the running system, or use
+`nixos-rebuild switch --target-host`. After that, use the new CLI.
 
 ## Documentation
 

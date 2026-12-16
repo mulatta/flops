@@ -177,7 +177,6 @@ fn failed(message: impl ToString) -> Error {
     Error::flops("tool-failed", message.to_string())
 }
 
-const SESSION: &str = "/run/current-system/flops/worker session";
 const CONFIRM: &str = "/run/flops/worker confirm";
 
 impl Stored {
@@ -213,8 +212,10 @@ impl Stored {
 
 struct Prepared {
     worker: Connection,
+    machine: Machine,
     target: Machine,
     bindings: flops_protocol::Bindings,
+    test: bool,
 }
 
 fn prepare(
@@ -227,8 +228,7 @@ fn prepare(
     allow: bool,
 ) -> Result<Prepared, Error> {
     let verbose = iets.verbose;
-    let mut worker = Connection::open(machine, SESSION, true, verbose)?;
-    worker.hello()?;
+    let mut worker = crate::worker::connect(machine, "session", true, verbose)?;
     match worker.event()? {
         Event::Available => {}
         Event::Refused { error } => return Err(refusal(error)),
@@ -311,8 +311,10 @@ fn prepare(
     }
     Ok(Prepared {
         worker,
+        machine: machine.clone(),
         target,
         bindings: reading.bindings,
+        test,
     })
 }
 
@@ -329,8 +331,10 @@ fn deploy(
     row: &mut Outcome,
     Prepared {
         mut worker,
+        machine,
         target,
         bindings,
+        test,
     }: Prepared,
     verbose: bool,
 ) -> Result<(), Error> {
@@ -398,6 +402,9 @@ fn deploy(
                     .is_some_and(|check| check.reboot_required)
             });
             if result == ResultKind::Confirmed {
+                if verification.is_ok() && !test {
+                    crate::worker::settle(&machine, verbose);
+                }
                 return verification;
             }
             let error = verification.err().unwrap_or_else(|| {

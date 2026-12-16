@@ -76,10 +76,29 @@ messages. The preview makes no profile or boot changes.
 
 ## Applying a revision
 
-Install the current [NixOS module](module.md) on the machine first. The
-running system must have `flops/worker`. Its boot installer must have
-recorded the next boot entry in `/var/lib/flops/boot`. If the CLI reports
-`protocol-mismatch`, follow the [upgrade procedure](../../README.md#upgrading-flops).
+The target system must include the [NixOS module](module.md). The running
+system need not: when it has no matching `flops/worker`, flops builds one
+on the machine, as in [Reading a machine](#reading-a-machine). Before the
+first trial, the worker points `/var/lib/flops/boot` at the system
+profile's system, so a recovery can reinstall its boot entry. See
+[pending](files.md#pending). The original system has no recovery service.
+If the machine reboots into it during the first deployment, the trial
+record stays until the next `apply` or `rollback` on the machine, which
+recovers it first and stops. If the CLI reports `protocol-mismatch`,
+follow the [upgrade procedure](../../README.md#upgrading-flops).
+
+After every confirmed switch, flops looks for
+`/var/lib/flops/fallback-worker` over the address the session used, also
+when an earlier run built it. Without the link it does nothing more. If SSH
+fails, it goes on only when this run built the worker. Then it asks the new
+system's worker for its protocol. If it matches, flops removes the link.
+Otherwise it warns on standard error and keeps the link. A test changes no
+link.
+
+CLIs of different protocols that work on one machine at the same time
+share the link. One CLI's cleanup after a switch can remove the worker
+that another CLI has just built. A garbage collection before the other CLI
+starts that worker makes its command fail. Rerun the failed command.
 
 Fetch `origin/main` before deploying. For a switch, flops checks that the
 target commit is an ancestor of the local `origin/main` before it connects
@@ -110,10 +129,10 @@ using its Nix configuration. If the closure needs a build, flops uses
 If the remote store build and relay fail twice, apply calls
 `/run/current-system/flops/worker build` over SSH on `buildHost`.
 The worker keeps the closure rooted until the CLI finishes relaying it.
-The fallback requires the flops NixOS module and a worker that matches
-the CLI protocol on the build host. If the worker is absent or
-incompatible, apply reports the original Nix error and the fallback
-error, and aborts preparation.
+When the build host has no worker that matches the CLI protocol, flops
+builds one there as in [Reading a machine](#reading-a-machine). If that
+fails too, apply reports the original Nix error and the fallback error,
+and aborts preparation.
 
 The worker roots the closure before dry activation. After dry activation,
 the session takes the deployment lock and checks the predicted paths.
@@ -128,8 +147,9 @@ the token for this trial. After confirmation, a switch sets the profile
 and runs `switch-to-configuration boot`. Without confirmation, the target
 tries to restore the original paths. If the worker exits during the trial,
 a separate service takes the same lock and runs recovery. Recovery resumes
-after a reboot. If the target finds an interrupted trial before a new
-deployment, it runs recovery and stops. See [Exit status](#exit-status).
+after a reboot into a system with the flops module. If the target finds an
+interrupted trial before a new deployment, it runs recovery and stops. See
+[Exit status](#exit-status).
 
 The target starts a 60-second timer when trial activation finishes.
 `--confirm-timeout SECONDS` changes that interval for `apply` or
@@ -203,13 +223,51 @@ flops stops before it connects. Update the flake's flops input and remove
 any `targetHost = null;` declarations. If SSH cannot resolve the host name,
 flops exits with code 75.
 
-flops asks the running system's worker for one observation. A protocol
-mismatch appears in that machine's status row with the upgrade procedure.
-The other machines still report their observations.
+flops resolves the running system's worker to its store path and asks
+that path for one observation. The resolved path must be an executable
+file in the Nix store. Otherwise flops treats the worker as missing.
 
 ```
-ssh -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- TARGETHOST /run/current-system/flops/worker observe
+ssh -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- TARGETHOST sh -c 'worker=$(readlink -f "$1") && test -f "$worker" && test -x "$worker" && printf "%s\n" "$worker"' sh /run/current-system/flops/worker
+ssh -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- TARGETHOST exec 'WORKER' observe
 ```
+
+flops chooses the worker for every later step by this observation and
+runs those steps through the same store path, so a switch on the machine
+during the run does not change the worker. A session, which runs recovery
+first, starts only on a worker of the CLI's protocol.
+
+If the worker is missing or reports another protocol, flops builds the
+worker of its own revision on the machine, asks it for an observation, and
+runs every later step of the command through it. If the built worker
+reports another protocol, as with a `FLOPS_WORKER_FLAKE` of another
+release, flops reports `protocol-mismatch` before any session starts.
+The installable is `github:mulatta/flops/<rev>#flops-worker`, where
+`<rev>` is the commit the CLI was built from, or
+`$FLOPS_WORKER_FLAKE#flops-worker` when that variable is set. GitHub must
+have that commit. A CLI built from a fork or from an unpushed commit needs
+`FLOPS_WORKER_FLAKE`.
+`flops --json version` names the installable. The machine runs:
+
+```
+nix --extra-experimental-features "nix-command flakes" build --print-out-paths --out-link /var/lib/flops/fallback-worker INSTALLABLE
+```
+
+As a user other than root, flops passes `--no-link` in place of the
+out-link. The machine needs no flake setting, but it must reach GitHub or
+the flake's source, and a cache or a build for the worker. flops prints a
+note on standard error and reuses the built worker for the same
+`targetHost` until the run ends. Machines that share a build host and miss
+it at the same time can each build it. The `status` and `show` JSON then
+give the worker's path in `worker`.
+
+The built worker observes a machine that never had the flops module, but
+that system has no model, revision, or source link. A `diff` from the
+running system then reports `unresolved`.
+
+The build fails without a CLI revision or when `nix build` fails. The
+machine's row then reports `protocol-mismatch` with the upgrade procedure
+and the build's error. The other machines still report their observations.
 
 On both platforms, flops reads the current system, the system profile and its
 generations, and each system's `flops/source` and `flops/revision`.
@@ -249,7 +307,7 @@ Failed units change the state mark but leave the exit code unchanged.
 
 | Command | NixOS | nix-darwin |
 |---|---|---|
-| `status`, `show`, `generations` | Complete | Current system, profile generations, failed jobs, and listening ports |
+| `status`, `show`, `generations` | Complete | Current system, profile generations, failed jobs, and listening ports. A built worker reads a machine without the current module. |
 | `diff` | Complete | Complete, with an empty model except `class` |
 | `plan`, `apply`, `rollback` | Complete | Refused with exit code 2 |
 

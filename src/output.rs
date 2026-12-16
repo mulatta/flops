@@ -229,6 +229,8 @@ pub struct MachineStatus {
     pub boot_parts: Obtained<Option<Vec<String>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verification: Option<flops_protocol::Verification>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -258,6 +260,7 @@ impl MachineStatus {
             Ok(observation) => MachineStatus {
                 error: None,
                 verification: observation.verification.clone(),
+                worker: observation.worker.clone(),
                 booted: nixos(observation, |n| n.booted.clone()),
                 profile: Obtained::Known(observed(observation.profile)),
                 failed_units: Obtained::Known(observed(observation.failed_units.clone())),
@@ -276,6 +279,7 @@ impl MachineStatus {
             Err(error) => MachineStatus {
                 error: Some(error.clone()),
                 verification: None,
+                worker: None,
                 current: Obtained::unknown(&error.code),
                 booted: Obtained::unknown(&error.code),
                 profile: Obtained::unknown(&error.code),
@@ -337,6 +341,8 @@ pub struct ShowResult {
     pub listeners: Evidenced<Vec<Listener>>,
     #[serde(skip)]
     ports: Option<flops_protocol::PortCheck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
 }
 
 impl ShowResult {
@@ -350,6 +356,7 @@ impl ShowResult {
             failed_units: observed(observation.failed_units.clone()),
             listeners: observed(observation.listeners.clone()),
             ports: observation.verification.as_ref().map(|v| v.ports.clone()),
+            worker: observation.worker.clone(),
         }
     }
 }
@@ -444,7 +451,7 @@ pub enum Report {
     Help,
     Version,
     Status(StatusResult),
-    Show(ShowResult),
+    Show(Box<ShowResult>),
     Generations(Generations),
     Diff(DiffResult),
     Plan(PlanResult),
@@ -542,7 +549,13 @@ pub fn json(report: Result<&Report, &Error>) -> String {
     }
     match report {
         Ok(Report::Help) => text(crate::help::HELP),
-        Ok(Report::Version) => text(serde_json::json!({ "version": env!("CARGO_PKG_VERSION") })),
+        Ok(Report::Version) => {
+            let mut version = serde_json::json!({ "version": env!("CARGO_PKG_VERSION") });
+            if let Some(worker) = crate::worker::installable() {
+                version["worker"] = worker.into();
+            }
+            text(version)
+        }
         Ok(Report::Machines(machines)) => text(machines),
         Ok(Report::Status(status)) => text(status),
         Ok(Report::Generations(history)) => text(history),
@@ -1022,6 +1035,7 @@ mod tests {
         Observation {
             model: None,
             verification: None,
+            worker: None,
             nixos: Some(Nixos {
                 booted: current.clone(),
                 boot_parts: Some(boot.iter().map(|p| p.to_string()).collect()),
@@ -1073,6 +1087,7 @@ mod tests {
         let darwin = Observation {
             model: None,
             verification: None,
+            worker: None,
             current: link(&path('d', "darwin-system-26.11.abc"), Some(&old)),
             profile: None,
             generations: vec![],

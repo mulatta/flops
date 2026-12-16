@@ -158,13 +158,7 @@ pub fn read(
     if !crate::reference::in_store(out) {
         return Err(failed(format!("the target {out} is not a store path")));
     }
-    let mut connection = Connection::open(
-        machine,
-        "/run/current-system/flops/worker plan",
-        true,
-        iets.verbose,
-    )?;
-    connection.hello()?;
+    let mut connection = crate::worker::connect(machine, "plan", true, iets.verbose)?;
     connection.send(Request::PlanProbe)?;
     match connection.event()? {
         Event::PlanCurrent { current: observed } if observed == current => {}

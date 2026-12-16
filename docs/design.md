@@ -336,7 +336,14 @@ to report Ready before it starts any trial. To deploy in a specific order,
 run `flops apply HOST` for each machine in turn.
 
 The CLI opens `/run/current-system/flops/worker session` on each machine.
-The worker reports its protocol number and starts a transient systemd unit.
+It first asks that worker for an observation. A session runs recovery
+before anything else, and the CLI cannot read the result of a worker of
+another protocol, so a session starts only on a matching worker. When the
+worker is missing or reports another protocol, the
+CLI builds the worker of its own revision on the machine and opens that one
+instead, so a machine can come under flops without a manual first switch.
+The worker
+reports its protocol number and starts a transient systemd unit.
 The unit can revert a trial after the CLI loses its SSH connection.
 
 1. The worker checks for an interrupted trial before preparing a deployment.
@@ -411,8 +418,9 @@ The target runs `flops-worker recover` locally after an interrupted trial.
 If the remote store build and relay fail twice, apply invokes
 `flops-worker build` over SSH on `buildHost`. It realises the derivation
 with a session GC root and keeps that root until the CLI finishes the relay and the worker connection
-closes. This fallback requires the flops NixOS module with a matching
-worker protocol on the build host. Without the worker, flops reports the
+closes. This fallback runs the build host's worker, or one that flops
+builds there when the running system has none that matches. Without a
+worker, flops reports the
 remote attempt and the fallback error, and the fleet aborts preparation.
 
 deploy-rs implements a similar confirmation and had two failures that this

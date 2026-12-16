@@ -210,6 +210,15 @@ in
     expected = ../fixtures/rel-inputs.json;
   };
 
+  fallback = import ./fallback.nix {
+    inherit
+      pkgs
+      lib
+      flops
+      nixpkgs
+      ;
+  };
+
   plan = import ./plan.nix {
     inherit pkgs lib;
     flops = flops.packages.${system}.default;

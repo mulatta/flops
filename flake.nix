@@ -25,7 +25,7 @@
       pkgsFor = eachSystem (system: import nixpkgs { inherit system; });
 
       packages = eachSystem (system: {
-        default = pkgsFor.${system}.callPackage ./nix/package.nix { };
+        default = pkgsFor.${system}.callPackage ./nix/package.nix { rev = self.rev or null; };
         flops-worker = pkgsFor.${system}.callPackage ./nix/worker.nix { };
       });
 

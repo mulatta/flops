@@ -27,8 +27,15 @@ the system path after it installs the boot entry. The record tracks
 installer calls. Manual boot menu edits and firmware overrides can
 change what boots.
 
-The `flops-recover` service reads interrupted deployments at boot. Install
-the module with a normal NixOS switch before the first `flops apply`.
+The `flops-recover` service reads interrupted deployments at boot. It sets
+`X-StopOnRemoval=false`, so it keeps running when its restore switches to
+a system without the module. The first `flops apply` to a machine without
+the module runs through a worker that flops builds on the machine. If the
+machine reboots into its original system during that deployment, nothing
+recovers it at boot. The trial record stays until the next `apply` or
+`rollback`, which recovers it first and stops. A target that locks an
+older flops brings that revision's service and worker, which may lack this
+setting. See [Upgrading flops](../../README.md#upgrading-flops).
 
 ### Build host worker
 

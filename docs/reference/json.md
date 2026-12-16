@@ -54,10 +54,10 @@ When SSH cannot reach a machine, `status` reports each missing value as
 | Command | Fields of the result |
 |---|---|
 | `help` | `format`, `usage`, `commands`, `effects`, `exitCodes`. See [help](#help). |
-| `version` | `version`: the version of flops |
+| `version` | `version`: the version of flops. `worker`: the installable that flops builds when a machine has no matching worker, absent when the CLI has no revision and `FLOPS_WORKER_FLAKE` is unset. See [Reading a machine](cli.md#reading-a-machine). |
 | `machines` | `machines` contains one object per declared machine with `name`, `class`, `system`, `tags`, `targetHost`, and `buildHost`. Both SSH destinations are strings. `targetHost` defaults to `root@<name>` and `buildHost` defaults to `targetHost`. |
 | `status` | `version`, `observedAt`, `ref`, and `machines`. See [status](#status). |
-| `show` | `current`, `booted`, `source`, `revision`, `profile`, `failedUnits`, `listeners`. See [show](#show). |
+| `show` | `current`, `booted`, `source`, `revision`, `profile`, `failedUnits`, `listeners`, and `worker` when flops built one. See [show](#show). |
 | `generations` | `generations`: the observed system profile generations. See [generations](#generations). |
 | `diff` | `machines`: one comparison per selected machine. See [diff](#diff). |
 | `plan` | The [preview](#preview) |
@@ -122,6 +122,7 @@ shows a subset of these fields.
 | `failedUnits` | Failed systemd units on NixOS, or `org.nixos.` launchd labels with a nonzero status on nix-darwin |
 | `bootParts` | The parts among `kernel`, `initrd`, and `kernel-modules` that differ between the booted and current systems |
 | `bootRequired` | `true` when `bootParts` is not empty |
+| `worker` | Present only when flops read the machine through a worker it built there: the path of that worker. See [Reading a machine](cli.md#reading-a-machine). |
 | `position` | Where the commit in `current.revision` sits against `ref`. `place` is `onRef` with `behind`, `notOnRef`, `notInCheckout`, or `unknown` with a `reason`: `no-revision`, `no-reference`, or `git-failed`. For a dirty tree, `rev` is the commit under it and `dirty` is `true`. `committed` is the commit time in seconds since the epoch, read from the checkout, or `null` when the checkout lacks the commit. |
 
 On a darwin machine, `booted`, `bootParts`, and `bootRequired`
@@ -200,7 +201,7 @@ table, so the two always list the same commands.
       "name": "status",
       "usage": "status [HOST...] [--all]",
       "summary": "show each machine's source, reboot requirement, and failed units",
-      "effects": ["evaluate-flake", "observe-target"]
+      "effects": ["evaluate-flake", "observe-target", "build-target-worker"]
     }
   ],
   "effects": [
@@ -227,6 +228,7 @@ table, so the two always list the same commands.
 | `evaluate-flake` | Evaluates the checkout's flake with `iets` on this workstation. flops disables import from derivation. `iets` caches inputs and results under `XDG_CACHE_HOME`. | `machines`, `status`, `show`, `generations`, `diff`, `plan`, `apply`, `rollback` |
 | `write-local-store` | Adds paths to this workstation's Nix store: the `.drv` files of a batch evaluation (`--eval-batch`) with their inputs, and a target's flake source that `nix copy --from` copies from it | `diff`, `plan`, `apply`, `rollback` |
 | `observe-target` | Reads the machine over SSH at its `targetHost`, even when the machine runs flops. See [Reading a machine](cli.md#reading-a-machine). | `status`, `show`, `generations`, `diff`, `plan`, `apply`, `rollback` |
+| `build-target-worker` | When the machine has no worker of the CLI's protocol, builds the worker of the CLI's revision with `nix build` on the machine as the SSH user, and runs it. As root, it roots the worker at `/var/lib/flops/fallback-worker` until a switch brings a matching worker. See [Reading a machine](cli.md#reading-a-machine). | `status`, `show`, `generations`, `diff`, `plan`, `apply`, `rollback` |
 | `run-target-code-as-root` | Puts the target system into the target's store and runs that system's code, `switch-to-configuration dry-activate`, as root. flops does not bound what that code writes. | `plan`, `apply`, `rollback` |
 | `deploy` | Activates the system and checks the trial. A switch also updates the profile and boot entry. | `apply`, `rollback` |
 | `fetch-pull-request` | Fetches `refs/pull/N/head` from `origin` into the checkout for a `#N` reference | `diff`, `plan`, `apply` |
@@ -339,7 +341,7 @@ in `ref` and the fetched commit in `rev`. For a store path or generation,
 | `locked` | Another deploy holds the machine |
 | `preparation-aborted` | This machine reached Ready, and another machine in the selection failed to prepare. The CLI ended the session before the trial. |
 | `deployment-failed` | The trial failed verification or the target did not confirm. Check the machine's `result` and `verification`. |
-| `protocol-mismatch` | The target worker did not report the protocol this CLI requires. Follow the [upgrade procedure](../../README.md#upgrading-flops). The exit code is 2. |
+| `protocol-mismatch` | The target worker did not report the protocol this CLI requires, and flops could not build a matching worker on the machine. The message gives the build error. Follow the [upgrade procedure](../../README.md#upgrading-flops). The exit code is 2. |
 | `deployment-unknown` | The deployment outcome is unknown even though verification passed. The exit code is 76. |
 
 ### Interrupted trials

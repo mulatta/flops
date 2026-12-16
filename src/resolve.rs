@@ -138,6 +138,7 @@ mod tests {
     fn current_is_the_newest_generation_with_its_path() {
         let observation = Observation {
             verification: None,
+            worker: None,
             model: None,
             current: Link {
                 out: A.into(),
