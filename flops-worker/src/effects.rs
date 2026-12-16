@@ -32,6 +32,7 @@ const REPLY: &str = "/run/flops/confirmation";
 const CONFIRM_LOCK: &str = "/run/flops/confirm.lock";
 const WORKER_LINK: &str = "/run/flops/worker";
 const ACTIVATION: &str = "/var/lib/flops/activation";
+const UNITS_LOAD: &str = "/run/systemd/systemd-units-load";
 const UNITS_FAILED: [&str; 2] = [
     "the following units failed",
     "the following user units failed",
@@ -1207,8 +1208,9 @@ impl Driver {
             _ => wait_for_switch().and_then(|()| {
                 let profile = restore_profile(&record, &effects);
                 let boot = restore_boot(&record, BOOT);
-                let current = restore_current(&effects, CURRENT, ACTIVATION, &record.id)
-                    .map(|degraded| errors.extend(degraded));
+                let current =
+                    restore_current(&effects, CURRENT, ACTIVATION, UNITS_LOAD, &record.id)
+                        .map(|degraded| errors.extend(degraded));
                 errors.extend(profile.err());
                 let restored = match boot {
                     Ok(()) => current,
@@ -1338,6 +1340,7 @@ fn restore_current(
     effects: &[Effect],
     current: &str,
     marker: &str,
+    loaded: &str,
     id: &str,
 ) -> Result<Option<Failure>, Failure> {
     let target = effects
@@ -1359,7 +1362,7 @@ fn restore_current(
     let failed = failure("activate the system", &output);
     match output.status.code() {
         Some(0 | 100) => remove(marker).map(|()| None),
-        Some(4) if only_units_failed(&output) => Ok(Some(failed)),
+        Some(4) if only_units_failed(&output) && loaded_since(loaded, current)? => Ok(Some(failed)),
         _ => Err(failed),
     }
 }
@@ -1374,6 +1377,19 @@ fn only_units_failed(output: &Output) -> bool {
             line.split_once(snippet)
                 .is_some_and(|(_, rest)| rest.contains(failed))
         })
+}
+
+fn loaded_since(loaded: &str, link: &str) -> Result<bool, Failure> {
+    let modified = |path| {
+        io(
+            "read when systemd loaded its units",
+            missing(fs::symlink_metadata(path).and_then(|meta| meta.modified())),
+        )
+    };
+    Ok(match (modified(loaded)?, modified(link)?) {
+        (Some(loaded), Some(linked)) => loaded >= linked,
+        _ => false,
+    })
 }
 
 fn check_restored(record: &Record) -> Result<(), Failure> {
@@ -1426,10 +1442,11 @@ fn transition(error: Refusal) -> Failure {
 #[cfg(test)]
 mod tests {
     use std::{
-        fs,
+        fs::{self, File},
         os::unix::fs::{PermissionsExt, symlink},
         path::{Path, PathBuf},
         sync::OnceLock,
+        time::SystemTime,
     };
 
     use serde::Deserialize;
@@ -1485,7 +1502,7 @@ mod tests {
                 std::env::temp_dir().join(format!("flops-worker-{}-switch", std::process::id()));
             fs::write(
                 &path,
-                "#!/bin/sh\nsystem=${0%/bin/*}\necho \"$1\" >> \"$system/switched\"\n[ -e \"$system/output\" ] && cat \"$system/output\" >&2\n[ -e \"$system/killed\" ] && kill -9 $$\nexit \"$(cat \"$system/status\" 2>/dev/null || echo 0)\"\n",
+                "#!/bin/sh\nsystem=${0%/bin/*}\necho \"$1\" >> \"$system/switched\"\n[ -e \"$system/output\" ] && cat \"$system/output\" >&2\n[ -e \"$system/reload\" ] && touch \"$(cat \"$system/reload\")\"\n[ -e \"$system/killed\" ] && kill -9 $$\nexit \"$(cat \"$system/status\" 2>/dev/null || echo 0)\"\n",
             )
             .unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1688,6 +1705,7 @@ mod tests {
         trial: String,
         current: String,
         marker: String,
+        loaded: String,
     }
 
     impl Reactivation {
@@ -1697,13 +1715,19 @@ mod tests {
             let trial = system(&root, "trial", true);
             let current = root.join("current").to_string_lossy().into_owned();
             let marker = root.join("reactivation").to_string_lossy().into_owned();
+            let loaded = root.join("units-load").to_string_lossy().into_owned();
             symlink(&trial, &current).unwrap();
             Self {
                 previous,
                 trial,
                 current,
                 marker,
+                loaded,
             }
+        }
+
+        fn reload(&self) {
+            self.set("reload", &self.loaded);
         }
 
         fn set(&self, file: &str, text: &str) {
@@ -1717,7 +1741,7 @@ mod tests {
 
         fn run(&self) -> Result<Option<Failure>, Failure> {
             let effects = [Effect::Switch(self.previous.clone().into())];
-            restore_current(&effects, &self.current, &self.marker, "1")
+            restore_current(&effects, &self.current, &self.marker, &self.loaded, "1")
         }
 
         fn activate(&self) -> Result<bool, Failure> {
@@ -1805,11 +1829,32 @@ mod tests {
             let restoring = Reactivation::new(&format!("reactivate-{name}"));
             restoring.set("status", "4");
             restoring.set("output", report);
+            restoring.reload();
             let degraded = restoring.run().unwrap().unwrap();
             assert!(degraded.to_string().contains("hello.service"), "{degraded}");
             assert_eq!(switched(&restoring.previous), "test\n");
             assert!(restoring.marked());
         }
+    }
+
+    #[test]
+    fn failed_units_hold_recovery_when_systemd_did_not_reload_the_restored_units() {
+        let restoring = Reactivation::new("reactivate-not-reloaded");
+        File::create(&restoring.loaded)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        restoring.set("status", "4");
+        restoring.set(
+            "output",
+            "restarting systemd...\nwarning: the following units failed: hello.service\n",
+        );
+        assert!(restoring.run().is_err());
+        assert_eq!(switched(&restoring.previous), "test\n");
+        assert!(restoring.marked());
+        restoring.reload();
+        assert!(restoring.run().unwrap().is_some());
+        assert_eq!(switched(&restoring.previous), "test\ntest\n");
     }
 
     #[test]

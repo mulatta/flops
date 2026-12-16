@@ -259,7 +259,13 @@ failed units or failed user units. If the output also reports a failed
 activation script or snippet, a failure to list users through logind, a
 user runtime directory it skipped, or a failed user activation, the
 activation did not finish. The same holds
-for status 4 without a unit report and for any other status. Then
+for status 4 without a unit report, for any other status, and when
+systemd has not loaded its units since the original system was linked
+at `/run/current-system`. The target reads the time of the last load
+from `/run/systemd/systemd-units-load`. The switcher's output cannot
+tell: the Perl switcher reports a failed `daemon-reexec` or
+`daemon-reload` only in its status, which a later unit failure replaces
+with 4, and switch-to-configuration-ng ignores the error. Then
 `result` is `"failed"`, and the target keeps the record and runs the
 activation again in the next recovery.
 
