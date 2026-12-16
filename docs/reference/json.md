@@ -246,9 +246,20 @@ each machine.
 | `"failed"` | The deployment could not start or the target could not restore the original state. This includes recovery of an [interrupted trial](#interrupted-trials). |
 | `"unknown"` | flops sent the confirmation token but could not read the result. Run `flops show HOST` to see what is running. |
 
-A rollback can restore the system even if a service fails to restart.
-In that case, `result` is `"rolled-back"` and `error.message` includes the
-restart error along with the reason for the rollback.
+If a service fails to start when the target reactivates the original
+system, `result` is still `"rolled-back"` once the running system, profile
+generation, and boot entry match the original. The target removes the
+trial record, and `error.message` lists the start error under the recovery
+errors, after the reason for the rollback. flops does not start the
+service again, so fix it on the target. The target accepts this only when
+`switch-to-configuration` exits with status 4 and its output reports
+failed units or failed user units. If the output also reports a failed
+activation script or snippet, a failure to list users through logind, a
+user runtime directory it skipped, or a failed user activation, the
+activation did not finish. The same holds
+for status 4 without a unit report and for any other status. Then
+`result` is `"failed"`, and the target keeps the record and runs the
+activation again in the next recovery.
 
 ### Trial verification
 

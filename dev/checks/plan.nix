@@ -25,11 +25,12 @@ let
       name = "flops-prepare-" + name;
       system = "${pkgs.stdenv.hostPlatform.system}";
       builder = bash + "/bin/bash";
+      # Nix kills a builder whose last command closes its log before exiting (NixOS/nix#2176).
       args = [
         "-c"
         ("${"$"}{coreutils}/bin/mkdir -p \"$out/bin\"; "
           + "printf '#!%s\nexit 0\n' ${"$"}{bash}/bin/bash > \"$out/bin/switch-to-configuration\"; "
-          + "${"$"}{coreutils}/bin/chmod +x \"$out/bin/switch-to-configuration\"")
+          + "${"$"}{coreutils}/bin/chmod +x \"$out/bin/switch-to-configuration\"; exit")
       ];
     }
   '';
@@ -310,10 +311,13 @@ pkgs.testers.runNixOSTest {
       assert current["machines"][0]["change"] == "same", current
       worker = "/run/current-system/flops/worker"
       profile = "/nix/var/nix/profiles/system"
-      def check_paths(current, expected_profile, boot):
+      def check_links(current, expected_profile, boot):
           assert target.succeed("readlink -e /run/current-system").strip() == current
           assert target.succeed("readlink -e " + profile).strip() == expected_profile
           assert target.succeed("readlink /var/lib/flops/boot").strip() == boot
+
+      def check_paths(current, expected_profile, boot):
+          check_links(current, expected_profile, boot)
           target.succeed("test ! -e /var/lib/flops/pending && test ! -e /var/lib/flops/ledger.jsonl")
 
       def check_generation(number):
@@ -461,11 +465,12 @@ pkgs.testers.runNixOSTest {
           target.succeed(f"nix-env -p {profile} --set ${changed}")
           target.succeed("${changed}/bin/switch-to-configuration switch")
           target.wait_until_fails("systemctl is-active flops-recover.service", timeout=30)
-          target.succeed("test -s /var/lib/flops/pending")
+          target.succeed("test -s /var/lib/flops/pending && test -s /var/lib/flops/activation")
           check_generation(2)
           target.reboot()
           target.wait_for_unit("multi-user.target")
           target.wait_until_fails("test -e /var/lib/flops/pending", timeout=30)
+          target.fail("test -e /var/lib/flops/activation")
           check_paths(before, before, before)
           check_generation(1)
           deployer.wait_for_open_port(22, addr="target")
@@ -555,21 +560,26 @@ pkgs.testers.runNixOSTest {
           restored = generations()
           assert restored == original, restored
 
-      with subtest("a failed unit restart does not hide a completed rollback"):
+      with subtest("a failed unit of the restored system leaves a degraded rollback"):
           original = generations()
           target.succeed("touch /run/fail-boot /run/hello-fail")
           status, reply = deployer.execute(cli + "apply target")
           outcome = json.loads(reply)["machines"][0]
-          check_generation(11)
-          check_paths(before, before, before)
-          assert generations() == original
-          target.succeed("systemctl is-failed hello.service")
           assert status == 1 and outcome["result"] == "rolled-back", outcome
           assert "failBoot" in outcome["error"]["message"], outcome
           assert "hello.service" in outcome["error"]["message"], outcome
+          target.succeed("systemctl is-failed hello.service")
+          check_generation(11)
+          check_paths(before, before, before)
+          assert generations() == original
+          target.fail("test -e /var/lib/flops/activation")
+          deploy("apply target")
+          check_paths("${changed}", "${changed}", "${changed}")
+          check_generation(12)
+          target.succeed("systemctl is-active hello.service")
+          target.succeed("rm /run/hello-fail")
 
       with subtest("the previous CLI can upgrade a machine after the new CLI refuses"):
-          target.succeed("rm /run/hello-fail")
           deployer.succeed("nix --extra-experimental-features nix-command copy --no-check-sigs --to ssh-ng://root@target ${previous}")
           target.succeed(f"nix-env -p {profile} --set ${previous}")
           target.succeed("${previous}/bin/switch-to-configuration switch")

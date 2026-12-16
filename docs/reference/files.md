@@ -9,10 +9,11 @@ Monitoring and other tools can read these files. `inputs.json` has a
 | `/run/current-system/flops/source` | The machine module, at build time, when `flops.source.enable` is on | The flake source changes |
 | `/run/current-system/flops/inputs.json` | The machine module, at build time | `flake.lock` changes |
 | `/run/current-system/flops/model.json` | The machine module, at build time | `flops.model` changes |
-| `/var/lib/flops/boot` | The NixOS boot installer | It successfully writes a boot entry |
+| `/var/lib/flops/boot` | The NixOS boot installer of a system with the flops module, and the worker | The installer successfully writes a boot entry. The worker writes it before a trial when the link is missing or the system profile's system lacks the module, and when recovery reinstalls a boot entry. |
 | `/run/current-system/flops/worker` | The NixOS and nix-darwin modules | The system closure changes |
 | `/var/lib/flops/pending` | The worker | It records the trial before activation and before a profile change. It removes the record after confirmation or successful recovery. |
 | `/var/lib/flops/roots/` | The worker | It registers indirect GC roots before trial activation. |
+| `/var/lib/flops/activation` | The worker | It names the trial and the system before each activation of a trial or its recovery, and removes the file when that activation finishes. |
 | `/run/flops/lock` | The worker | It holds the lock during planning, trial activation, confirmation, commit and recovery. |
 | `/run/flops/token` | The worker | It publishes the trial token after verification and clears it after the trial. |
 | `/run/flops/confirmation` | `flops-worker confirm` | It writes the current token after receiving that token on standard input. |
@@ -113,6 +114,26 @@ saved paths and the exact profile generation, even if two generations
 share a path.
 Recovery removes generations above the recorded maximum before it
 reinstalls the original boot entry.
+The worker keeps the boot record before the trial only when the system
+profile's system has the flops module, whose boot installer writes the
+record. When the record is missing, or the profile's system lacks the
+module, as after a manual switch to such a system, the worker first points
+`/var/lib/flops/boot` at the system profile's system, or at the running
+system when there is no profile. If installation fails, recovery
+reinstalls the boot entry of that system and points the link back at it.
+Recovery keeps the record until that boot entry is installed and the
+activation of the original system finishes. A service of the original
+system that fails to start does not hold the record: recovery reports the
+failure and removes the record.
+
+Before it activates the trial or, during recovery, the original system,
+the worker writes the trial's identifier and that system to
+`/var/lib/flops/activation`. It removes the file when the activation
+finishes. An activation that stops partway may have stopped units before
+it moved `/run/current-system`, so recovery that finds the file of its
+trial activates the original system again even when the link already
+points at it. The file survives a reboot. Without a trial record, the
+worker removes it.
 
 The target removes the file and GC roots after confirmation or successful
 recovery. If the lock wait times out or recovery otherwise fails, the

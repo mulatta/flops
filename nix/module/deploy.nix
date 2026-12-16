@@ -51,10 +51,13 @@ in
         "local-fs.target"
         "nix-daemon.socket"
       ];
-      unitConfig.ConditionPathExists = [
-        "/var/lib/flops/pending"
-        "!/run/nixos/switch-to-configuration.lock"
-      ];
+      unitConfig = {
+        ConditionPathExists = [
+          "/var/lib/flops/pending"
+          "!/run/nixos/switch-to-configuration.lock"
+        ];
+        X-StopOnRemoval = false;
+      };
       restartIfChanged = false;
       environment.PATH = lib.mkForce "/run/current-system/sw/bin";
       serviceConfig.ExecStart = "${worker} recover";

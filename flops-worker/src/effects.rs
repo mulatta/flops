@@ -31,6 +31,18 @@ const TOKEN: &str = "/run/flops/token";
 const REPLY: &str = "/run/flops/confirmation";
 const CONFIRM_LOCK: &str = "/run/flops/confirm.lock";
 const WORKER_LINK: &str = "/run/flops/worker";
+const ACTIVATION: &str = "/var/lib/flops/activation";
+const UNITS_FAILED: [&str; 2] = [
+    "the following units failed",
+    "the following user units failed",
+];
+const ACTIVATION_FAILED: [&str; 4] = [
+    "Failed to run activate script",
+    "Unable to list users with logind",
+    "user activation for",
+    "failed to stat /run/user/",
+];
+const SNIPPET_FAILED: [&str; 2] = ["Activation script snippet '", "' failed ("];
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 struct Record {
@@ -193,6 +205,10 @@ fn output(action: &str, command: &mut Command, success: &[i32]) -> Result<Output
     {
         return Ok(result);
     }
+    Err(failure(action, &result))
+}
+
+fn failure(action: &str, result: &Output) -> Failure {
     let err = String::from_utf8_lossy(&result.stderr);
     let out = String::from_utf8_lossy(&result.stdout);
     let detail = [err.trim(), out.trim()]
@@ -200,23 +216,30 @@ fn output(action: &str, command: &mut Command, success: &[i32]) -> Result<Output
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-    Err(Failure::Command {
+    Failure::Command {
         action: action.into(),
         detail: format!("{}: {}", result.status, detail.trim()),
-    })
+    }
 }
 
-fn switch(path: &StorePath, mode: &str) -> Result<bool, Failure> {
+fn install(path: &StorePath) -> Result<bool, Failure> {
     output(
-        if mode == "boot" {
-            "install the boot entry"
-        } else {
-            "activate the system"
-        },
-        Command::new(format!("{}/bin/switch-to-configuration", path.as_str())).arg(mode),
+        "install the boot entry",
+        Command::new(format!("{}/bin/switch-to-configuration", path.as_str())).arg("boot"),
         &[0, 100],
     )
     .map(|out| out.status.code() == Some(100))
+}
+
+fn activate(target: &StorePath, marker: &str, id: &str) -> Result<Output, Failure> {
+    atomic_write(marker, format!("{id} {}\n", target.as_str()).as_bytes())?;
+    io(
+        "activate the system",
+        Command::new(format!("{}/bin/switch-to-configuration", target.as_str()))
+            .arg("test")
+            .stdin(Stdio::null())
+            .output(),
+    )
 }
 
 fn nix_env(args: &[&str]) -> Result<(), Failure> {
@@ -796,6 +819,7 @@ impl Driver {
         clear_token()?;
         self.record = read_record()?;
         if self.record.is_none() {
+            remove(ACTIVATION)?;
             remove_dir(TRIAL_ROOTS)?;
             return Ok(None);
         }
@@ -973,10 +997,10 @@ impl Driver {
             }
             Effect::WriteRecord(trial) => {
                 let record = Record {
+                    boot: boot_entry(BOOT, &trial.previous)?,
                     trial,
                     id: self.id.as_ref().unwrap().as_str().to_owned(),
                     generation: generation()?,
-                    boot: boot()?,
                     phase: RecordPhase::PreparingRoots,
                 };
                 save(&record)?;
@@ -984,7 +1008,8 @@ impl Driver {
                 Ok(())
             }
             Effect::Switch(target) => {
-                self.reboot_required |= switch(&target, "test")?;
+                let id = &self.record.as_ref().unwrap().id;
+                self.reboot_required |= switch_trial(&target, ACTIVATION, id)?;
                 Ok(())
             }
             Effect::PublishToken(token) => {
@@ -1065,7 +1090,7 @@ impl Driver {
         } else {
             nix_env(&["--set", target.as_str()])?;
         }
-        self.reboot_required |= switch(target, "boot")?;
+        self.reboot_required |= install(target)?;
         if profile()?.as_deref() != Some(target.as_str())
             || boot()? != target.as_str()
             || text(CURRENT)? != target.as_str()
@@ -1158,7 +1183,7 @@ impl Driver {
             .map(|_| record.trial.previous.profile.as_str());
         if text(CURRENT)? != record.trial.target.as_str()
             || profile()?.as_deref() != expected_profile
-            || boot()? != record.boot
+            || read_link(BOOT)?.as_deref() != Some(record.boot.as_str())
             || generation()? != record.generation
             || text(BOOTED)? != record.trial.previous.booted.as_str()
         {
@@ -1180,20 +1205,23 @@ impl Driver {
         let restored = match record.phase {
             RecordPhase::PreparingRoots => Ok(()),
             _ => wait_for_switch().and_then(|()| {
-                errors.extend(
-                    [
-                        restore_profile(&record, &effects),
-                        restore_boot(&record),
-                        restore_current(&effects),
-                    ]
-                    .into_iter()
-                    .filter_map(Result::err),
-                );
-                check_restored(&record)
+                let profile = restore_profile(&record, &effects);
+                let boot = restore_boot(&record, BOOT);
+                let current = restore_current(&effects, CURRENT, ACTIVATION, &record.id)
+                    .map(|degraded| errors.extend(degraded));
+                errors.extend(profile.err());
+                let restored = match boot {
+                    Ok(()) => current,
+                    Err(error) => {
+                        errors.extend(current.err());
+                        Err(error)
+                    }
+                };
+                restored.and_then(|()| check_restored(&record))
             }),
         };
         let cleared = clear_token();
-        let restored = restored.and(cleared);
+        let restored = restored.and(cleared).and_then(|()| remove(ACTIVATION));
         let mut complete = restored.is_ok();
         errors.extend(restored.err());
         if complete {
@@ -1269,14 +1297,49 @@ fn restore_profile(record: &Record, effects: &[Effect]) -> Result<(), Failure> {
     Ok(())
 }
 
-fn restore_boot(record: &Record) -> Result<(), Failure> {
-    if boot()? != record.boot || matches!(record.phase, RecordPhase::Installing { .. }) {
-        switch(&record.boot.clone().into(), "boot")?;
+fn boot_entry(link: &str, previous: &Paths) -> Result<String, Failure> {
+    let profile = previous.profile.as_str();
+    if Path::new(profile).join("flops/worker").exists()
+        && let Some(boot) = read_link(link)?
+    {
+        return Ok(boot);
+    }
+    publish_link(link, profile)?;
+    Ok(profile.to_owned())
+}
+
+fn publish_link(link: &str, target: &str) -> Result<(), Failure> {
+    let temporary = format!("{link}.{}", std::process::id());
+    remove(&temporary)?;
+    io("write the boot record", symlink(target, &temporary))?;
+    io("publish the boot record", fs::rename(temporary, link))?;
+    sync_dir(Path::new(link).parent().unwrap())
+}
+
+fn restore_boot(record: &Record, link: &str) -> Result<(), Failure> {
+    if matches!(record.phase, RecordPhase::Installing { .. })
+        || read_link(link)?.as_deref() != Some(record.boot.as_str())
+    {
+        install(&record.boot.clone().into())?;
+        publish_link(link, &record.boot)?;
     }
     Ok(())
 }
 
-fn restore_current(effects: &[Effect]) -> Result<(), Failure> {
+fn switch_trial(target: &StorePath, marker: &str, id: &str) -> Result<bool, Failure> {
+    let output = activate(target, marker, id)?;
+    match output.status.code() {
+        Some(code @ (0 | 100)) => remove(marker).map(|()| code == 100),
+        _ => Err(failure("activate the system", &output)),
+    }
+}
+
+fn restore_current(
+    effects: &[Effect],
+    current: &str,
+    marker: &str,
+    id: &str,
+) -> Result<Option<Failure>, Failure> {
     let target = effects
         .iter()
         .find_map(|effect| match effect {
@@ -1284,15 +1347,38 @@ fn restore_current(effects: &[Effect]) -> Result<(), Failure> {
             _ => None,
         })
         .unwrap();
-    if text(CURRENT)? != target.as_str() {
-        switch(target, "test")?;
+    let unfinished = io(
+        "read the activation marker",
+        missing(fs::read_to_string(marker)),
+    )?
+    .is_some_and(|text| text.split_once(' ').is_some_and(|(trial, _)| trial == id));
+    if !unfinished && text(current)? == target.as_str() {
+        return Ok(None);
     }
-    Ok(())
+    let output = activate(target, marker, id)?;
+    let failed = failure("activate the system", &output);
+    match output.status.code() {
+        Some(0 | 100) => remove(marker).map(|()| None),
+        Some(4) if only_units_failed(&output) => Ok(Some(failed)),
+        _ => Err(failed),
+    }
+}
+
+fn only_units_failed(output: &Output) -> bool {
+    let text = [&output.stderr, &output.stdout].map(|stream| String::from_utf8_lossy(stream));
+    let mentions = |line: &str| text.iter().any(|stream| stream.contains(line));
+    let [snippet, failed] = SNIPPET_FAILED;
+    UNITS_FAILED.into_iter().any(mentions)
+        && !ACTIVATION_FAILED.into_iter().any(mentions)
+        && !text.iter().flat_map(|stream| stream.lines()).any(|line| {
+            line.split_once(snippet)
+                .is_some_and(|(_, rest)| rest.contains(failed))
+        })
 }
 
 fn check_restored(record: &Record) -> Result<(), Failure> {
     if text(CURRENT)? != record.trial.previous.current.as_str()
-        || boot()? != record.boot
+        || read_link(BOOT)?.as_deref() != Some(record.boot.as_str())
         || generation()? != record.generation
         || profile()?.as_deref()
             != record
@@ -1339,7 +1425,481 @@ fn transition(error: Refusal) -> Failure {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClosureStatus, closure_status};
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+        path::{Path, PathBuf},
+        sync::OnceLock,
+    };
+
+    use serde::Deserialize;
+    use serde_json::{Value, json};
+
+    use super::{
+        ClosureStatus, Effect, Failure, Paths, RECORD_FORMAT, Record, RecordPhase, TrialRecord,
+        boot_entry, closure_status, read_link, restore_boot, restore_current, switch_trial,
+    };
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Released {
+        trial: ReleasedTrial,
+        id: String,
+        generation: Option<u32>,
+        boot: String,
+        phase: ReleasedPhase,
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct ReleasedTrial {
+        format: u32,
+        target: String,
+        previous: ReleasedPaths,
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct ReleasedPaths {
+        booted: String,
+        current: String,
+        profile: String,
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    #[serde(tag = "phase", rename_all = "kebab-case")]
+    enum ReleasedPhase {
+        PreparingRoots,
+        Trial,
+        Installing { newest: u32 },
+    }
+
+    fn host(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("flops-worker-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn switcher() -> &'static Path {
+        static SCRIPT: OnceLock<PathBuf> = OnceLock::new();
+        SCRIPT.get_or_init(|| {
+            let path =
+                std::env::temp_dir().join(format!("flops-worker-{}-switch", std::process::id()));
+            fs::write(
+                &path,
+                "#!/bin/sh\nsystem=${0%/bin/*}\necho \"$1\" >> \"$system/switched\"\n[ -e \"$system/output\" ] && cat \"$system/output\" >&2\n[ -e \"$system/killed\" ] && kill -9 $$\nexit \"$(cat \"$system/status\" 2>/dev/null || echo 0)\"\n",
+            )
+            .unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        })
+    }
+
+    fn system(root: &Path, name: &str, managed: bool) -> String {
+        let path = root.join(name);
+        fs::create_dir_all(path.join("bin")).unwrap();
+        symlink(switcher(), path.join("bin/switch-to-configuration")).unwrap();
+        if managed {
+            fs::create_dir_all(path.join("flops")).unwrap();
+            fs::write(path.join("flops/worker"), "").unwrap();
+        }
+        path.to_string_lossy().into_owned()
+    }
+
+    fn link(root: &Path) -> String {
+        root.join("boot").to_string_lossy().into_owned()
+    }
+
+    fn switched(system: &str) -> String {
+        fs::read_to_string(Path::new(system).join("switched")).unwrap_or_default()
+    }
+
+    fn paths(current: &str, profile: &str) -> Paths {
+        Paths {
+            booted: current.to_owned().into(),
+            current: current.to_owned().into(),
+            profile: profile.to_owned().into(),
+        }
+    }
+
+    fn recorded(link: &str, previous: Paths) -> Released {
+        let record = Record {
+            boot: boot_entry(link, &previous).unwrap(),
+            trial: TrialRecord {
+                format: RECORD_FORMAT,
+                target: "/nix/store/target".to_owned().into(),
+                previous,
+            },
+            id: "1".into(),
+            generation: None,
+            phase: RecordPhase::Installing { newest: 0 },
+        };
+        serde_json::from_slice(&serde_json::to_vec(&record).unwrap()).unwrap()
+    }
+
+    fn record(previous: &str, phase: Value) -> Record {
+        serde_json::from_value(json!({
+            "trial": {
+                "format": RECORD_FORMAT,
+                "target": "/nix/store/target",
+                "previous": {"booted": previous, "current": previous, "profile": previous},
+            },
+            "id": "1",
+            "generation": null,
+            "boot": previous,
+            "phase": phase,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_machine_without_a_boot_record_records_the_profile_system() {
+        let root = host("entry-missing");
+        let current = system(&root, "current", false);
+        let profile = system(&root, "profile", false);
+        let boot = link(&root);
+        assert_eq!(
+            recorded(&boot, paths(&current, &profile)),
+            Released {
+                trial: ReleasedTrial {
+                    format: 1,
+                    target: "/nix/store/target".into(),
+                    previous: ReleasedPaths {
+                        booted: current.clone(),
+                        current: current.clone(),
+                        profile: profile.clone(),
+                    },
+                },
+                id: "1".into(),
+                generation: None,
+                boot: profile.clone(),
+                phase: ReleasedPhase::Installing { newest: 0 },
+            }
+        );
+        assert_eq!(read_link(&boot).unwrap(), Some(profile));
+    }
+
+    #[test]
+    fn a_boot_record_from_the_module_stays() {
+        let root = host("entry-managed");
+        let current = system(&root, "current", true);
+        let profile = system(&root, "profile", true);
+        let boot = link(&root);
+        symlink(&current, &boot).unwrap();
+        assert_eq!(recorded(&boot, paths(&current, &profile)).boot, current);
+        assert_eq!(read_link(&boot).unwrap(), Some(current));
+    }
+
+    #[test]
+    fn a_boot_record_of_a_system_without_the_module_follows_the_profile() {
+        let root = host("entry-stale");
+        let stale = system(&root, "stale", false);
+        let profile = system(&root, "profile", false);
+        let boot = link(&root);
+        symlink(&stale, &boot).unwrap();
+        assert_eq!(recorded(&boot, paths(&stale, &profile)).boot, profile);
+        assert_eq!(read_link(&boot).unwrap(), Some(profile));
+    }
+
+    #[test]
+    fn a_boot_record_from_the_module_follows_a_profile_without_it() {
+        let root = host("entry-switched");
+        let managed = system(&root, "managed", true);
+        let profile = system(&root, "profile", false);
+        let boot = link(&root);
+        symlink(&managed, &boot).unwrap();
+        assert_eq!(recorded(&boot, paths(&profile, &profile)).boot, profile);
+        assert_eq!(read_link(&boot).unwrap(), Some(profile));
+    }
+
+    #[test]
+    fn publishing_the_boot_record_leaves_the_installer_link_alone() {
+        let root = host("entry-installer");
+        let installing = system(&root, "installing", true);
+        let profile = system(&root, "profile", false);
+        let boot = link(&root);
+        let temporary = format!("{boot}.new");
+        symlink(&installing, &temporary).unwrap();
+        assert_eq!(recorded(&boot, paths(&profile, &profile)).boot, profile);
+        assert_eq!(read_link(&boot).unwrap(), Some(profile));
+        assert_eq!(read_link(&temporary).unwrap(), Some(installing));
+    }
+
+    #[test]
+    fn a_failed_install_reinstalls_the_recorded_entry_and_its_record() {
+        let root = host("restore-installed");
+        let previous = system(&root, "previous", false);
+        let target = system(&root, "target", true);
+        let boot = link(&root);
+        symlink(&target, &boot).unwrap();
+        let installing = json!({"phase": "installing", "newest": 1});
+        restore_boot(&record(&previous, installing), &boot).unwrap();
+        assert_eq!(switched(&previous), "boot\n");
+        assert_eq!(read_link(&boot).unwrap(), Some(previous));
+    }
+
+    #[test]
+    fn a_failed_install_before_the_boot_record_restores_it() {
+        let root = host("restore-missing");
+        let previous = system(&root, "previous", false);
+        let boot = link(&root);
+        let installing = json!({"phase": "installing", "newest": 1});
+        restore_boot(&record(&previous, installing), &boot).unwrap();
+        assert_eq!(switched(&previous), "boot\n");
+        assert_eq!(read_link(&boot).unwrap(), Some(previous));
+    }
+
+    #[test]
+    fn a_failed_reinstall_of_the_boot_entry_is_an_error() {
+        let root = host("restore-failed");
+        let previous = system(&root, "previous", false);
+        let target = system(&root, "target", true);
+        fs::write(Path::new(&previous).join("status"), "1").unwrap();
+        let boot = link(&root);
+        symlink(&target, &boot).unwrap();
+        let installing = json!({"phase": "installing", "newest": 1});
+        assert!(restore_boot(&record(&previous, installing), &boot).is_err());
+        assert_eq!(read_link(&boot).unwrap(), Some(target));
+    }
+
+    #[test]
+    fn a_trial_restores_a_boot_record_that_changed() {
+        let root = host("restore-changed");
+        let previous = system(&root, "previous", false);
+        let other = system(&root, "other", true);
+        let boot = link(&root);
+        symlink(&other, &boot).unwrap();
+        restore_boot(&record(&previous, json!({"phase": "trial"})), &boot).unwrap();
+        assert_eq!(switched(&previous), "boot\n");
+        assert_eq!(read_link(&boot).unwrap(), Some(previous));
+    }
+
+    #[test]
+    fn a_trial_with_its_boot_record_installs_nothing() {
+        let root = host("restore-unchanged");
+        let previous = system(&root, "previous", false);
+        let boot = link(&root);
+        symlink(&previous, &boot).unwrap();
+        restore_boot(&record(&previous, json!({"phase": "trial"})), &boot).unwrap();
+        assert_eq!(switched(&previous), "");
+        assert_eq!(read_link(&boot).unwrap(), Some(previous));
+    }
+
+    struct Reactivation {
+        previous: String,
+        trial: String,
+        current: String,
+        marker: String,
+    }
+
+    impl Reactivation {
+        fn new(name: &str) -> Self {
+            let root = fs::canonicalize(host(name)).unwrap();
+            let previous = system(&root, "previous", false);
+            let trial = system(&root, "trial", true);
+            let current = root.join("current").to_string_lossy().into_owned();
+            let marker = root.join("reactivation").to_string_lossy().into_owned();
+            symlink(&trial, &current).unwrap();
+            Self {
+                previous,
+                trial,
+                current,
+                marker,
+            }
+        }
+
+        fn set(&self, file: &str, text: &str) {
+            fs::write(Path::new(&self.previous).join(file), text).unwrap();
+        }
+
+        fn point(&self, system: &str) {
+            fs::remove_file(&self.current).unwrap();
+            symlink(system, &self.current).unwrap();
+        }
+
+        fn run(&self) -> Result<Option<Failure>, Failure> {
+            let effects = [Effect::Switch(self.previous.clone().into())];
+            restore_current(&effects, &self.current, &self.marker, "1")
+        }
+
+        fn activate(&self) -> Result<bool, Failure> {
+            switch_trial(&self.trial.clone().into(), &self.marker, "1")
+        }
+
+        fn marked(&self) -> bool {
+            Path::new(&self.marker).exists()
+        }
+    }
+
+    #[test]
+    fn a_failed_reactivation_runs_again_after_the_system_link_moved() {
+        let restoring = Reactivation::new("reactivate");
+        restoring.set("status", "1");
+        assert!(restoring.run().is_err());
+        restoring.point(&restoring.previous);
+        restoring.set("status", "0");
+        assert!(matches!(restoring.run(), Ok(None)));
+        assert_eq!(switched(&restoring.previous), "test\ntest\n");
+        assert!(matches!(restoring.run(), Ok(None)));
+        assert_eq!(switched(&restoring.previous), "test\ntest\n");
+    }
+
+    #[test]
+    fn a_trial_activation_interrupted_before_the_link_moved_reactivates() {
+        let restoring = Reactivation::new("activate-interrupted");
+        restoring.point(&restoring.previous);
+        fs::write(Path::new(&restoring.trial).join("killed"), "").unwrap();
+        assert!(restoring.activate().is_err());
+        assert!(restoring.marked());
+        assert_eq!(
+            read_link(&restoring.current).unwrap(),
+            Some(restoring.previous.clone())
+        );
+        assert!(matches!(restoring.run(), Ok(None)));
+        assert_eq!(switched(&restoring.previous), "test\n");
+        assert!(!restoring.marked());
+    }
+
+    #[test]
+    fn a_finished_trial_activation_removes_the_marker() {
+        let restoring = Reactivation::new("activate-finished");
+        assert!(!restoring.activate().unwrap());
+        assert_eq!(switched(&restoring.trial), "test\n");
+        assert!(!restoring.marked());
+        fs::write(Path::new(&restoring.trial).join("status"), "100").unwrap();
+        assert!(restoring.activate().unwrap());
+        assert!(!restoring.marked());
+    }
+
+    #[test]
+    fn a_marker_left_before_a_reboot_reactivates_the_previous_system() {
+        let restoring = Reactivation::new("activate-rebooted");
+        restoring.point(&restoring.previous);
+        fs::write(&restoring.marker, format!("1 {}\n", restoring.trial)).unwrap();
+        assert!(matches!(restoring.run(), Ok(None)));
+        assert_eq!(switched(&restoring.previous), "test\n");
+        assert!(!restoring.marked());
+    }
+
+    #[test]
+    fn a_reactivation_that_exits_0_or_100_completes() {
+        for status in ["0", "100"] {
+            let restoring = Reactivation::new(&format!("reactivate-{status}"));
+            restoring.set("status", status);
+            assert!(matches!(restoring.run(), Ok(None)));
+            assert_eq!(switched(&restoring.previous), "test\n");
+            assert!(!restoring.marked());
+        }
+    }
+
+    #[test]
+    fn failed_units_of_the_restored_system_do_not_hold_recovery() {
+        for (name, report) in [
+            (
+                "units",
+                "warning: the following units failed: hello.service\n",
+            ),
+            (
+                "user-units",
+                "warning: the following user units failed: hello.service\n",
+            ),
+        ] {
+            let restoring = Reactivation::new(&format!("reactivate-{name}"));
+            restoring.set("status", "4");
+            restoring.set("output", report);
+            let degraded = restoring.run().unwrap().unwrap();
+            assert!(degraded.to_string().contains("hello.service"), "{degraded}");
+            assert_eq!(switched(&restoring.previous), "test\n");
+            assert!(restoring.marked());
+        }
+    }
+
+    #[test]
+    fn a_failed_activation_snippet_holds_recovery_although_the_links_match() {
+        let restoring = Reactivation::new("reactivate-snippet");
+        restoring.point(&restoring.previous);
+        fs::write(&restoring.marker, format!("1 {}\n", restoring.trial)).unwrap();
+        restoring.set("status", "4");
+        restoring.set(
+            "output",
+            "Activation script snippet 'users' failed (1)\nwarning: the following units failed: hello.service\n",
+        );
+        assert!(restoring.run().is_err());
+        assert!(restoring.marked());
+        restoring.set("status", "0");
+        restoring.set("output", "");
+        assert!(matches!(restoring.run(), Ok(None)));
+        assert_eq!(switched(&restoring.previous), "test\ntest\n");
+        assert!(!restoring.marked());
+    }
+
+    #[test]
+    fn a_reactivation_that_did_not_finish_keeps_the_marker() {
+        let units = "warning: the following units failed: hello.service\n";
+        let cases = [
+            (
+                "activate-script",
+                "status",
+                "4",
+                Some(format!("Failed to run activate script\n{units}")),
+            ),
+            (
+                "logind",
+                "status",
+                "4",
+                Some(format!(
+                    "Unable to list users with logind: timed out\n{units}"
+                )),
+            ),
+            (
+                "user-activation",
+                "status",
+                "4",
+                Some(format!(
+                    "warning: user activation for alice failed\n{units}"
+                )),
+            ),
+            (
+                "user-runtime-dir",
+                "status",
+                "4",
+                Some(format!(
+                    "warning: failed to stat /run/user/1000 for user alice; skipping\n{units}"
+                )),
+            ),
+            ("exit-4-without-units", "status", "4", None),
+            ("exit-1", "status", "1", None),
+            ("exit-2", "status", "2", None),
+            ("signal", "killed", "", None),
+        ];
+        for (name, file, text, output) in cases {
+            let restoring = Reactivation::new(&format!("reactivate-{name}"));
+            restoring.set(file, text);
+            if let Some(output) = output {
+                restoring.set("output", &output);
+            }
+            assert!(restoring.run().is_err(), "{name}");
+            assert_eq!(switched(&restoring.previous), "test\n", "{name}");
+            assert!(restoring.marked(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_reactivation_that_cannot_start_keeps_the_marker() {
+        let restoring = Reactivation::new("reactivate-spawn");
+        fs::remove_file(Path::new(&restoring.previous).join("bin/switch-to-configuration"))
+            .unwrap();
+        assert!(restoring.run().is_err());
+        assert!(restoring.marked());
+    }
+
+    #[test]
+    fn an_unreadable_marker_fails_recovery() {
+        let restoring = Reactivation::new("reactivate-unreadable");
+        restoring.point(&restoring.previous);
+        fs::create_dir(&restoring.marker).unwrap();
+        assert!(restoring.run().is_err());
+        assert_eq!(switched(&restoring.previous), "");
+        assert!(restoring.marked());
+    }
 
     #[test]
     fn classifies_nix_dry_run_output() {
