@@ -137,6 +137,23 @@ in
       ]
       ++ modules
     );
+  bare =
+    modules:
+    lib.nixosSystem {
+      modules = [
+        flops.nixosModules.default
+        {
+          nixpkgs.hostPlatform = "x86_64-linux";
+          boot.loader.grub.enable = false;
+          fileSystems."/" = {
+            device = "none";
+            fsType = "tmpfs";
+          };
+        }
+      ]
+      ++ modules;
+    };
+  source = source "a";
 }
 // import ./model.nix {
   inherit

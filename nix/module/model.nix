@@ -39,6 +39,8 @@ in
   flops.model = {
     class = "nixos";
 
+    inherit (config.system) stateVersion;
+
     units = lib.mapAttrs (name: unit: {
       textHash = builtins.hashString "sha256" unit.text;
       restartIfChanged = services.${name}.restartIfChanged or null;

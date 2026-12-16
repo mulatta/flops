@@ -1,5 +1,6 @@
 {
   config,
+  options,
   lib,
   pkgs,
   ...
@@ -25,6 +26,13 @@ in
   };
 
   config = lib.mkIf enabled {
+    assertions = [
+      {
+        assertion = options.system.stateVersion.highestPrio < (lib.mkOptionDefault { }).priority;
+        message = "system.stateVersion is not set. flops requires it, because the default follows the nixpkgs release and an update of nixpkgs then changes the data formats that some services choose by it. Set it to the release that first ran on this machine.";
+      }
+    ];
+
     system.systemBuilderCommands = ''
       mkdir -p $out/flops
       ln -s ${worker} $out/flops/worker

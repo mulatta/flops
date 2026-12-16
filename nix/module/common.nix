@@ -127,6 +127,11 @@ in
             ];
             description = "The platform.";
           };
+          stateVersion = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = "`system.stateVersion` on NixOS. `null` on nix-darwin.";
+          };
           units = lib.mkOption {
             type = lib.types.attrsOf (
               lib.types.submodule {

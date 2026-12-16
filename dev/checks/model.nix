@@ -187,6 +187,7 @@ in
         evaluate > model.json
         grep -qF '"probe.service"' model.json
         grep -qF '"class":"nixos"' model.json
+        grep -qF '"stateVersion":"26.05"' model.json
       '';
 
   model-no-build-guard =
@@ -355,6 +356,7 @@ in
     assert
       darwin.config.flops.model == {
         class = "darwin";
+        stateVersion = null;
         units = { };
         firewall = {
           enable = false;

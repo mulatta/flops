@@ -3,6 +3,8 @@
   lib,
   nixos,
   darwin,
+  bare,
+  source,
 }:
 let
   evaluates = value: (builtins.tryEval (builtins.deepSeq value true)).success;
@@ -36,4 +38,23 @@ in
         darwin
       ];
     pkgs.runCommand "state-folders" { } "touch $out";
+
+  state-version =
+    let
+      deployed = modules: bare ([ { flops.flake.outPath = source; } ] ++ modules);
+      unset =
+        system:
+        lib.any (lib.hasInfix "system.stateVersion") (
+          map (check: check.message) (lib.filter (check: !check.assertion) system.config.assertions)
+        );
+      builds = system: (builtins.tryEval system.config.system.build.toplevel.drvPath).success;
+      defaulted = deployed [ { system.stateVersion = lib.mkDefault "25.11"; } ];
+    in
+    assert unset (deployed [ ]);
+    assert !builds (deployed [ ]);
+    assert !unset (bare [ ]);
+    assert !unset defaulted;
+    assert builds defaulted;
+    assert defaulted.config.flops.model.stateVersion == "25.11";
+    pkgs.runCommand "state-version" { } "touch $out";
 }
