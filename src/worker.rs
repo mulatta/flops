@@ -10,9 +10,8 @@ use crate::output::Error;
 
 const REV: Option<&str> = option_env!("FLOPS_REV");
 const SYSTEM: &str = "/run/current-system/flops/worker";
-const LINK: &str = "/var/lib/flops/fallback-worker";
 const RESOLVE: &str = r#"worker=$(readlink -f "$1") && test -f "$worker" && test -x "$worker" && printf "%s\n" "$worker""#;
-const BUILD: &str = r#"if [ "$(id -u)" = 0 ]; then mkdir -p -m 700 /var/lib/flops && set -- --out-link /var/lib/flops/fallback-worker "$1"; else set -- --no-link "$1"; fi; exec nix --extra-experimental-features "nix-command flakes" build --print-out-paths "$@""#;
+const BUILD: &str = r#"if [ "$(id -u)" = 0 ]; then mkdir -p -m 700 /var/lib/flops && set -- --out-link "$2" "$1"; else set -- --no-link "$1"; fi; exec nix --extra-experimental-features "nix-command flakes" build --print-out-paths "$@""#;
 
 static RESOLVED: Mutex<BTreeMap<String, Worker>> = Mutex::new(BTreeMap::new());
 
@@ -145,9 +144,14 @@ fn mismatch(detail: String) -> Error {
     error
 }
 
+fn link() -> String {
+    format!("/var/lib/flops/fallback-worker-{PROTOCOL}")
+}
+
 pub fn settle(machine: &Machine, verbose: bool) {
     let host = &machine.target_host;
-    let present = match ssh(machine, &format!("test -L {LINK}"), verbose) {
+    let link = link();
+    let present = match ssh(machine, &format!("test -L {link}"), verbose) {
         Ok(output) => output.status.success(),
         Err(_) => fallback(machine).is_some(),
     };
@@ -160,7 +164,7 @@ pub fn settle(machine: &Machine, verbose: bool) {
         Ok(worker)
     });
     let removed = matched.and_then(|worker| {
-        let output = ssh(machine, &format!("rm -f {LINK}"), verbose)?;
+        let output = ssh(machine, &format!("rm -f {link}"), verbose)?;
         match output.status.success() {
             true => Ok(worker),
             false => Err(Error::flops(
@@ -180,7 +184,7 @@ pub fn settle(machine: &Machine, verbose: bool) {
             )
         }
         Err(error) => {
-            eprintln!("flops: {host}: could not remove {LINK} ({error}).")
+            eprintln!("flops: {host}: could not remove {link} ({error}).")
         }
     }
 }
@@ -230,7 +234,7 @@ fn build(machine: &Machine, verbose: bool) -> Result<String, Error> {
     }
     let output = ssh(
         machine,
-        &format!("sh -c '{BUILD}' sh '{installable}'"),
+        &format!("sh -c '{BUILD}' sh '{installable}' {}", link()),
         verbose,
     )?;
     let stdout = String::from_utf8_lossy(&output.stdout);
