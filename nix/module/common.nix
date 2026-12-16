@@ -101,6 +101,20 @@ in
       default = true;
       description = "Write `$out/flops/inputs.json` from the `flake.lock` of `flops.flake`.";
     };
+    state = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options.folders = lib.mkOption {
+            type = lib.types.listOf (lib.types.strMatching "/.*");
+            default = [ ];
+            example = [ "/var/backup/postgresql" ];
+            description = "Absolute paths that hold data the machine cannot rebuild.";
+          };
+        }
+      );
+      default = { };
+      description = "Groups of state, usually named after the service that owns them. A backup or persistence module reads them. flops adds nothing to the system.";
+    };
     model = lib.mkOption {
       readOnly = true;
       description = "The model of this system that the CLI compares, written to `$out/flops/model.json`. Every string in it is free of store path context.";

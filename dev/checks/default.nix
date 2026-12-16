@@ -125,6 +125,19 @@ in
   };
 }
 // import ./spec.nix { inherit pkgs; }
+// import ./state.nix {
+  inherit pkgs lib;
+  nixos = modules: (nixos "a").extendModules { inherit modules; };
+  darwin =
+    modules:
+    darwin (
+      [
+        flops.darwinModules.default
+        { flops.flake.outPath = source "a"; }
+      ]
+      ++ modules
+    );
+}
 // import ./model.nix {
   inherit
     pkgs
