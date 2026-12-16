@@ -78,9 +78,9 @@ messages. The preview makes no profile or boot changes.
 
 The target system must include the [NixOS module](module.md). The running
 system need not: when it has no matching `flops/worker`, flops builds one
-on the machine, as in [Reading a machine](#reading-a-machine). Before the
-first trial, the worker points `/var/lib/flops/boot` at the system
-profile's system, so a recovery can reinstall its boot entry. See
+on the machine, as in [Reading a machine](#reading-a-machine). Before
+each trial, the worker records the system that the boot loader starts by
+default, so a recovery can reinstall its boot entry. See
 [pending](files.md#pending). The original system has no recovery service.
 If the machine reboots into it during the first deployment, the trial
 record stays until the next `apply` or `rollback` on the machine, which

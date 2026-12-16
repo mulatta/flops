@@ -51,7 +51,16 @@ struct Record {
     id: String,
     generation: Option<u32>,
     boot: String,
+    #[serde(default)]
+    loader: Option<Loader>,
     phase: RecordPhase,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Loader {
+    Grub { config: String },
+    SystemdBoot { loader: String, entries: String },
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -997,8 +1006,11 @@ impl Driver {
                 save(record)
             }
             Effect::WriteRecord(trial) => {
+                let systems = [CURRENT, trial.target.as_str()];
+                let (boot, loader) = boot_entry(BOOT, &systems, &trial.previous)?;
                 let record = Record {
-                    boot: boot_entry(BOOT, &trial.previous)?,
+                    boot,
+                    loader,
                     trial,
                     id: self.id.as_ref().unwrap().as_str().to_owned(),
                     generation: generation()?,
@@ -1184,7 +1196,7 @@ impl Driver {
             .map(|_| record.trial.previous.profile.as_str());
         if text(CURRENT)? != record.trial.target.as_str()
             || profile()?.as_deref() != expected_profile
-            || read_link(BOOT)?.as_deref() != Some(record.boot.as_str())
+            || boot_default(record, BOOT)?.as_deref() != Some(record.boot.as_str())
             || generation()? != record.generation
             || text(BOOTED)? != record.trial.previous.booted.as_str()
         {
@@ -1299,15 +1311,113 @@ fn restore_profile(record: &Record, effects: &[Effect]) -> Result<(), Failure> {
     Ok(())
 }
 
-fn boot_entry(link: &str, previous: &Paths) -> Result<String, Failure> {
+fn boot_entry(
+    link: &str,
+    systems: &[&str],
+    previous: &Paths,
+) -> Result<(String, Option<Loader>), Failure> {
+    for system in systems {
+        if let Some(loader) = described(system)? {
+            if let Some(boot) = loader_default(&loader)? {
+                return Ok((boot, Some(loader)));
+            }
+            break;
+        }
+    }
     let profile = previous.profile.as_str();
     if Path::new(profile).join("flops/worker").exists()
         && let Some(boot) = read_link(link)?
     {
-        return Ok(boot);
+        return Ok((boot, None));
     }
     publish_link(link, profile)?;
-    Ok(profile.to_owned())
+    Ok((profile.to_owned(), None))
+}
+
+fn described(system: &str) -> Result<Option<Loader>, Failure> {
+    let path = format!("{system}/flops/loader.json");
+    let bytes = io("read the boot loader paths", missing(fs::read(path)))?;
+    Ok(bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()))
+}
+
+fn configuration(path: impl AsRef<Path>) -> Result<Option<String>, Failure> {
+    io(
+        "read the boot loader configuration",
+        missing(fs::read_to_string(path)),
+    )
+}
+
+fn init(text: &str) -> Option<String> {
+    text.split_whitespace()
+        .find_map(|word| word.strip_prefix("init="))?
+        .strip_suffix("/init")
+        .map(str::to_owned)
+}
+
+fn loader_default(loader: &Loader) -> Result<Option<String>, Failure> {
+    let file = match loader {
+        Loader::Grub { config } => return grub_default(config),
+        Loader::SystemdBoot { loader, entries } => default_entry(loader, entries)?,
+    };
+    let Some(file) = file else {
+        return Ok(None);
+    };
+    Ok(configuration(file)?.as_deref().and_then(init))
+}
+
+fn grub_default(config: &str) -> Result<Option<String>, Failure> {
+    let Some(text) = configuration(config)? else {
+        return Ok(None);
+    };
+    let first = text.lines().any(|line| line.trim() == "set default=0");
+    let once = configuration(Path::new(config).with_file_name("grubenv"))?.is_some_and(|env| {
+        env.lines().any(|line| {
+            line.strip_prefix("next_entry=")
+                .is_some_and(|v| !v.is_empty())
+        })
+    });
+    Ok((first && !once).then(|| init(&text)).flatten())
+}
+
+fn default_entry(loader: &str, entries: &str) -> Result<Option<PathBuf>, Failure> {
+    let Some(text) = configuration(loader)? else {
+        return Ok(None);
+    };
+    let setting = |key: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix(char::is_whitespace))
+            .map(str::trim)
+    };
+    let Some(id) = setting("preferred").or_else(|| setting("default")) else {
+        return Ok(None);
+    };
+    let stem = id.strip_suffix(".conf").unwrap_or(id);
+    let Some(listing) = io(
+        "list the boot loader entries",
+        missing(fs::read_dir(entries)),
+    )?
+    else {
+        return Ok(None);
+    };
+    for file in listing {
+        let name = io("list a boot loader entry", file)?.file_name();
+        let name = name.to_string_lossy();
+        let counted = name
+            .strip_suffix(".conf")
+            .and_then(|name| name.rsplit_once('+'))
+            .is_some_and(|(name, _)| name == stem);
+        if name == id || counted {
+            return Ok(Some(Path::new(entries).join(&*name)));
+        }
+    }
+    Ok(None)
+}
+
+fn boot_default(record: &Record, link: &str) -> Result<Option<String>, Failure> {
+    match &record.loader {
+        Some(loader) => loader_default(loader),
+        None => read_link(link),
+    }
 }
 
 fn publish_link(link: &str, target: &str) -> Result<(), Failure> {
@@ -1320,7 +1430,7 @@ fn publish_link(link: &str, target: &str) -> Result<(), Failure> {
 
 fn restore_boot(record: &Record, link: &str) -> Result<(), Failure> {
     if matches!(record.phase, RecordPhase::Installing { .. })
-        || read_link(link)?.as_deref() != Some(record.boot.as_str())
+        || boot_default(record, link)?.as_deref() != Some(record.boot.as_str())
     {
         install(&record.boot.clone().into())?;
         publish_link(link, &record.boot)?;
@@ -1394,7 +1504,7 @@ fn loaded_since(loaded: &str, link: &str) -> Result<bool, Failure> {
 
 fn check_restored(record: &Record) -> Result<(), Failure> {
     if text(CURRENT)? != record.trial.previous.current.as_str()
-        || read_link(BOOT)?.as_deref() != Some(record.boot.as_str())
+        || boot_default(record, BOOT)?.as_deref() != Some(record.boot.as_str())
         || generation()? != record.generation
         || profile()?.as_deref()
             != record
@@ -1538,8 +1648,10 @@ mod tests {
     }
 
     fn recorded(link: &str, previous: Paths) -> Released {
+        let (boot, loader) = boot_entry(link, &[], &previous).unwrap();
         let record = Record {
-            boot: boot_entry(link, &previous).unwrap(),
+            boot,
+            loader,
             trial: TrialRecord {
                 format: RECORD_FORMAT,
                 target: "/nix/store/target".to_owned().into(),
@@ -1698,6 +1810,154 @@ mod tests {
         restore_boot(&record(&previous, json!({"phase": "trial"})), &boot).unwrap();
         assert_eq!(switched(&previous), "");
         assert_eq!(read_link(&boot).unwrap(), Some(previous));
+    }
+
+    fn describe(system: &str, loader: Value) {
+        fs::create_dir_all(Path::new(system).join("flops")).unwrap();
+        fs::write(
+            Path::new(system).join("flops/loader.json"),
+            loader.to_string(),
+        )
+        .unwrap();
+    }
+
+    fn grub(root: &Path, system: &str) -> Value {
+        grub_with(root, system, "0")
+    }
+
+    fn grub_with(root: &Path, system: &str, default: &str) -> Value {
+        let config = root.join("grub.cfg");
+        let entry = format!(
+            "if [ \"${{next_entry}}\" ]; then\n  set default=\"${{next_entry}}\"\nelse\n  set default={default}\nfi\nmenuentry \"NixOS\" {{\n  linux /kernel init={system}/init quiet\n}}\n"
+        );
+        fs::write(&config, entry).unwrap();
+        json!({"grub": {"config": config}})
+    }
+
+    #[test]
+    fn grub_falls_back_to_the_boot_record_unless_it_starts_the_first_entry() {
+        for (name, default, env) in [
+            ("loader-grub-numbered", "2", None),
+            ("loader-grub-saved", "\"${saved_entry}\"", None),
+            ("loader-grub-once", "0", Some("next_entry=3\n")),
+        ] {
+            let root = host(name);
+            let managed = system(&root, "managed", true);
+            let other = system(&root, "other", false);
+            describe(&managed, grub_with(&root, &other, default));
+            if let Some(env) = env {
+                fs::write(root.join("grubenv"), env).unwrap();
+            }
+            let boot = link(&root);
+            symlink(&managed, &boot).unwrap();
+            let systems = [other.as_str(), managed.as_str()];
+            let (entry, loader) = boot_entry(&boot, &systems, &paths(&managed, &managed)).unwrap();
+            assert_eq!(entry, managed, "{name}");
+            assert!(loader.is_none(), "{name}");
+        }
+    }
+
+    fn systemd_boot(root: &Path, conf: &str, entries: &[(&str, &str)]) -> Value {
+        let directory = root.join("entries");
+        fs::create_dir_all(&directory).unwrap();
+        for (name, system) in entries {
+            let entry = format!("title NixOS\nversion 1\noptions init={system}/init quiet\n");
+            fs::write(directory.join(name), entry).unwrap();
+        }
+        fs::write(root.join("loader.conf"), conf).unwrap();
+        json!({"systemd-boot": {"loader": root.join("loader.conf"), "entries": directory}})
+    }
+
+    #[test]
+    fn the_loader_default_overrides_a_boot_record_it_disagrees_with() {
+        let root = host("loader-grub");
+        let managed = system(&root, "managed", true);
+        let other = system(&root, "other", false);
+        describe(&managed, grub(&root, &other));
+        let boot = link(&root);
+        symlink(&managed, &boot).unwrap();
+        let systems = [other.as_str(), managed.as_str()];
+        let (entry, _) = boot_entry(&boot, &systems, &paths(&other, &managed)).unwrap();
+        assert_eq!(entry, other);
+        assert_eq!(read_link(&boot).unwrap(), Some(managed));
+    }
+
+    #[test]
+    fn the_running_system_locates_the_loader_before_the_target() {
+        let root = host("loader-order");
+        let current = system(&root, "current", true);
+        let target = system(&root, "target", true);
+        let other = system(&root, "other", false);
+        describe(&current, grub(&root, &other));
+        let entries = [("nixos-target.conf", target.as_str())];
+        describe(
+            &target,
+            systemd_boot(&root, "default nixos-target.conf\n", &entries),
+        );
+        let systems = [current.as_str(), target.as_str()];
+        let (entry, _) = boot_entry(&link(&root), &systems, &paths(&current, &target)).unwrap();
+        assert_eq!(entry, other);
+    }
+
+    #[test]
+    fn systemd_boot_starts_its_named_default_entry() {
+        let root = host("loader-named");
+        let target = system(&root, "target", true);
+        let other = system(&root, "other", false);
+        let entries = [
+            ("nixos-generation-1.conf", target.as_str()),
+            ("nixos-generation-2.conf", other.as_str()),
+        ];
+        let conf = "timeout 5\ndefault nixos-generation-2.conf\neditor 0\n";
+        describe(&target, systemd_boot(&root, conf, &entries));
+        let (entry, _) = boot_entry(&link(&root), &[&target], &paths(&target, &target)).unwrap();
+        assert_eq!(entry, other);
+    }
+
+    #[test]
+    fn systemd_boot_starts_its_preferred_entry_under_boot_counting() {
+        let root = host("loader-counted");
+        let target = system(&root, "target", true);
+        let other = system(&root, "other", false);
+        let entries = [
+            ("nixos-abc+2-1.conf", other.as_str()),
+            ("nixos-def+3.conf", target.as_str()),
+        ];
+        let conf = "timeout 5\npreferred nixos-abc.conf\ndefault nixos-*\n";
+        describe(&target, systemd_boot(&root, conf, &entries));
+        let (entry, _) = boot_entry(&link(&root), &[&target], &paths(&target, &target)).unwrap();
+        assert_eq!(entry, other);
+    }
+
+    #[test]
+    fn a_loader_without_a_named_default_falls_back_to_the_boot_record() {
+        let root = host("loader-glob");
+        let target = system(&root, "target", true);
+        let profile = system(&root, "profile", true);
+        let entries = [("nixos-abc.conf", target.as_str())];
+        describe(&target, systemd_boot(&root, "default nixos-*\n", &entries));
+        let boot = link(&root);
+        symlink(&profile, &boot).unwrap();
+        let (entry, _) = boot_entry(&boot, &[&target], &paths(&profile, &profile)).unwrap();
+        assert_eq!(entry, profile);
+    }
+
+    #[test]
+    fn a_trial_restores_the_loader_default_whatever_the_boot_record_says() {
+        let root = host("restore-loader");
+        let previous = system(&root, "previous", false);
+        let other = system(&root, "other", true);
+        let boot = link(&root);
+        symlink(&other, &boot).unwrap();
+        let mut trial = record(&previous, json!({"phase": "trial"}));
+        trial.loader = serde_json::from_value(grub(&root, &previous)).unwrap();
+        restore_boot(&trial, &boot).unwrap();
+        assert_eq!(switched(&previous), "");
+        fs::remove_file(&boot).unwrap();
+        symlink(&previous, &boot).unwrap();
+        grub(&root, &other);
+        restore_boot(&trial, &boot).unwrap();
+        assert_eq!(switched(&previous), "boot\n");
     }
 
     struct Reactivation {

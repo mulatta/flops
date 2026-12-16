@@ -8,6 +8,24 @@
 let
   enabled = config.flops.flake != null;
   worker = lib.getExe (pkgs.callPackage ../worker.nix { });
+  inherit (config.boot.loader) grub systemd-boot efi;
+  loader =
+    if grub.enable && grub.mirroredBoots != [ ] then
+      { grub.config = "${(lib.head grub.mirroredBoots).path}/grub/grub.cfg"; }
+    else if systemd-boot.enable then
+      {
+        systemd-boot = {
+          loader = "${efi.efiSysMountPoint}/loader/loader.conf";
+          entries = "${
+            if systemd-boot.xbootldrMountPoint != null then
+              systemd-boot.xbootldrMountPoint
+            else
+              efi.efiSysMountPoint
+          }/loader/entries";
+        };
+      }
+    else
+      null;
 in
 {
   options.system.build.installBootLoader = lib.mkOption {
@@ -36,6 +54,9 @@ in
     system.systemBuilderCommands = ''
       mkdir -p $out/flops
       ln -s ${worker} $out/flops/worker
+    ''
+    + lib.optionalString (loader != null) ''
+      printf '%s' ${lib.escapeShellArg (builtins.toJSON loader)} > $out/flops/loader.json
     '';
 
     systemd.tmpfiles.rules = [

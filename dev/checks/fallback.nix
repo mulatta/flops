@@ -353,5 +353,21 @@ pkgs.testers.runNixOSTest {
           outcome = json.loads(reply)["machines"][0]
           assert status == 1 and outcome["result"] == "rolled-back", (status, reply)
           check_restored("${other}", "${other}", "${other}")
+
+      with subtest("a failed install restores the loader default that a profile switch left"):
+          apply("${managed}")
+          managed_generation = target.succeed("readlink /nix/var/nix/profiles/system").strip()
+          target.succeed("nix-env -p /nix/var/nix/profiles/system --set ${other}")
+          target.succeed("${other}/bin/switch-to-configuration switch")
+          number = managed_generation.removeprefix("system-").removesuffix("-link")
+          target.succeed(f"nix-env -p /nix/var/nix/profiles/system --switch-generation {number}")
+          assert target.succeed("readlink /var/lib/flops/boot").strip() == "${managed}"
+          assert boot_default() == "${other}"
+          target.succeed("touch /run/fail-boot")
+          status, reply = deployer.execute(cli + "apply target")
+          outcome = json.loads(reply)["machines"][0]
+          assert status == 1 and outcome["result"] == "rolled-back", (status, reply)
+          check_restored("${managed}", "${other}", "${other}")
+          assert target.succeed("readlink /nix/var/nix/profiles/system").strip() == managed_generation
     '';
 }
