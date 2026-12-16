@@ -90,12 +90,12 @@ request. A store path or generation requires `--test`.
 
 `apply` refuses a machine whose target model has a different
 [`stateVersion`](module.md#model) from the running system's model, with a
-usage error, before it copies anything. Changing `stateVersion` can migrate
-or abandon data, and nothing reverts that on rollback. Pass
-`--allow-state-version-change` once you have read the nixpkgs release notes
-for every service on the machine. The check applies to `--test` too. It
-skips a running system whose model has no `stateVersion`. `diff` and `plan`
-report the change.
+usage error, before it copies the target system to the machine. Changing
+`stateVersion` can migrate or abandon data, and nothing reverts that on
+rollback. Pass `--allow-state-version-change` once you have read the
+nixpkgs release notes for every service on the machine. The check applies
+to `--test` too. It skips the check when either model has no
+`stateVersion`. `rollback` does not check it. `diff` reports the change.
 
 Use `--test` to activate any [reference](#references), including an
 unmerged commit. A test leaves the profile and boot entry alone.

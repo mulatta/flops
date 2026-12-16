@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use Evidence::{Computed, Observed};
 
-use crate::compare::{Condition, ModelDiff};
+use crate::compare::{Both, Condition, ModelDiff};
 use crate::eval::Source as System;
 use crate::inventory::{Class, Machine};
 use crate::listener::Listener;
@@ -923,6 +923,15 @@ fn diff_text(diff: &DiffResult) -> Table {
                         .join(", "),
                 );
                 let model = &model.value;
+                if let Some(Both { from, to }) = &model.state_version {
+                    let side =
+                        |value: &Option<String>| value.as_deref().unwrap_or("none").to_owned();
+                    row(
+                        "state version",
+                        "changed",
+                        &format!("{} to {}", side(from), side(to)),
+                    );
+                }
                 let firewall = &model.firewall;
                 if firewall.enable.from != firewall.enable.to {
                     row(

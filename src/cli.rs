@@ -55,7 +55,11 @@ pub enum Command {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
-    Revision { to: Ref, test: bool },
+    Revision {
+        to: Ref,
+        test: bool,
+        allow_state_version_change: bool,
+    },
     Rollback,
 }
 
@@ -83,6 +87,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
     let (mut impure, mut json, mut verbose) = (false, false, false);
     let mut all = false;
     let mut test = false;
+    let mut allow_state_version_change = false;
     let mut timeout = None;
     let mut eval_batch = 6;
     let mut command: Option<String> = None;
@@ -98,6 +103,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
             Long("flake") => flake = parser.value().map_err(usage)?.into(),
             Long("all") => all = true,
             Long("test") => test = true,
+            Long("allow-state-version-change") => allow_state_version_change = true,
             Long("confirm-timeout") => {
                 timeout = Some(
                     parser
@@ -151,6 +157,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
     let timeout = timeout.unwrap_or(NonZeroU32::new(60).unwrap());
     if test && command.as_deref() != Some("apply") {
         return Err(Error::usage("--test applies to apply"));
+    }
+    if allow_state_version_change && command.as_deref() != Some("apply") {
+        return Err(Error::usage(
+            "--allow-state-version-change applies to apply",
+        ));
     }
     if from.is_some() && command.as_deref() != Some("diff") {
         return Err(Error::usage("--from applies to diff"));
@@ -217,6 +228,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Error> {
                 action: Action::Revision {
                     to: to.unwrap_or_else(head),
                     test,
+                    allow_state_version_change,
                 },
                 timeout,
             }
@@ -337,6 +349,24 @@ mod tests {
     }
 
     #[test]
+    fn apply_takes_the_state_version_flag() {
+        let allowed = |line: &str| match args(line).unwrap().command {
+            Command::Deploy {
+                action:
+                    Action::Revision {
+                        allow_state_version_change,
+                        ..
+                    },
+                ..
+            } => allow_state_version_change,
+            other => panic!("{other:?}"),
+        };
+        assert!(!allowed("apply web1"));
+        assert!(allowed("apply web1 --allow-state-version-change"));
+        assert!(allowed("apply --all --test --allow-state-version-change"));
+    }
+
+    #[test]
     fn a_confirmation_timeout_only_applies_to_deployments() {
         for line in [
             "apply alpha --confirm-timeout 12",
@@ -376,6 +406,9 @@ mod tests {
             "log web1",
             "rollback alpha --to main",
             "rollback @all",
+            "rollback alpha --allow-state-version-change",
+            "plan web1 --allow-state-version-change",
+            "diff web1 --allow-state-version-change",
             "show --all",
             "status web1 --all",
             "status --to main",

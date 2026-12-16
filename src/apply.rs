@@ -3,6 +3,7 @@ use serde::Serialize;
 use std::sync::mpsc;
 
 use crate::cli::{Action, Target};
+use crate::compare::Model;
 use crate::eval::{Flake, Iets, Source};
 use crate::inventory::{Class, Inventory, Machine};
 use crate::machine::{self, Connection, refusal};
@@ -82,6 +83,7 @@ pub fn run(
         Action::Revision {
             to: to @ Ref::StorePath(path),
             test: true,
+            ..
         } => Destination::Store(Stored::resolve(
             flake,
             iets,
@@ -92,8 +94,9 @@ pub fn run(
         Action::Revision {
             to: to @ Ref::Generation(_),
             test: true,
+            ..
         } => Destination::OnMachine(to.clone()),
-        Action::Revision { to, test } => {
+        Action::Revision { to, test, .. } => {
             let source = flake.deployment(to, *test)?;
             let inventory = iets.inventory(&source)?;
             Destination::Revision {
@@ -103,6 +106,13 @@ pub fn run(
             }
         }
         Action::Rollback => Destination::Rollback,
+    };
+    let allow = match action {
+        Action::Revision {
+            allow_state_version_change,
+            ..
+        } => *allow_state_version_change,
+        Action::Rollback => true,
     };
     let names = selection.resolve(&[&current])?;
     let machines = std::thread::scope(|scope| {
@@ -125,8 +135,11 @@ pub fn run(
                     result: "failed".into(),
                     ..Default::default()
                 };
-                let ready = check
-                    .and_then(|()| prepare(&row.name, machine, flake, &worker, requested, timeout));
+                let ready = check.and_then(|()| {
+                    prepare(
+                        &row.name, machine, flake, &worker, requested, timeout, allow,
+                    )
+                });
                 let _ = prepared.send(ready.is_ok());
                 drop(prepared);
                 row.error = ready
@@ -211,6 +224,7 @@ fn prepare(
     iets: &Iets,
     requested: &Destination,
     timeout: u32,
+    allow: bool,
 ) -> Result<Prepared, Error> {
     let verbose = iets.verbose;
     let mut worker = Connection::open(machine, SESSION, true, verbose)?;
@@ -265,6 +279,9 @@ fn prepare(
             stored.deployment(iets, name, machine, test)?
         }
     };
+    if let Some(running) = &state.model {
+        state_version_guard(&running.model, &*system.model(iets)?, allow)?;
+    }
     plan::stage(&mut worker, machine, &system, iets)?;
     let reading = plan::read(name, machine, &system, false, &state.current.out, iets)?;
     if worker.host_key.as_ref() != Some(&reading.bindings.host_key) {
@@ -297,6 +314,15 @@ fn prepare(
         target,
         bindings: reading.bindings,
     })
+}
+
+fn state_version_guard(running: &Model, target: &Model, allow: bool) -> Result<(), Error> {
+    match (&running.state_version, &target.state_version) {
+        (Some(from), Some(to)) if from != to && !allow => Err(Error::usage(format!(
+            "system.stateVersion changes from {from} to {to}. Read the nixpkgs release notes for every service on the machine, then pass --allow-state-version-change"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 fn deploy(
@@ -430,5 +456,41 @@ fn confirm(
         Ok(Event::Accepted) | Err(_) => Ok(()),
         Ok(Event::Refused { error }) => Err(refusal(error)),
         Ok(_) => Err(failed("unexpected confirmation acknowledgement")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn guard(running: Option<&str>, target: Option<&str>, allow: bool) -> Result<(), Error> {
+        let model = |state_version: Option<&str>| Model {
+            state_version: state_version.map(String::from),
+            ..Model::default()
+        };
+        state_version_guard(&model(running), &model(target), allow)
+    }
+
+    #[test]
+    fn a_changed_state_version_is_a_usage_error_without_the_flag() {
+        let error = guard(Some("25.05"), Some("26.05"), false).unwrap_err();
+        assert_eq!((error.code.as_str(), error.exit_code()), ("usage", 2));
+        assert!(error.message.contains("--allow-state-version-change"));
+    }
+
+    #[test]
+    fn the_flag_allows_a_changed_state_version() {
+        assert!(guard(Some("25.05"), Some("26.05"), true).is_ok());
+    }
+
+    #[test]
+    fn an_equal_state_version_passes() {
+        assert!(guard(Some("25.05"), Some("25.05"), false).is_ok());
+    }
+
+    #[test]
+    fn a_side_without_a_state_version_passes() {
+        assert!(guard(None, Some("26.05"), false).is_ok());
+        assert!(guard(Some("25.05"), None, false).is_ok());
     }
 }

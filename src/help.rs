@@ -116,7 +116,7 @@ pub const COMMANDS: &[Entry] = &[
     },
     Entry {
         name: "apply",
-        usage: "apply HOST|--all [--to REF] [--test] [--confirm-timeout SECONDS]",
+        usage: "apply HOST|--all [--to REF] [--test] [--confirm-timeout SECONDS] [--allow-state-version-change]",
         summary: "switch to a commit in origin/main after verification. --test accepts any REF and leaves the profile and boot entry alone. --all deploys concurrently",
         effects: &[
             EvaluateFlake,
@@ -192,6 +192,8 @@ options:
   --to REF      target for diff, plan, and apply (default: HEAD)
   --confirm-timeout SECONDS
                 wait for confirmation after activation (apply and rollback, default: 60)
+  --allow-state-version-change
+                let apply change a machine's system.stateVersion
 
 REF is a git revision, a pull request '#N' fetched from origin, a /nix/store/ path,
 or a profile generation gen:N. flops ignores uncommitted changes.

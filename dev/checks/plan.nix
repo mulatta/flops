@@ -150,6 +150,7 @@ pkgs.testers.runNixOSTest {
             echo '"${changed}"'
           fi ;;
         *git+file*"rev="*".config.flops.model") cat ${changed}/flops/model.json ;;
+        *"path:/nix/store/"*".config.flops.model") cat ${nodes.target.system.build.toplevel}/flops/model.json ;;
         diff*git+file*"rev="*) cat ${../../tests/fixtures/diff/input-drv.json} ;;
         diff*) cat ${../../tests/fixtures/diff/equal.json} ;;
         *) echo "unexpected iets $*" >&2; exit 1 ;;

@@ -154,6 +154,8 @@ pub struct Model {
     pub vhosts: Vec<String>,
     #[serde(default)]
     pub state_dirs: Vec<String>,
+    #[serde(default)]
+    pub state_version: Option<String>,
 }
 
 use flops_protocol::Firewall;
@@ -192,6 +194,7 @@ pub struct ModelDiff {
     pub firewall: FirewallChanges,
     pub vhosts: Changes,
     pub state_dirs: Changes,
+    pub state_version: Option<Both<Option<String>>>,
 }
 
 pub fn units(from: &Model, to: &Model) -> UnitChanges {
@@ -229,6 +232,10 @@ pub fn model(from: &Model, to: &Model) -> ModelDiff {
         },
         vhosts: changes(&from.vhosts, &to.vhosts),
         state_dirs: changes(&from.state_dirs, &to.state_dirs),
+        state_version: (from.state_version != to.state_version).then(|| Both {
+            from: from.state_version.clone(),
+            to: to.state_version.clone(),
+        }),
     }
 }
 
@@ -418,7 +425,33 @@ mod tests {
                     added: strings(&["/var/lib/new"]),
                     removed: vec![],
                 },
+                state_version: Some(Both {
+                    from: Some("25.05".into()),
+                    to: Some("26.05".into()),
+                }),
             }
+        );
+    }
+
+    #[test]
+    fn the_state_version_is_null_when_equal_and_each_side_otherwise() {
+        let (from, to, darwin) = (
+            model_fixture("from"),
+            model_fixture("to"),
+            model_fixture("darwin"),
+        );
+        let state_version = |a: &Model, b: &Model| {
+            serde_json::to_value(model(a, b)).unwrap()["stateVersion"].clone()
+        };
+        assert_eq!(state_version(&to, &to), serde_json::Value::Null);
+        assert_eq!(state_version(&darwin, &darwin), serde_json::Value::Null);
+        assert_eq!(
+            state_version(&from, &to),
+            serde_json::json!({"from": "25.05", "to": "26.05"})
+        );
+        assert_eq!(
+            state_version(&darwin, &to),
+            serde_json::json!({"from": null, "to": "26.05"})
         );
     }
 

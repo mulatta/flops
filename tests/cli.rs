@@ -63,6 +63,7 @@ case "$*" in
   fi
   echo '{"type":"available"}'
   while IFS= read -r request; do
+    printf '%s\n' "$request" >> "$root/session.args"
     case "$request" in
       *'"inspect-closure"'*) echo '{"type":"closure-status","status":{"kind":"present"}}' ;;
       *'"stage"'*)
@@ -479,6 +480,35 @@ fn diff_text_has_one_row_per_change() {
 }
 
 #[test]
+fn diff_reports_a_changed_state_version() {
+    let repo = Repo::new("diff-state-version");
+    let commit = |version: &str, units: &[(&str, &str)]| {
+        repo.commit(&[(
+            "flake.nix",
+            &flake(&[machine("web1", "web1", units)]).replace(
+                "inherit units; }",
+                &format!(r#"inherit units; stateVersion = "{version}"; }}"#),
+            ),
+        )])
+    };
+    let first = commit("25.05", &[]);
+    let last = commit("26.05", &[("nginx.service", "a")]);
+    let (code, value) = repo.json(&["diff", "web1", "--from", &first, "--to", &last]);
+    assert_eq!(code, 1, "{value}");
+    assert_eq!(
+        value["machines"][0]["model"]["value"]["stateVersion"],
+        json!({"from": "25.05", "to": "26.05"})
+    );
+    let output = repo.flops(&["diff", "web1", "--from", &first, "--to", &last]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.lines()
+            .any(|line| cells(line) == ["web1", "state version", "changed", "25.05 to 26.05"]),
+        "{text}"
+    );
+}
+
+#[test]
 fn diff_reports_the_model_difference_of_one_machine() {
     let repo = Repo::new("diff");
     let first = repo.commit(&[(
@@ -870,6 +900,9 @@ fn help_with_json_describes_each_command_its_effects_and_the_exit_codes() {
             }
             if name == "status" {
                 assert_eq!(usage, "status [HOST...] [--all]");
+            }
+            if name == "apply" {
+                assert!(usage.contains("[--allow-state-version-change]"), "{usage}");
             }
             assert!(!command["summary"].as_str().unwrap().contains('\n'));
             let effects = command["effects"].as_array().unwrap();
@@ -2608,6 +2641,42 @@ fn apply_prepares_again_when_the_output_disappears_before_rooting() {
     assert_eq!(code, 0, "{result}");
     assert!(repo.root.join("collected").exists());
     assert_eq!(result["machines"][0]["result"], "confirmed");
+}
+
+#[test]
+fn apply_refuses_a_changed_state_version_before_staging() {
+    let repo = Repo::new("apply-state-version");
+    let rev = repo.commit(&[(
+        "flake.nix",
+        &flake(&[machine("web1", "web1", &[])]).replace(
+            "inherit units; }",
+            r#"inherit units; stateVersion = "26.05"; }"#,
+        ),
+    )]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &rev]);
+    trial(&repo, &rev);
+    std::fs::write(repo.root.join("case"), "ok").unwrap();
+    let mut running = nixos(A, "", A, "");
+    running.push((
+        "current-model",
+        r#"{"stateVersion":"25.05"}"#.to_string() + "\n",
+    ));
+    repo.reply("root@web1.test", &sections(&running));
+    for args in [&["apply", "web1"][..], &["apply", "web1", "--test"]] {
+        let (code, value) = repo.json(args);
+        assert_eq!(code, 2, "{value}");
+        assert_eq!(value["machines"][0]["error"]["code"], "usage");
+        assert!(!repo.recorded("session").contains("stage"));
+    }
+    for args in [
+        &["apply", "web1", "--allow-state-version-change"][..],
+        &["apply", "web1", "--test", "--allow-state-version-change"],
+    ] {
+        let (code, value) = repo.json(args);
+        assert_eq!(code, 0, "{value}");
+        assert_eq!(value["machines"][0]["result"], "confirmed");
+        assert!(repo.recorded("session").contains("stage"));
+    }
 }
 
 fn trial(repo: &Repo, rev: &str) -> String {

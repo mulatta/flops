@@ -1,4 +1,5 @@
 {
+  "stateVersion": "26.05",
   "units": {
     "nginx.service": {
       "textHash": "aa"
