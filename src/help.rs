@@ -35,7 +35,7 @@ const EFFECTS: &[Defined] = &[
     },
     Defined {
         name: BuildTargetWorker,
-        meaning: "when the machine has no flops worker of this flops's protocol, builds the worker of this flops's revision with nix build on the machine as the SSH user and runs it. As root, it roots the worker at /var/lib/flops/fallback-worker-<protocol> until a switch brings a matching worker",
+        meaning: "when the machine has no flops worker of this flops's protocol, or its worker cannot read the trial record, builds the worker of this flops's revision with nix build on the machine as the SSH user and runs it. As root, it roots the worker at /var/lib/flops/fallback-worker-<protocol> until a switch brings a matching worker",
     },
     Defined {
         name: RunTargetCodeAsRoot,
