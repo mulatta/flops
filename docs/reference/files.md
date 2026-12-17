@@ -96,9 +96,9 @@ on the source link or the presence of a revision.
 
 ## loader.json
 
-Where the system's boot loader keeps its default entry, as one JSON
-object. The NixOS module writes it for GRUB and systemd-boot and leaves
-it out for other boot loaders.
+Where the boot loader configuration of the system names its default
+entry, as one JSON object. The NixOS module writes it for GRUB and
+systemd-boot and leaves it out for other boot loaders.
 
 ```json
 {"grub": {"config": "/boot/grub/grub.cfg"}}
@@ -117,6 +117,11 @@ record. For systemd-boot, the worker reads the `preferred` entry of
 `loader`, or its `default` entry, from `entries`. An entry file whose name
 carries a boot counter, such as `nixos-abc+2-1.conf`, matches the entry
 `nixos-abc.conf`. A pattern such as `default nixos-*` names no entry.
+systemd-boot gives precedence over `loader` to the EFI variables that
+`bootctl set-default`, `bootctl set-oneshot`, and the boot menu set. The
+worker neither reads nor changes these variables. Recovery restores
+`loader`, and the entry that the variables select still boots after
+recovery.
 
 ## pending
 
@@ -144,13 +149,15 @@ saved paths and the exact profile generation, even if two generations
 share a path.
 Recovery removes generations above the recorded maximum before it
 reinstalls the original boot entry.
-The boot entry to restore is the system that the boot loader starts by
-default. The worker finds the loader through
+The boot entry to restore is the default entry in the boot loader
+configuration. The worker finds the loader through
 [`flops/loader.json`](#loaderjson) of the running system, or of the
 target when the running system has none, and reads the system from the
 `init=` parameter of the default entry. It reads the loader again to
 check that the trial left the entry alone and that recovery restored it,
-so a boot entry that another installer wrote is restored too.
+so a boot entry that another installer wrote is restored too. A firmware
+setting that selects another entry, such as an EFI variable of
+systemd-boot, stays as it was.
 
 When there is no `loader.json` or the loader names no default entry, the
 worker falls back to the boot record. It keeps the record only when the

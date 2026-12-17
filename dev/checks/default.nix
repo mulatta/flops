@@ -224,6 +224,11 @@ in
     flops = flops.packages.${system}.default;
     inherit (dev) previous-flops;
   };
+
+  systemd-boot = import ./systemd-boot.nix {
+    inherit pkgs lib;
+    flops = flops.packages.${system}.default;
+  };
 }
 // lib.optionalAttrs (system == "aarch64-darwin") {
   build-darwin = import ./build.nix {
