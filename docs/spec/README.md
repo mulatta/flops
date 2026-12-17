@@ -91,6 +91,16 @@ and GC roots only after confirmation or successful recovery. If recovery
 fails, the target keeps both for another attempt. The model does not cover
 that retry.
 
+A reboot in the model starts the boot entry that flops wrote. The
+firmware can start another entry through state that flops never writes,
+such as the EFI variables of systemd-boot or a boot counter that ran out.
+The model leaves that choice out. The `systemd-boot` VM check shows that
+a failed install leaves those variables alone. A prototype that let a
+reboot start such an entry found no worker fault. It broke only
+`BootVerification`, because the post-boot check then runs on another
+system, and `Rooted`, because the model has no root for the current
+system that NixOS keeps in `/nix/var/nix/gcroots/current-system`.
+
 ### Replaying a trial through the CLI
 
 Run `nix develop -c cargo test --test cli replay_apply` to replay the
