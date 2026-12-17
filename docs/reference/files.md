@@ -117,11 +117,15 @@ record. For systemd-boot, the worker reads the `preferred` entry of
 `loader`, or its `default` entry, from `entries`. An entry file whose name
 carries a boot counter, such as `nixos-abc+2-1.conf`, matches the entry
 `nixos-abc.conf`. A pattern such as `default nixos-*` names no entry.
-systemd-boot gives precedence over `loader` to the EFI variables that
-`bootctl set-default`, `bootctl set-oneshot`, and the boot menu set. The
+systemd-boot also reads EFI variables. The one-shot entry that
+`bootctl set-oneshot` sets and the preferred entry that
+`bootctl set-preferred` or the `d` key of the boot menu sets take
+precedence over `loader`. The default entry that `bootctl set-default` or
+the `D` key sets takes precedence over the `default` of `loader` but not
+over its `preferred`, which NixOS writes when boot counting is on. The
 worker neither reads nor changes these variables. Recovery restores
-`loader`, and the entry that the variables select still boots after
-recovery.
+`loader`, so the machine boots the same entry after recovery as before
+the trial.
 
 ## pending
 
